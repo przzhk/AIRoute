@@ -25,7 +25,7 @@ export default function Apps({ st, setSt }: ViewProps) {
   return (
     <div className="page">
       <div className="ph rise" style={{ ["--i" as string]: 0 }}>
-        <div><h1>Программы</h1><p>{st.on ? <><b>{onCount} из {st.apps.length}</b> идут через прокси</> : "Прокси выключен — все программы идут напрямую"}</p></div>
+        <div><h1>Программы</h1><p>{st.on ? <><b>{onCount} из {st.apps.length}</b> идут через прокси</> : "Системная маршрутизация AIRoute не активна"}</p></div>
         <button className="btn" onClick={() => loadIcons(true).then(() => toast("Значки обновлены"))}><Ico d={I.refresh} className="ic" />Обновить</button>
       </div>
       <div className="callout rise" style={{ ["--i" as string]: 1 }}><Ico d={I.info} />Уже открытые программы начнут ходить через прокси только после перезапуска. Нажми «Перезапустить» у нужной.</div>
@@ -57,7 +57,7 @@ export default function Apps({ st, setSt }: ViewProps) {
         <div className="tile opt main rise" style={{ ["--i" as string]: 8 }}>
           <span className="oi"><Ico d={I.win} /></span>
           <div><div className="t">Автонастройка прокси Windows <span className="badge">главный</span></div><div className="d">Программы и браузеры берут её сами</div></div>
-          <Switch on={st.systemPAC} onChange={set("systemPAC")} />
+          <Switch on={st.on} onChange={set("systemPAC")} />
         </div>
         <div className="tile opt rise" style={{ ["--i" as string]: 9 }}>
           <span className="oi"><Ico d={I.term} /></span>

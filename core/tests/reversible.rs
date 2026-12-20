@@ -226,15 +226,15 @@ fn d_crash_then_start_with_feature_on_keeps_original() {
 // ---------- перенос со старых версий ----------
 
 #[test]
-fn legacy_value_left_by_old_version() {
+fn same_address_without_provenance_is_preserved() {
     let d = tempfile::tempdir().unwrap();
     let l = ledger(d.path());
-    // старая версия упала и оставила свой адрес, учёта ещё нет
+    // Без записи адрес мог принадлежать другому приложению.
     let env = Env::with(&[("HTTPS_PROXY", "http://127.0.0.1:18765"), ("HTTP_PROXY", "http://127.0.0.1:18765")]);
     sync_env(&env, &l, true, 18765).unwrap();
     sync_env(&env, &l, false, 18765).unwrap();
-    assert_eq!(env.get_v("HTTPS_PROXY"), None);
-    assert_eq!(env.get_v("HTTP_PROXY"), None);
+    assert_eq!(env.get_v("HTTPS_PROXY").as_deref(), Some("http://127.0.0.1:18765"));
+    assert_eq!(env.get_v("HTTP_PROXY").as_deref(), Some("http://127.0.0.1:18765"));
     // а чужой локальный порт без учёта — не наш
     let env = Env::with(&[("HTTPS_PROXY", "http://127.0.0.1:7890")]);
     sync_env(&env, &l, true, 18765).unwrap();
@@ -298,4 +298,33 @@ fn release_reports_kind() {
     let l = ledger(d.path());
     let env = Env::with(&[]);
     assert_eq!(l.release(&env, "X").unwrap(), Released::NotOurs);
+}
+
+#[test]
+fn relay_outage_releases_test_stores_without_accessing_windows_settings() {
+    use airoute_core::apply::effective;
+    use airoute_core::config::{Config, ProxyEntry};
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let env = Env::with(&[("HTTPS_PROXY", "corporate")]);
+    let (file, path) = claude(d.path());
+    let config = Config {
+        system_pac: true, env_vars: true, claude_code: true, relay_port: 18765,
+        proxies: vec![ProxyEntry { id: "test".into(), name: "test".into(),
+            proxy: airoute_core::proxy::parse_proxy("127.0.0.1:1080").unwrap() }],
+        ..Config::default()
+    };
+    for ready in [false, true, false, true, false] {
+        let e = effective(&config, ready);
+        sync_env(&env, &l, e.env_vars, e.relay_port).unwrap();
+        sync_claude(&file, &l, e.claude_code, e.relay_port).unwrap();
+        if e.system_pac {
+            l.apply(&env, "pac", "test-pac", false).unwrap();
+        } else {
+            l.release(&env, "pac").unwrap();
+        }
+        assert_eq!(env.get_v("pac").is_some(), ready);
+        assert_eq!(env.get_v("HTTPS_PROXY").unwrap(), if ready {"http://127.0.0.1:18765"} else {"corporate"});
+        assert_eq!(path.exists() && json(&path)["env"]["HTTPS_PROXY"].is_string(), ready);
+    }
 }

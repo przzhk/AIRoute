@@ -177,18 +177,16 @@ fn js(s: &str) -> String {
     Value::String(s.into()).to_string()
 }
 
-/// Ставит или снимает набор полей через учёт. `legacy` — какие поля без записи в учёте считать
-/// оставленными старой версией AIRoute (только точное совпадение с нашим значением).
-fn sync_fields(s: &dyn Store, l: &Ledger, on: bool, fields: &[(&str, String, bool)]) -> Result<(), String> {
-    for (k, want, legacy_ok) in fields {
-        if on {
-            let legacy = *legacy_ok && !l.has(s, k)? && s.owns(k, s.get(k)?.as_deref(), want);
-            l.apply(s, k, want, legacy)?;
-        } else {
-            l.release(s, k)?;
+/// Совпадение адреса без записи в журнале не подтверждает принадлежность настройки.
+fn sync_fields(s: &dyn Store, l: &Ledger, on: bool, fields: &[(&str, String)]) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for (k, want) in fields {
+        let result = if on { l.apply(s, k, want, false) } else { l.release(s, k).map(|_| ()) };
+        if let Err(err) = result {
+            errors.push(format!("{k}: {err}"));
         }
     }
-    Ok(())
+    if errors.is_empty() { Ok(()) } else { Err(errors.join(", ")) }
 }
 
 // ---------- Claude Code ----------
@@ -213,7 +211,7 @@ pub fn set_claude_code(on: bool, port: u16) -> Result<(), String> {
 
 pub fn sync_claude(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
     let url = js(&relay_url(port));
-    sync_fields(s, l, on, &[("HTTPS_PROXY", url.clone(), true), ("HTTP_PROXY", url, true), ("NO_PROXY", js(NO_PROXY_LIST), false)])
+    sync_fields(s, l, on, &[("HTTPS_PROXY", url.clone()), ("HTTP_PROXY", url), ("NO_PROXY", js(NO_PROXY_LIST))])
 }
 
 // ---------- Antigravity ----------
@@ -240,9 +238,7 @@ pub fn set_antigravity(on: bool, port: u16) -> Result<(), String> {
 
 pub fn sync_antigravity(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
     let url = js(&relay_url(port));
-    // http.proxySupport считаем оставленным старой версией, только если и http.proxy — её
-    let legacy_proxy = !l.has(s, "http.proxy")? && s.owns("http.proxy", s.get("http.proxy")?.as_deref(), &url);
-    sync_fields(s, l, on, &[("http.proxy", url, true), ("http.proxySupport", js("override"), legacy_proxy)])
+    sync_fields(s, l, on, &[("http.proxy", url), ("http.proxySupport", js("override"))])
 }
 
 // ---------- переменные окружения ----------
@@ -253,7 +249,7 @@ pub fn set_env_vars(on: bool, port: u16) -> Result<(), String> {
 
 pub fn sync_env(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
     let url = relay_url(port);
-    sync_fields(s, l, on, &[("HTTPS_PROXY", url.clone(), true), ("HTTP_PROXY", url, true), ("NO_PROXY", NO_PROXY_LIST.to_string(), false)])
+    sync_fields(s, l, on, &[("HTTPS_PROXY", url.clone()), ("HTTP_PROXY", url), ("NO_PROXY", NO_PROXY_LIST.to_string())])
 }
 
 // ---------- Codex CLI ----------

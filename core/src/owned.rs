@@ -23,6 +23,10 @@ pub trait Store {
     fn get(&self, key: &str) -> Result<Option<String>, String>;
     /// Записать значение; None — удалить параметр.
     fn set(&self, key: &str, v: Option<&str>) -> Result<(), String>;
+    /// Для составных параметров сохраняем независимые изменения пользователя.
+    fn restore_value(&self, original: Option<String>, _cur: Option<&str>, _applied: &str) -> Result<Option<String>, String> {
+        Ok(original)
+    }
     /// Принадлежит ли текущее значение AIRoute (совпадает с тем, что он поставил).
     fn owns(&self, _key: &str, cur: Option<&str>, applied: &str) -> bool {
         cur == Some(applied)
@@ -35,6 +39,21 @@ struct Entry {
     original: Option<String>,
     /// Что поставил AIRoute.
     applied: String,
+    /// Предыдущее подтверждённое значение до завершения смены порта/URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<String>,
+}
+
+impl Entry {
+    fn matching(&self, s: &dyn Store, key: &str, cur: Option<&str>) -> Result<Option<String>, String> {
+        for encrypted in self.previous.iter().chain(std::iter::once(&self.applied)) {
+            let value = unprotect_checked(encrypted)?;
+            if s.owns(key, cur, &value) {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -109,35 +128,47 @@ impl Ledger {
     /// `legacy_ours` — значение без записи в учёте, которое точно оставила старая версия AIRoute
     /// (тогда исходным считается «параметра не было»).
     pub fn apply(&self, s: &dyn Store, key: &str, want: &str, legacy_ours: bool) -> Result<(), String> {
+        self.apply_protected(s, key, want, legacy_ours, crate::platform::try_protect)
+    }
+
+    fn apply_protected(&self, s: &dyn Store, key: &str, want: &str, legacy_ours: bool,
+                       protect: fn(&str) -> Result<String, String>) -> Result<(), String> {
         let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let fk = full_key(s, key);
         let mut book = self.read()?;
         let cur = s.get(key)?;
-        match book.entries.get(&fk).cloned() {
-            None => {
-                let original = if legacy_ours { None } else { cur.clone() };
-                book.entries.insert(fk, Entry { original: original.map(|v| crate::platform::protect(&v)), applied: want.to_string() });
-                // сначала учёт, потом система: при сбое записи систему не трогаем
-                self.write(&book)?;
-                if cur.as_deref() != Some(want) {
-                    s.set(key, Some(want))?;
+        let mut original = if legacy_ours { None } else { cur.clone() };
+        let mut previous = None;
+        if let Some(e) = book.entries.get(&fk) {
+            if let Some(old) = e.matching(s, key, cur.as_deref())? {
+                let saved = e.original.as_deref().map(unprotect_checked).transpose()?;
+                original = s.restore_value(saved, cur.as_deref(), &old)?;
+                if old != want {
+                    previous = Some(protect(&old)?);
                 }
-                Ok(())
-            }
-            Some(mut e) => {
-                if !s.owns(key, cur.as_deref(), &e.applied) {
-                    // значение поменяли после AIRoute — теперь исходным считается оно
-                    e.original = cur.clone().map(|v| crate::platform::protect(&v));
-                }
-                e.applied = want.to_string();
-                book.entries.insert(fk, e);
-                self.write(&book)?;
-                if cur.as_deref() != Some(want) {
-                    s.set(key, Some(want))?;
-                }
-                Ok(())
             }
         }
+        let entry = Entry {
+            original: original.as_deref().map(protect).transpose()?,
+            applied: protect(want)?,
+            previous,
+        };
+        // После сбоя WinINet мог оставить как старое, так и новое значение.
+        // До подтверждения записи оба варианта восстанавливаются после перезапуска.
+        book.entries.insert(fk.clone(), entry);
+        self.write(&book)?;
+        if cur.as_deref() != Some(want) {
+            s.set(key, Some(want))?;
+            if s.get(key)?.as_deref() != Some(want) {
+                return Err(format!("Не удалось подтвердить изменение {key}"));
+            }
+        }
+        if let Some(e) = book.entries.get_mut(&fk) {
+            if e.previous.take().is_some() {
+                self.write(&book)?;
+            }
+        }
+        Ok(())
     }
 
     /// Снимает значение AIRoute: возвращает исходное, если текущее всё ещё поставлено AIRoute.
@@ -148,13 +179,17 @@ impl Ledger {
         let mut book = self.read()?;
         let Some(e) = book.entries.get(&fk).cloned() else { return Ok(Released::NotOurs) };
         let cur = s.get(key)?;
-        let res = if s.owns(key, cur.as_deref(), &e.applied) {
+        let res = if let Some(applied) = e.matching(s, key, cur.as_deref())? {
             let original = match &e.original {
                 Some(p) => Some(unprotect_checked(p)?),
                 None => None,
             };
+            let original = s.restore_value(original, cur.as_deref(), &applied)?;
             if cur != original {
                 s.set(key, original.as_deref())?;
+                if s.get(key)? != original {
+                    return Err(format!("Не удалось подтвердить восстановление {key}"));
+                }
             }
             Released::Restored
         } else {
@@ -186,7 +221,7 @@ impl Ledger {
         if book.entries.contains_key(&fk) {
             return Ok(());
         }
-        book.entries.insert(fk, Entry { original: original.map(crate::platform::protect), applied: applied.to_string() });
+        book.entries.insert(fk, Entry { original: original.map(crate::platform::try_protect).transpose()?, applied: crate::platform::try_protect(applied)?, previous: None });
         self.write(&book)
     }
 }
@@ -357,6 +392,39 @@ mod tests {
         l.apply(&s, "A", "http://127.0.0.1:18765", true).unwrap();
         l.release(&s, "A").unwrap();
         assert_eq!(s.val("A"), None);
+    }
+
+    #[test]
+    fn failed_protection_preserves_ledger_and_system() {
+        let (_d, l) = ledger();
+        let s = MemStore::new("env");
+        s.put("key", Some("secret"));
+        let fail = |_: &str| Err("DPAPI error".to_string());
+        assert!(l.apply_protected(&s, "key", "B", false, fail).is_err());
+        assert!(!l.path().exists());
+        assert_eq!(s.val("key").as_deref(), Some("secret"));
+        l.apply(&s, "key", "B", false).unwrap();
+        let before = std::fs::read(l.path()).unwrap();
+        assert!(l.apply_protected(&s, "key", "C", false, fail).is_err());
+        assert_eq!(before, std::fs::read(l.path()).unwrap());
+        assert_eq!(s.val("key").as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn interrupted_reapply_recovers_both_outcomes_after_restart() {
+        for actual in ["B", "C"] {
+            let (_d, l) = ledger();
+            let s = MemStore::new("env");
+            s.put("key", Some("A"));
+            l.apply(&s, "key", "B", false).unwrap();
+            *s.fail_set.lock().unwrap() = true;
+            assert!(l.apply(&s, "key", "C", false).is_err());
+            *s.fail_set.lock().unwrap() = false;
+            s.put("key", Some(actual));
+            let reopened = Ledger::at(l.path());
+            assert_eq!(reopened.release(&s, "key").unwrap(), Released::Restored);
+            assert_eq!(s.val("key").as_deref(), Some("A"));
+        }
     }
 
     #[test]

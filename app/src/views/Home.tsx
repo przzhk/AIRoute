@@ -34,7 +34,7 @@ export default function Home({ st, setSt, go }: ViewProps & { go: (t: string) =>
   const uptime = useUptime(st.onSince);
 
   const active = st.proxies.find((p) => p.active);
-  const on = st.systemPAC;
+  const on = st.on;
   const last = pts.length ? pts[pts.length - 1][1] : null;
   const okPts = pts.map((p) => p[1]).filter((v): v is number => v != null);
   const avg = okPts.length ? Math.round(okPts.reduce((a, b) => a + b, 0) / okPts.length) : null;
@@ -85,7 +85,7 @@ export default function Home({ st, setSt, go }: ViewProps & { go: (t: string) =>
           <span className="live uptime"><span className="dot" />{on ? uptime : st.proxies.length ? "не защищено" : "нет прокси"}</span>
         </div>
         <div className="status-word"><span className="w-on">Включено</span><span className="w-off">Выключено</span></div>
-        <p className="sub">{on ? <><b>ИИ-программы</b> идут через прокси, остальное — напрямую</> : <>Все программы идут <b>напрямую</b></>}</p>
+        <p className="sub">{on ? <><b>ИИ-программы</b> идут через прокси, остальное — напрямую</> : <>Системная маршрутизация AIRoute не активна</>}</p>
         <div className="route">
           <div className="node"><span className="n"><Ico d={I.pc} /></span><em>Этот ПК</em></div>
           <div className="link"><i /></div>
@@ -161,7 +161,7 @@ export default function Home({ st, setSt, go }: ViewProps & { go: (t: string) =>
       </section>
 
       <section className="tile apps rise" style={{ ["--i" as string]: 5, cursor: "pointer" }} onClick={() => go("apps")}>
-        <div className="tile-head"><span className="eyebrow">Программы</span><span className="count">{on ? <><b>{appsOn}</b> из {st.apps.length} через прокси</> : "все напрямую"}</span></div>
+        <div className="tile-head"><span className="eyebrow">Программы</span><span className="count">{on ? <><b>{appsOn}</b> из {st.apps.length} через прокси</> : "системный прокси не активен"}</span></div>
         <div className="row">
           {st.apps.map((a, i) => {
             const s = !a.running ? "idle" : a.routed ? "on" : "direct";

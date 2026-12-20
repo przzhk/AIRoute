@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, on, type State } from "./api";
 
 /** Общее состояние программы: подгружается при старте и обновляется событиями из Rust. */
 export function useAppState() {
-  const [st, setSt] = useState<State | null>(null);
+  const [st, update] = useState<State | null>(null);
+  const setSt = useCallback((next: State) => {
+    update((prev) => prev && prev.revision > next.revision ? prev : next);
+  }, []);
   useEffect(() => {
     api.state().then(setSt).catch(() => {});
     const off = on<State>("state", setSt);

@@ -93,20 +93,20 @@ unsafe fn from_wide(p: *const u16) -> String {
 
 // ---------- DPAPI: пароли в config.json хранятся зашифрованными ----------
 
-pub fn protect(s: &str) -> String {
+pub fn try_protect(s: &str) -> Result<String, String> {
     if s.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let mut data = s.as_bytes().to_vec();
     let inp = DataBlob { cb: data.len() as u32, pb: data.as_mut_ptr() };
     let mut out = DataBlob { cb: 0, pb: std::ptr::null_mut() };
     unsafe {
         if CryptProtectData(&inp, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 1, &mut out) == 0 {
-            return s.to_string();
+            return Err(format!("Windows не защитила данные DPAPI: {}", std::io::Error::last_os_error()));
         }
         let v = std::slice::from_raw_parts(out.pb, out.cb as usize).to_vec();
         LocalFree(out.pb as *mut c_void);
-        format!("dpapi:{}", base64::engine::general_purpose::STANDARD.encode(v))
+        Ok(format!("dpapi:{}", base64::engine::general_purpose::STANDARD.encode(v)))
     }
 }
 
@@ -133,7 +133,7 @@ const OPT_REFRESH: u32 = 37;
 const FLAG_DIRECT: u32 = 1;
 const FLAG_AUTO_URL: u32 = 4;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 struct PerConn {
     flags: u32,
     server: String,
@@ -186,7 +186,7 @@ fn set_per_conn(p: &PerConn) -> Result<(), String> {
     }
     // проверяем, что Windows действительно применила то, что просили
     let now = query_per_conn().ok_or("не удалось прочитать настройки прокси Windows после изменения")?;
-    if now.url != p.url || (now.flags & FLAG_AUTO_URL) != (p.flags & FLAG_AUTO_URL) {
+    if &now != p {
         return Err("Windows не применила настройки прокси".into());
     }
     Ok(())
@@ -211,15 +211,36 @@ impl crate::owned::Store for PacStore {
         };
         set_per_conn(&p)
     }
+    fn restore_value(&self, original: Option<String>, cur: Option<&str>, applied: &str) -> Result<Option<String>, String> {
+        let parse = |text: &str| serde_json::from_str::<PerConn>(text).map_err(|e| e.to_string());
+        let mut prior = parse(original.as_deref().ok_or("Нет резервной копии PAC")?)?;
+        let now = parse(cur.ok_or("Нет текущих настроек PAC")?)?;
+        let ours = parse(applied)?;
+        // Адрес и флаги меняет AIRoute, остальные поля принадлежат пользователю.
+        prior.server = now.server;
+        prior.bypass = now.bypass;
+        let changed = now.flags ^ ours.flags;
+        prior.flags = (prior.flags & !changed) | (now.flags & changed);
+        serde_json::to_string(&prior).map(Some).map_err(|e| e.to_string())
+    }
     /// Наше — если включена автонастройка именно с адресом, который поставил AIRoute.
     fn owns(&self, _key: &str, cur: Option<&str>, applied: &str) -> bool {
         let (Some(cur), Ok(a)) = (cur.and_then(|c| serde_json::from_str::<PerConn>(c).ok()), serde_json::from_str::<PerConn>(applied)) else { return false };
-        cur.flags & FLAG_AUTO_URL != 0 && cur.url == a.url
+        cur.url == a.url
     }
 }
 
 fn pac_url_prefix(port: u16) -> String {
     format!("http://127.0.0.1:{port}/proxy.pac")
+}
+
+fn matches_pac(url: &str, port: u16) -> bool {
+    url.strip_prefix(&pac_url_prefix(port)).and_then(|tail| tail.strip_prefix("?v="))
+        .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn pac_active(port: u16) -> bool {
+    query_per_conn().is_some_and(|p| p.flags & FLAG_AUTO_URL != 0 && matches_pac(&p.url, port))
 }
 
 /// Перенос из версий до 2.1.2: исходные настройки лежали в network-before.json.
@@ -229,12 +250,12 @@ fn adopt_legacy(l: &crate::owned::Ledger, port: u16) -> Result<(), String> {
         return Ok(());
     }
     let Some(cur) = query_per_conn() else { return Ok(()) };
-    if cur.flags & FLAG_AUTO_URL == 0 || !cur.url.starts_with(&pac_url_prefix(port)) {
+    if cur.flags & FLAG_AUTO_URL == 0 || !matches_pac(&cur.url, port) {
         return Ok(());
     }
     let original = match std::fs::read(backup_path()) {
         Ok(b) => serde_json::from_slice::<PerConn>(&b).map_err(|e| format!("network-before.json повреждён: {e}. Настройки прокси Windows не трогаю."))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PerConn { flags: (cur.flags & !FLAG_AUTO_URL) | FLAG_DIRECT, server: cur.server.clone(), bypass: cur.bypass.clone(), url: String::new() },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("не удалось прочитать network-before.json: {e}")),
     };
     let o = serde_json::to_string(&original).map_err(|e| e.to_string())?;
@@ -731,5 +752,61 @@ pub fn launch_app(id: &str) -> Result<String, String> {
         Ok(format!("{} запускается.", app.name))
     } else {
         Err(format!("{} не нашлась на этом компьютере.", app.name))
+    }
+}
+
+#[cfg(test)]
+mod pac_tests {
+    use super::*;
+    use crate::owned::Store;
+
+    #[test]
+    fn merge_independent_windows_changes() {
+        let original = r#"{"flags":8,"server":"old","bypass":"old","url":"prior"}"#;
+        let current = r#"{"flags":7,"server":"new","bypass":"new","url":"our"}"#;
+        let applied = r#"{"flags":5,"server":"old","bypass":"old","url":"our"}"#;
+        let value = PacStore.restore_value(Some(original.to_owned()), Some(current), applied).unwrap().unwrap();
+        let result: PerConn = serde_json::from_str(&value).unwrap();
+        assert_eq!(result, PerConn {flags: 10, server: "new".into(), bypass: "new".into(), url: "prior".into()});
+    }
+
+    #[test]
+    fn reapply_failure_then_restart_restores_only_owned_pac_fields() {
+        use crate::owned::{Ledger, Released};
+        use std::cell::RefCell;
+        struct MockPac(RefCell<String>);
+        impl Store for MockPac {
+            fn ns(&self) -> String { PacStore.ns() }
+            fn get(&self, _: &str) -> Result<Option<String>, String> { Ok(Some(self.0.borrow().clone())) }
+            fn set(&self, _: &str, v: Option<&str>) -> Result<(), String> {
+                let text = v.unwrap();
+                if text.contains("failed") { return Err("WinINet отказал".into()); }
+                self.0.replace(text.to_string());
+                Ok(())
+            }
+            fn owns(&self, key: &str, cur: Option<&str>, applied: &str) -> bool {
+                PacStore.owns(key, cur, applied)
+            }
+            fn restore_value(&self, original: Option<String>, cur: Option<&str>, applied: &str) -> Result<Option<String>, String> {
+                PacStore.restore_value(original, cur, applied)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::at(dir.path().join("owned.json"));
+        let state = MockPac(RefCell::new(r#"{"flags":8,"server":"old","bypass":"old","url":"prior"}"#.into()));
+        ledger.apply(&state, "pac", r#"{"flags":5,"server":"old","bypass":"old","url":"ours"}"#, false).unwrap();
+        state.0.replace(r#"{"flags":7,"server":"edited","bypass":"edited","url":"ours"}"#.into());
+        assert!(ledger.apply(&state, "pac", r#"{"flags":5,"server":"edited","bypass":"edited","url":"failed"}"#, false).is_err());
+        let reopened = Ledger::at(ledger.path());
+        assert_eq!(reopened.release(&state, "pac").unwrap(), Released::Restored);
+        let result: PerConn = serde_json::from_str(&state.0.borrow()).unwrap();
+        assert_eq!(result, PerConn { flags: 10, server: "edited".into(), bypass: "edited".into(), url: "prior".into() });
+    }
+
+    #[test]
+    fn match_only_exact_versioned_pac() {
+        assert!(matches_pac("http://127.0.0.1:123/proxy.pac?v=42", 123));
+        assert!(!matches_pac("http://127.0.0.1:123/proxy.pac", 123));
+        assert!(!matches_pac("http://127.0.0.1:123/proxy.pac.other", 123));
     }
 }

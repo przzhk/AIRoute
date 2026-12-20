@@ -16,8 +16,11 @@ mod stub {
         let mut g = ENV.lock().unwrap();
         f(g.get_or_insert_with(HashMap::new))
     }
-    pub fn protect(s: &str) -> String {
-        s.to_string()
+    pub fn pac_active(port: u16) -> bool {
+        *PAC.lock().unwrap() == format!("http://127.0.0.1:{port}/proxy.pac")
+    }
+    pub fn try_protect(s: &str) -> Result<String, String> {
+        Ok(s.to_string())
     }
     pub fn unprotect(s: &str) -> String {
         s.to_string()

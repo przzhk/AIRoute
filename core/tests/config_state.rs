@@ -2,7 +2,9 @@
 //! включение интеграций только при готовом релее (P1-03).
 //! Отдельный процесс: каталог настроек — временный (AIROUTE_HOME).
 
-use airoute_core::apply::{apply_all, effective};
+use airoute_core::apply::effective;
+#[cfg(not(windows))]
+use airoute_core::apply::apply_all;
 use airoute_core::config::{config_path, Config, ProxyEntry};
 use airoute_core::proxy::parse_proxy;
 use airoute_core::relay::switch_target;
@@ -278,6 +280,9 @@ fn import_bad_active_and_bad_json() {
 
 // ---------- P1-03: интеграции только при готовом релее ----------
 
+// apply_all вызывает WinINet и HKCU даже с временным USERPROFILE.
+// Полный прогон с in-memory платформой доступен вне Windows.
+#[cfg(not(windows))]
 #[test]
 fn e_relay_not_ready_changes_nothing() {
     let _g = home();
@@ -311,7 +316,45 @@ fn e_relay_not_ready_changes_nothing() {
 fn no_proxies_means_no_integrations() {
     let _g = home();
     let c = Config { system_pac: true, env_vars: true, ..Default::default() };
-    let msgs = apply_all(&c, true);
-    assert!(msgs.iter().any(|m| m.contains("добавьте прокси")));
-    assert_eq!(airoute_core::platform::get_user_env_opt("HTTP_PROXY").unwrap(), None);
+    assert!(!effective(&c, true).any_feature());
+}
+
+#[test]
+fn sanitized_profiles_sharing_endpoint_keep_identity_and_selection() {
+    let mut c = sample();
+    let mut second = c.proxies[2].clone();
+    second.id = "eeeeeeeeeeee".into();
+    second.proxy.user = "11111111-2222-3333-4444-555555555555".into();
+    second.proxy.pass = second.proxy.pass.replace(UUID, &second.proxy.user);
+    c.active = second.id.clone();
+    c.proxies.push(second);
+    let sanitized = Config::parse_import(&serde_json::to_vec(&c.export_json(false)).unwrap()).unwrap();
+    let (restored, missing) = Config::default().merge_import(sanitized.clone());
+    assert_eq!(missing, 4);
+    assert_eq!(restored.proxies.len(), 4);
+    assert_eq!(restored.active, restored.proxies[3].id);
+    let (again, _) = restored.merge_import(sanitized.clone());
+    assert_eq!(again.proxies, restored.proxies);
+    assert_eq!(again.active, restored.active);
+    let (completed, missing) = again.merge_import(c.clone());
+    assert_eq!(missing, 0);
+    assert_eq!(completed.proxies.len(), 4);
+    assert_eq!(completed.active_proxy().unwrap().proxy, c.proxies[3].proxy);
+    c.proxies.swap(2, 3);
+    let (same, _) = c.merge_import(sanitized);
+    assert_eq!(same.active, c.active);
+    assert_eq!(same.proxies, c.proxies);
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_dpapi_read_cannot_erase_saved_password() {
+    let _g = home();
+    let mut cfg = sample();
+    cfg.proxies[0].proxy.pass = "dpapi:invalid!".into();
+    let bytes = serde_json::to_vec(&cfg).unwrap();
+    std::fs::create_dir_all(config_path().parent().unwrap()).unwrap();
+    std::fs::write(config_path(), &bytes).unwrap();
+    assert!(Config::update(|c| { c.failover = false; Ok(()) }).is_err());
+    assert_eq!(std::fs::read(config_path()).unwrap(), bytes);
 }

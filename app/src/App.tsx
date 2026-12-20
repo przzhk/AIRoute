@@ -65,7 +65,7 @@ export default function App() {
           <button className="x" title="Скрыть в трей" onClick={() => win.hide()}><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" /></svg></button>
         </div>
       </header>
-      {st?.relayError && <div className="callout warn" style={{ margin: "0 16px 8px" }}><Ico d={I.info} />{st.relayError.replace(/\.$/, "")}. Настройки системы не менялись, программы идут напрямую. Перезапустите AIRoute.</div>}
+      {st?.relayError && <div className="callout warn" style={{ margin: "0 16px 8px" }}><Ico d={I.info} />{st.relayError.replace(/\.$/, "")}. Проверьте настройки сети.</div>}
       <div className="content">
         <AnimatePresence mode="wait">
           <motion.div key={tab} style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}

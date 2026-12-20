@@ -38,8 +38,9 @@ fn logs() -> (Lines, LogFn) {
 }
 
 #[test]
+#[ignore = "нужен SINGBOX, запуск с --include-ignored"]
 fn start_ready_remove_and_no_config_left() {
-    let Some(bin) = bin() else { eprintln!("нет sing-box, пропускаю"); return };
+    let bin = bin().expect("укажите путь к sing-box в SINGBOX");
     let d = tempfile::tempdir().unwrap();
     let sb = SingBox::with_dir(Some(bin), d.path().to_path_buf());
     let (lg, f) = logs();
@@ -52,6 +53,12 @@ fn start_ready_remove_and_no_config_left() {
     let pa = sb.wait_ready("0000000000aa", &ports, Duration::from_secs(15)).expect("a не готов");
     let pb = sb.wait_ready("0000000000bb", &ports, Duration::from_secs(15)).expect("b не готов");
     assert_ne!(pa, pb);
+    let previous = ports;
+    let ports: Ports = Default::default();
+    assert!(sb.sync(&[a.clone(), b.clone()], &ports).is_empty());
+    assert!(previous.lock().unwrap().is_empty());
+    assert_eq!(ports.lock().unwrap().get(&a.id), Some(&pa));
+    assert_eq!(ports.lock().unwrap().get(&b.id), Some(&pb));
     assert!(!files(d.path()).iter().any(|f| f.ends_with(".json")), "конфигурации с UUID удалены после запуска: {:?}", files(d.path()));
     let text = lg.lock().unwrap().join("\n");
     assert!(!text.contains("bf000d23"), "в журнале нет UUID: {text}");
@@ -71,8 +78,9 @@ fn start_ready_remove_and_no_config_left() {
 }
 
 #[test]
+#[ignore = "нужен SINGBOX, запуск с --include-ignored"]
 fn port_conflict_is_retried_with_new_port() {
-    let Some(bin) = bin() else { return };
+    let bin = bin().expect("укажите путь к sing-box в SINGBOX");
     let d = tempfile::tempdir().unwrap();
     let busy = TcpListener::bind("127.0.0.1:0").unwrap();
     let busy_port = busy.local_addr().unwrap().port();
@@ -97,8 +105,9 @@ fn port_conflict_is_retried_with_new_port() {
 }
 
 #[test]
+#[ignore = "нужен SINGBOX, запуск с --include-ignored"]
 fn attempts_exhausted_gives_clear_error() {
-    let Some(bin) = bin() else { return };
+    let bin = bin().expect("укажите путь к sing-box в SINGBOX");
     let d = tempfile::tempdir().unwrap();
     let busy = TcpListener::bind("127.0.0.1:0").unwrap();
     let busy_port = busy.local_addr().unwrap().port();
@@ -122,9 +131,7 @@ fn early_exit_is_not_running() {
     // «sing-box», который сразу завершается
     let d = tempfile::tempdir().unwrap();
     let fake = if cfg!(windows) { PathBuf::from("cmd.exe") } else { PathBuf::from("/bin/false") };
-    if !fake.exists() && !cfg!(windows) {
-        return;
-    }
+    assert!(cfg!(windows) || fake.exists());
     let sb = SingBox::with_dir(Some(fake), d.path().join("sb"));
     let (lg, f) = logs();
     sb.set_log(f);
@@ -142,4 +149,24 @@ fn missing_binary_reports_immediately() {
     let sb = SingBox::with_dir(None, d.path().to_path_buf());
     let errs = sb.sync(&[vless("0000000000ff", 1)], &Default::default());
     assert!(errs.iter().any(|e| e.contains("не найден")), "{errs:?}");
+}
+
+#[test]
+#[ignore = "нужен SINGBOX, запуск с --include-ignored"]
+fn rapid_edits_and_relay_restart_during_start() {
+    let d = tempfile::tempdir().unwrap();
+    let sb = SingBox::with_dir(Some(bin().expect("SINGBOX")), d.path().to_path_buf());
+    let old: Ports = Default::default();
+    let new: Ports = Default::default();
+    let id = "0000000000af";
+    for port in 1..=5 {
+        sb.sync(&[vless(id, port)], &old);
+    }
+    sb.sync(&[vless(id, 5)], &new);
+    sb.wait_ready(id, &new, Duration::from_secs(15)).expect("последний запуск");
+    assert!(old.lock().unwrap().is_empty());
+    assert_eq!(sb.running(), 1);
+    sb.stop_all();
+    assert!(new.lock().unwrap().is_empty());
+    assert!(files(d.path()).is_empty());
 }

@@ -5,6 +5,7 @@ export type ProxyView = { id: string; name: string; scheme: string; display: str
 export type Group = { id: string; name: string; hint: string; domains: string[] };
 export type AppView = { id: string; name: string; running: boolean; routed: boolean };
 export type State = {
+  revision: number;
   proxies: ProxyView[]; active: string | null; failover: boolean; relayPort: number; relayAlive: boolean; on: boolean;
   systemPAC: boolean; systemPACNow: boolean; claudeCode: boolean; codexCLI: boolean; antigravity: boolean; antigravityInstalled: boolean;
   envVars: boolean; autostart: boolean; autoCheckMin: number; notify: boolean; theme: string; updateUrl: string;

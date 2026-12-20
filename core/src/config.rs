@@ -147,7 +147,11 @@ impl Config {
                     }
                 }
                 for e in c.proxies.iter_mut() {
-                    e.proxy.pass = crate::platform::unprotect(&e.proxy.pass);
+                    let secret = crate::platform::unprotect(&e.proxy.pass);
+                    if e.proxy.pass.starts_with("dpapi:") && secret.is_empty() {
+                        return Err("Не удалось расшифровать прокси в config.json. Откройте AIRoute в исходной учётной записи Windows.".into());
+                    }
+                    e.proxy.pass = secret;
                 }
                 if !c.proxies.iter().any(|e| e.id == c.active) {
                     c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
@@ -161,7 +165,7 @@ impl Config {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut disk = self.clone();
         for e in disk.proxies.iter_mut() {
-            e.proxy.pass = crate::platform::protect(&e.proxy.pass);
+            e.proxy.pass = crate::platform::try_protect(&e.proxy.pass)?;
         }
         let body = serde_json::to_vec_pretty(&disk).map_err(|e| e.to_string())?;
         crate::owned::write_atomic(&config_path(), &body)
@@ -267,14 +271,25 @@ impl Config {
             // экспорт очень старой версии: один прокси без id
             out.proxies.insert(0, ProxyEntry { id: new_id(), name: "Основной".into(), proxy: p });
         }
+        // Очищенные ссылки не идентифицируют учётную запись. Сопоставляем
+        // профили по одному, сначала по исходному ID, затем по имени.
+        let mut matched = std::collections::HashSet::new();
         for e in out.proxies.iter() {
             let same = |x: &ProxyEntry| {
                 x.proxy.scheme == e.proxy.scheme
                     && x.proxy.host.eq_ignore_ascii_case(&e.proxy.host)
                     && x.proxy.port == e.proxy.port
-                    && (e.proxy.user.is_empty() || x.proxy.user == e.proxy.user)
+                    && if e.proxy.scheme == "vless" && (e.proxy.incomplete() || x.proxy.incomplete()) {
+                        !matched.contains(&x.id) && (x.id == e.id || x.name == e.name)
+                    } else {
+                        x.proxy.user == e.proxy.user
+                    }
             };
-            if let Some(x) = proxies.iter_mut().find(|x| same(x)) {
+            let existing = proxies.iter().position(|x| x.id == e.id && same(x))
+                .or_else(|| proxies.iter().position(same));
+            if let Some(index) = existing {
+                let x = &mut proxies[index];
+                matched.insert(x.id.clone());
                 if x.proxy.incomplete() && !e.proxy.incomplete() {
                     x.proxy = e.proxy.clone();
                 }
@@ -283,6 +298,7 @@ impl Config {
                 let mut n = e.clone();
                 n.id = new_id();
                 map.insert(e.id.clone(), n.id.clone());
+                matched.insert(n.id.clone());
                 proxies.push(n);
             }
         }

@@ -137,8 +137,11 @@ fn get_via(relay_port: u16, url: &str) -> Result<String, String> {
     })
 }
 
+static PROFILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn everything() {
+    let _profile = PROFILE.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("AIROUTE_HOME", dir.path());
     let http = http_upstream();
@@ -159,13 +162,15 @@ fn everything() {
     // relay в отдельном runtime
     let switched = Arc::new(std::sync::Mutex::new(vec![]));
     let sw = switched.clone();
+    let (quit, stopped) = std::sync::mpsc::channel();
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async move {
             let (ln, port) = pick_port(0).await.unwrap();
             let mut r = Relay::new(port, Arc::new(|s| eprintln!("relay: {s}")));
-            r.on_switch = Some(Arc::new(move |id| sw.lock().unwrap().push(id)));
+            r.on_quit = Some(Arc::new(move || quit.send(()).unwrap()));
+        r.on_switch = Some(Arc::new(move |id| sw.lock().unwrap().push(id)));
             tx.send((port, r.stats.clone())).unwrap();
             r.serve(ln).await;
         });
@@ -216,6 +221,13 @@ fn everything() {
     let mut out = String::new();
     s.read_to_string(&mut out).unwrap();
     assert!(out.contains("403"));
+    assert!(stopped.try_recv().is_err());
+    let mut client = TcpStream::connect(("127.0.0.1", rport)).unwrap();
+    client.write_all(b"POST /quit HTTP/1.1\r\nHost: x\r\nX-AIRoute-Token: tok\r\n\r\n").unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.contains("bye"));
+    stopped.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
 }
 
 fn get_plain(port: u16, path: &str) -> String {
@@ -228,9 +240,10 @@ fn get_plain(port: u16, path: &str) -> String {
 
 #[test]
 fn integrations() {
+    let _profile = PROFILE.lock().unwrap();
     use airoute_core::integrations::*;
     let dir = tempfile::tempdir().unwrap();
-    // отдельный процесс-поток: свои переменные
+    std::env::set_var("AIROUTE_HOME", dir.path());
     std::env::set_var("USERPROFILE", dir.path());
     std::env::set_var("APPDATA", dir.path());
     let p = claude_settings_path();
@@ -255,19 +268,20 @@ fn integrations() {
     let npm = dir.path().join("npm");
     std::fs::create_dir_all(&npm).unwrap();
     std::fs::write(npm.join("codex.cmd"), "@echo real").unwrap();
-    assert_eq!(set_codex_cli(true, 18777).unwrap(), None);
+    assert!(write_codex_wrapper(18777).unwrap().is_some());
     let w = std::fs::read(codex_wrapper_dir().join("codex.cmd")).unwrap();
     let (w, _, _) = encoding_rs::IBM866.decode(&w);
     assert!(w.contains("set \"HTTPS_PROXY=http://127.0.0.1:18777\"") && w.contains("%*") && w.contains("Создана AIRoute"), "{w}");
-    assert!(airoute_core::platform::get_user_path().starts_with(&codex_wrapper_dir().to_string_lossy().to_string()));
-    set_codex_cli(false, 0).unwrap();
-    assert!(airoute_core::platform::get_user_path().is_empty());
+    // Не трогаем пользовательский PATH даже на Windows.
+    let local_path = path_with("test-bin", &codex_wrapper_dir(), true);
+    assert_eq!(path_with(&local_path, &codex_wrapper_dir(), false), "test-bin");
 }
 
 /// VLESS через настоящий sing-box (локальный сервер vless без TLS). Нужен SINGBOX=путь.
 #[test]
+#[ignore = "requires SINGBOX, run with --include-ignored"]
 fn vless_singbox() {
-    let Ok(bin) = std::env::var("SINGBOX") else { eprintln!("SINGBOX не задан, пропускаю"); return };
+    let bin = std::env::var("SINGBOX").expect("SINGBOX не задан");
     let dir = tempfile::tempdir().unwrap();
     let target = target_server();
     let srv_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -275,7 +289,14 @@ fn vless_singbox() {
     let srv = serde_json::json!({"log":{"level":"warn"},"inbounds":[{"type":"vless","listen":"127.0.0.1","listen_port":srv_port,"users":[{"uuid":uuid}]}],"outbounds":[{"type":"direct"}]});
     let sp = dir.path().join("srv.json");
     std::fs::write(&sp, srv.to_string()).unwrap();
-    let mut server = std::process::Command::new(&bin).args(["run", "-c"]).arg(&sp).spawn().unwrap();
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _server = Server(std::process::Command::new(&bin).args(["run", "-c"]).arg(&sp).spawn().unwrap());
     std::thread::sleep(std::time::Duration::from_millis(500));
 
     let link = format!("vless://{uuid}@127.0.0.1:{srv_port}?type=tcp&security=none#test");
@@ -287,16 +308,21 @@ fn vless_singbox() {
     assert!(errs.is_empty(), "{errs:?}");
     let local = sb.wait_ready("0a0b0c0d0e0f", &ports, std::time::Duration::from_secs(10)).expect("sing-box не запустился");
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let body = rt.block_on(async {
-        let mut s = airoute_core::relay::open_tunnel(&entry.proxy, &ports, "0a0b0c0d0e0f", &format!("127.0.0.1:{target}"), std::time::Duration::from_secs(5)).await.unwrap();
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        s.write_all(b"GET /vless HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).await.unwrap();
-        out
-    });
+    // Два реальных туннеля через один sing-box до и после замены релея.
+    let replacement = Relay::new(0, Arc::new(|_| {}));
+    for current in [&ports, &replacement.vless_ports] {
+        assert!(sb.sync(std::slice::from_ref(&entry), current).is_empty());
+        assert_eq!(current.lock().unwrap().get(&entry.id), Some(&local));
+        let body = rt.block_on(async {
+            let mut s = airoute_core::relay::open_tunnel(&entry.proxy, current, "0a0b0c0d0e0f", &format!("127.0.0.1:{target}"), std::time::Duration::from_secs(5)).await.unwrap();
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            s.write_all(b"GET /vless HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            out
+        });
+        assert!(body.contains("hello /vless"), "{body}");
+    }
+    assert!(ports.lock().unwrap().is_empty());
     sb.stop_all();
-    let _ = server.kill();
-    let _ = server.wait();
-    assert!(local > 0 && body.contains("hello /vless"), "{body}");
 }

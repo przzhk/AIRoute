@@ -28,6 +28,8 @@ pub struct Relay {
     log: Callback,
     /// Вызывается с id прокси, когда релей сам переключился на запасной.
     pub on_switch: Option<Callback>,
+    /// Завершение проходит через владельца релея, чтобы вернуть настройки Windows.
+    pub on_quit: Option<Arc<dyn Fn() + Send + Sync>>,
     pub stats: Arc<crate::stats::Stats>,
     /// Локальные порты sing-box для прокси vless: id -> порт.
     pub vless_ports: Arc<Mutex<std::collections::HashMap<String, u16>>>,
@@ -35,7 +37,7 @@ pub struct Relay {
 
 impl Relay {
     pub fn new(port: u16, log: Callback) -> Self {
-        Relay { cache: Default::default(), port, log, on_switch: None, stats: Default::default(), vless_ports: Default::default() }
+        Relay { cache: Default::default(), port, log, on_switch: None, on_quit: None, stats: Default::default(), vless_ports: Default::default() }
     }
 
     /// Открывает туннель до target через активный прокси, а при сбое — через запасные.
@@ -201,12 +203,11 @@ impl Relay {
                 "/quit" => {
                     let tok = req.headers.iter().find(|h| h.name.eq_ignore_ascii_case("x-airoute-token")).map(|h| String::from_utf8_lossy(h.value).to_string());
                     if method == "POST" && !cfg.token.is_empty() && tok.as_deref() == Some(cfg.token.as_str()) {
+                        let Some(quit) = self.on_quit.clone() else {
+                            return respond_raw(client.get_mut(), 503, "shutdown unavailable").await;
+                        };
                         respond_raw(client.get_mut(), 200, "bye").await?;
-                        self.logf("служба: остановлена по запросу окна".into());
-                        tokio::spawn(async {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                            std::process::exit(0);
-                        });
+                        tokio::task::spawn_blocking(move || quit());
                         Ok(())
                     } else {
                         respond_raw(client.get_mut(), 403, "forbidden").await

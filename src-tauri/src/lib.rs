@@ -1,6 +1,6 @@
 //! AIRoute 2: окно, трей, релей, проверки и уведомления.
 
-use airoute_core::apply::{apply_all, suspend, turn_off_everything};
+use airoute_core::apply::{apply_all, suspend};
 use airoute_core::relay::relay_alive;
 use airoute_core::check::{self, CheckItem, BLOCKED};
 use airoute_core::config::{self, Config, ProxyEntry, GROUPS, PRESETS};
@@ -30,10 +30,18 @@ pub enum RelayState {
     Stopped,
 }
 
+// Общая очередь применения и публикации настроек. Сетевые проверки выполняются вне блокировки.
+static APPLY: Mutex<()> = Mutex::new(());
+static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn apply_guard() -> std::sync::MutexGuard<'static, ()> {
+    APPLY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub struct AppState {
     relay: Mutex<Option<Relay>>,
     relay_state: Mutex<RelayState>,
-    relay_restarts: Mutex<u32>,
+    listener: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     singbox: SingBox,
     latency: Mutex<VecDeque<(i64, Option<u64>)>>,
     country: Mutex<String>,
@@ -175,13 +183,17 @@ fn app_group(id: &str) -> (&'static str, bool) {
 fn state_json(app: &AppHandle, c: &Config) -> Value {
     let st = app.state::<AppState>();
     let rs = st.relay_state.lock().unwrap().clone();
-    let relay_alive = matches!(rs, RelayState::Ready(_));
+    let relay_alive = rs == RelayState::Ready(c.relay_port) && listener_running(app);
+    let pac = platform::pac_active(c.relay_port);
     let relay_error = match &rs {
         RelayState::Failed(e) => e.clone(),
         RelayState::Stopped => "Локальный релей AIRoute остановлен".into(),
+        RelayState::Ready(_) if c.system_pac && !pac => "Не удалось подтвердить применение PAC в Windows".into(),
+        RelayState::Ready(_) if !c.system_pac && pac => "Windows всё ещё использует PAC AIRoute".into(),
         _ => String::new(),
     };
-    let on = c.system_pac && relay_alive && !c.proxies.is_empty();
+    let on = routing_active(relay_alive, pac, c.proxies.len());
+    track_on(on);
     let apps: Vec<AppView> = APPS
         .iter()
         .map(|a| {
@@ -211,7 +223,8 @@ fn state_json(app: &AppHandle, c: &Config) -> Value {
         "relayError": relay_error,
         "on": on,
         "systemPAC": c.system_pac,
-        "systemPACNow": platform::system_pac_state(),
+        "systemPACNow": pac,
+        "revision": REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         "claudeCode": c.claude_code,
         "codexCLI": c.codex_cli,
         "codexInstalled": airoute_core::integrations::find_real_codex().is_some(),
@@ -239,16 +252,17 @@ fn state_json(app: &AppHandle, c: &Config) -> Value {
 }
 
 fn push_state(app: &AppHandle) {
+    let _guard = apply_guard();
     if let Ok(c) = load() {
         let _ = app.emit("state", state_json(app, &c));
-        refresh_tray(app, c);
+        refresh_tray(app);
     }
 }
 
 /// Меню трея меняем только в главном потоке, чтобы не было взаимной блокировки.
-fn refresh_tray(app: &AppHandle, c: Config) {
+fn refresh_tray(app: &AppHandle) {
     let a = app.clone();
-    let _ = app.run_on_main_thread(move || update_tray(&a, &c));
+    let _ = app.run_on_main_thread(move || { if let Ok(c) = load() { update_tray(&a, &c); } });
 }
 
 fn sync_singbox(app: &AppHandle, c: &Config) -> Vec<String> {
@@ -260,27 +274,56 @@ fn sync_singbox(app: &AppHandle, c: &Config) -> Vec<String> {
     }
 }
 
-fn relay_ready(app: &AppHandle) -> bool {
-    matches!(*app.state::<AppState>().relay_state.lock().unwrap(), RelayState::Ready(_))
+fn listener_running(app: &AppHandle) -> bool {
+    app.state::<AppState>().listener.lock().unwrap().as_ref().is_some_and(|task| !task.inner().is_finished())
+}
+
+fn routing_active(ready: bool, pac: bool, proxies: usize) -> bool {
+    ready && pac && proxies > 0
+}
+
+fn active_now(app: &AppHandle, c: &Config) -> bool {
+    let ready = *app.state::<AppState>().relay_state.lock().unwrap() == RelayState::Ready(c.relay_port);
+    routing_active(ready && listener_running(app), platform::pac_active(c.relay_port), c.proxies.len())
+}
+
+fn reconcile(app: &AppHandle) {
+    let _guard = apply_guard();
+    if *app.state::<AppState>().relay_state.lock().unwrap() == RelayState::Stopped {
+        return;
+    }
+    match load() {
+        Ok(c) => { post_apply(app, &c); }
+        Err(e) => {
+            log_line(&e);
+            for msg in suspend(&Config::default()) {
+                log_line(&msg);
+            }
+        }
+    }
 }
 
 /// После изменения настроек: sing-box, системные настройки, окно и трей. Конфигурацию не пишет.
 fn post_apply(app: &AppHandle, c: &Config) -> Value {
-    track_on(c.system_pac && relay_ready(app));
+    let ready = *app.state::<AppState>().relay_state.lock().unwrap() == RelayState::Ready(c.relay_port);
     let mut msgs = sync_singbox(app, c);
-    msgs.extend(apply_all(c, relay_ready(app)));
+    msgs.extend(apply_all(c, ready && listener_running(app)));
     for m in &msgs {
         log_line(m);
     }
     let s = state_json(app, c);
     let _ = app.emit("state", s.clone());
-    refresh_tray(app, c.clone());
+    refresh_tray(app);
     json!({"state": s, "msgs": msgs})
 }
 
 /// Изменить настройки (атомарно: прочитать, изменить, сохранить) и применить.
 /// Ошибка сохранения возвращается окну, система при этом не меняется.
 fn commit(app: &AppHandle, f: impl FnOnce(&mut Config) -> Result<(), String>) -> Result<Value, String> {
+    let _guard = apply_guard();
+    if *app.state::<AppState>().relay_state.lock().unwrap() == RelayState::Stopped {
+        return Err("AIRoute завершает работу".into());
+    }
     let (c, _) = Config::update(f).map_err(|e| format!("Не удалось сохранить настройки: {e}"))?;
     Ok(post_apply(app, &c))
 }
@@ -289,6 +332,7 @@ fn commit(app: &AppHandle, f: impl FnOnce(&mut Config) -> Result<(), String>) ->
 
 #[tauri::command]
 fn get_state(app: AppHandle) -> Result<Value, String> {
+    let _guard = apply_guard();
     Ok(state_json(&app, &load()?))
 }
 
@@ -534,12 +578,14 @@ fn track_on(on: bool) {
 
 #[tauri::command]
 fn turn_off(app: AppHandle) -> Result<Value, String> {
-    let (c, m) = turn_off_everything().map_err(|e| format!("Не удалось сохранить настройки: {e}"))?;
-    let mut v = post_apply(&app, &c);
-    if let Some(arr) = v["msgs"].as_array_mut() {
-        arr.extend(m.into_iter().map(Value::String));
-    }
-    Ok(v)
+    commit(&app, |c| {
+        c.system_pac = false;
+        c.claude_code = false;
+        c.codex_cli = false;
+        c.antigravity = false;
+        c.env_vars = false;
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -596,12 +642,21 @@ async fn find_update(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Upd
     let c = load()?;
     let raw = if c.update_url.trim().is_empty() { DEFAULT_UPDATE_URL.to_string() } else { c.update_url.clone() };
     let url: url::Url = raw.parse().map_err(|e| format!("адрес обновлений: {e}"))?;
-    let direct = app.updater_builder().endpoints(vec![url.clone()]).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?;
+    // Не останавливаем релей до скачивания, проверки подписи и распаковки.
+    // Замена hook требует сохранить штатную очистку Tauri.
+    let builder = || {
+        let owner = app.clone();
+        app.updater_builder().on_before_exit(move || {
+            shutdown(&owner);
+            owner.cleanup_before_exit();
+        })
+    };
+    let direct = builder().endpoints(vec![url.clone()]).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?;
     match direct.check().await {
         Ok(u) => Ok(u),
         Err(e) => {
             let proxy: url::Url = format!("http://127.0.0.1:{}", c.relay_port).parse().map_err(|e| format!("{e}"))?;
-            let via = app.updater_builder().endpoints(vec![url]).map_err(|e| e.to_string())?.proxy(proxy).build().map_err(|e| e.to_string())?;
+            let via = builder().endpoints(vec![url]).map_err(|e| e.to_string())?.proxy(proxy).build().map_err(|e| e.to_string())?;
             via.check().await.map_err(|e2| format!("Не удалось проверить обновления: {e}; через прокси: {e2}"))
         }
     }
@@ -618,7 +673,6 @@ async fn check_update(app: AppHandle) -> Result<Value, String> {
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
     let u = find_update(&app).await?.ok_or("Обновлений нет")?;
-    shutdown(&app);
     u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
     app.restart();
 }
@@ -721,7 +775,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let c = load().unwrap_or_default();
     let show = MenuItem::with_id(app, "show", "Открыть AIRoute", true, None::<&str>)?;
     let mini = MenuItem::with_id(app, "mini", "Мини-окно", true, None::<&str>)?;
-    let power = CheckMenuItem::with_id(app, "power", "Прокси для программ", true, c.system_pac, None::<&str>)?;
+    let power = CheckMenuItem::with_id(app, "power", "Прокси для программ", true, active_now(app, &c), None::<&str>)?;
     let proxies = Submenu::with_id(app, "proxies", "Сменить прокси", true)?;
     let check = MenuItem::with_id(app, "check", "Проверить прокси", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
@@ -738,7 +792,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 "show" => show_main_window(app),
                 "mini" => toggle_mini_window(app),
                 "power" => {
-                    let on = !load().map(|c| c.system_pac).unwrap_or(false);
+                    let on = !load().map(|c| active_now(app, &c)).unwrap_or(false);
                     let _ = set_option(app.clone(), "power".into(), json!(on));
                 }
                 "check" => {
@@ -783,7 +837,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 fn update_tray(app: &AppHandle, c: &Config) {
     let g = TRAY_ITEMS.lock().unwrap();
     let Some((power, sub)) = g.as_ref() else { return };
-    let _ = power.set_checked(c.system_pac);
+    let active = active_now(app, c);
+    let _ = power.set_checked(active);
     while let Ok(Some(_)) = sub.remove_at(0) {}
     for e in &c.proxies {
         let active = c.active_proxy().is_some_and(|a| a.id == e.id);
@@ -793,7 +848,7 @@ fn update_tray(app: &AppHandle, c: &Config) {
         }
     }
     if let Some(t) = app.tray_by_id("main") {
-        let tip = match (c.system_pac, c.active_proxy()) {
+        let tip = match (active, c.active_proxy()) {
             (true, Some(e)) => format!("AIRoute: включено · {}", if e.name.is_empty() { e.proxy.display() } else { e.name.clone() }),
             _ => "AIRoute: выключено".into(),
         };
@@ -802,16 +857,28 @@ fn update_tray(app: &AppHandle, c: &Config) {
 }
 
 fn shutdown(app: &AppHandle) {
-    match load() {
-        Ok(c) => {
-            for m in suspend(&c) {
-                log_line(&format!("при закрытии: {m}"));
-            }
-        }
-        Err(e) => log_line(&format!("при закрытии настройки не прочитаны: {e}")),
+    let _guard = apply_guard();
+    if *app.state::<AppState>().relay_state.lock().unwrap() == RelayState::Stopped {
+        return;
+    }
+    set_relay_state(app, RelayState::Stopped);
+    stop_listener(app);
+    let c = load().unwrap_or_else(|e| {
+        log_line(&format!("при закрытии настройки не прочитаны: {e}"));
+        Config::default()
+    });
+    for m in suspend(&c) {
+        log_line(&format!("при закрытии: {m}"));
     }
     app.state::<AppState>().singbox.stop_all();
-    log_line("программа закрыта, системные настройки сняты до следующего запуска");
+}
+
+fn stop_listener(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if let Some(task) = st.listener.lock().unwrap().take() {
+        task.abort();
+    }
+    *st.relay.lock().unwrap() = None;
 }
 
 // ---------- локальный релей ----------
@@ -822,7 +889,13 @@ fn set_relay_state(app: &AppHandle, st: RelayState) {
 
 /// Запускает релей и ждёт, пока он ответит на /health. Только после этого он считается готовым.
 fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
-    set_relay_state(app, RelayState::Starting);
+    {
+        let _guard = apply_guard();
+        if *app.state::<AppState>().relay_state.lock().unwrap() == RelayState::Stopped {
+            return Err("AIRoute завершает работу".into());
+        }
+        set_relay_state(app, RelayState::Starting);
+    }
     let r = (|| {
         let (std_ln, port) = std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
@@ -834,6 +907,10 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
         .join()
         .unwrap_or_else(|_| Err("сбой при выборе порта".into()))?;
         std_ln.set_nonblocking(true).map_err(|e| format!("порт {port}: {e}"))?;
+        let guard = apply_guard();
+        if *app.state::<AppState>().relay_state.lock().unwrap() != RelayState::Starting {
+            return Err("Запуск отменён".into());
+        }
         Config::update(|c| {
             c.relay_port = port;
             Ok(())
@@ -841,26 +918,31 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
         .map_err(|e| format!("не удалось сохранить порт релея: {e}"))?;
         let h2 = app.clone();
         let mut relay = Relay::new(port, Arc::new(|s: String| log_line(&s)));
+        let owner = app.clone();
+        relay.on_quit = Some(Arc::new(move || {
+            shutdown(&owner);
+            owner.exit(0);
+        }));
         relay.on_switch = Some(Arc::new(move |id: String| {
             let name = load().ok().and_then(|c| c.proxies.iter().find(|e| e.id == id).map(|e| e.name.clone())).unwrap_or(id);
             notify(&h2, "Переключился на запасной прокси", &format!("Основной не ответил, теперь работает «{name}»."));
-            if let Ok(c) = load() {
-                post_apply(&h2, &c);
-            }
+            push_state(&h2);
         }));
         *app.state::<AppState>().relay.lock().unwrap() = Some(relay.clone());
-        let h3 = app.clone();
-        tauri::async_runtime::spawn(async move {
+        let task = tauri::async_runtime::spawn(async move {
             match tokio::net::TcpListener::from_std(std_ln) {
                 Ok(ln) => relay.serve(ln).await,
                 Err(e) => log_line(&format!("релей не запустился: {e}")),
             }
-            // сюда попадаем, только если релей остановился
-            relay_lost(&h3, "локальный релей остановился".into());
         });
+        *app.state::<AppState>().listener.lock().unwrap() = Some(task);
+        drop(guard);
         let t = std::time::Instant::now();
         while t.elapsed() < Duration::from_secs(5) {
-            if relay_alive(port) {
+            if !listener_running(app) {
+                break;
+            }
+            if relay_alive(port) && listener_running(app) {
                 return Ok(port);
             }
             if matches!(*app.state::<AppState>().relay_state.lock().unwrap(), RelayState::Failed(_) | RelayState::Stopped) {
@@ -870,6 +952,13 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
         }
         Err(format!("релей на порту {port} не ответил"))
     })();
+    let _guard = apply_guard();
+    if *app.state::<AppState>().relay_state.lock().unwrap() == RelayState::Stopped {
+        return Err("Запуск отменён".into());
+    }
+    if r.is_err() {
+        stop_listener(app);
+    }
     match &r {
         Ok(p) => set_relay_state(app, RelayState::Ready(*p)),
         Err(e) => set_relay_state(app, RelayState::Failed(e.clone())),
@@ -878,49 +967,33 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
 }
 
 /// Релей перестал отвечать: снимаем интеграции, сообщаем и пробуем поднять заново (не больше трёх раз).
-fn relay_lost(app: &AppHandle, why: String) {
+fn relay_lost(app: &AppHandle, port: u16, why: String) {
     {
+        let _guard = apply_guard();
         let st = app.state::<AppState>();
-        let mut s = st.relay_state.lock().unwrap();
-        if !matches!(*s, RelayState::Ready(_)) {
+        if *st.relay_state.lock().unwrap() != RelayState::Ready(port) {
             return;
         }
-        *s = RelayState::Failed(why.clone());
+        set_relay_state(app, RelayState::Failed(why.clone()));
+        stop_listener(app);
     }
-    log_line(&format!("релей: {why}; снимаю системные настройки"));
-    if let Ok(c) = load() {
-        post_apply(app, &c);
-    }
-    let attempt = {
-        let st = app.state::<AppState>();
-        let mut n = st.relay_restarts.lock().unwrap();
-        *n += 1;
-        *n
-    };
-    if attempt > 3 {
-        notify(app, "AIRoute: прокси выключен", "Локальный релей остановился, настройки системы возвращены. Перезапустите AIRoute.");
-        return;
-    }
-    let h = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(2 * attempt as u64));
-        let pref = load().map(|c| c.relay_port).unwrap_or(0);
-        match start_relay(&h, pref) {
-            Ok(port) => {
-                log_line(&format!("релей снова работает на 127.0.0.1:{port}"));
-                if let Ok(c) = load() {
-                    post_apply(&h, &c);
-                }
-            }
-            Err(e) => {
-                log_line(&format!("релей не удалось перезапустить: {e}"));
-                if let Ok(c) = load() {
-                    post_apply(&h, &c);
-                }
-                notify(&h, "AIRoute: прокси выключен", &format!("Локальный релей не запустился: {e}. Настройки системы возвращены."));
-            }
+    log_line(&why);
+    reconcile(app);
+    for attempt in 1..=3 {
+        std::thread::sleep(Duration::from_secs(2 * attempt));
+        if *app.state::<AppState>().relay_state.lock().unwrap() == RelayState::Stopped {
+            return;
         }
-    });
+        match start_relay(app, port) {
+            Ok(_) => {
+                reconcile(app);
+                return;
+            }
+            Err(e) => log_line(&format!("релей не удалось перезапустить: {e}")),
+        }
+    }
+    reconcile(app);
+    notify(app, "AIRoute: ошибка релея", "Локальный релей не запустился. Проверьте настройки сети.");
 }
 
 // ---------- фоновые задачи ----------
@@ -930,17 +1003,25 @@ fn start_background(app: AppHandle) {
     let a = app.clone();
     std::thread::spawn(move || {
         let mut misses = 0;
+        let mut last_pac = None;
         loop {
-            std::thread::sleep(Duration::from_secs(10));
+            std::thread::sleep(Duration::from_secs(5));
             let st = a.state::<AppState>().relay_state.lock().unwrap().clone();
             if let RelayState::Ready(port) = st {
-                if relay_alive(port) {
+                if !listener_running(&a) {
+                    misses = 0;
+                    relay_lost(&a, port, "Локальный релей остановился".into());
+                } else if relay_alive(port) {
+                    let pac = platform::pac_active(port);
+                    if last_pac.replace(pac) != Some(pac) {
+                        push_state(&a);
+                    }
                     misses = 0;
                 } else {
                     misses += 1;
                     if misses >= 2 {
                         misses = 0;
-                        relay_lost(&a, format!("релей на порту {port} перестал отвечать"));
+                        relay_lost(&a, port, format!("релей на порту {port} перестал отвечать"));
                     }
                 }
             }
@@ -1053,7 +1134,7 @@ pub fn run() {
         .manage(AppState {
             relay: Mutex::new(None),
             relay_state: Mutex::new(RelayState::Starting),
-            relay_restarts: Mutex::new(0),
+            listener: Mutex::new(None),
             singbox: SingBox::new(find_singbox()),
             latency: Mutex::new(VecDeque::new()),
             country: Mutex::new(String::new()),
@@ -1108,8 +1189,8 @@ pub fn run() {
                 });
             }
             startup_log("этап 2: окно показано, запускаю релей");
-            app.state::<AppState>().singbox.cleanup_stale();
             app.state::<AppState>().singbox.set_log(Arc::new(|s: String| log_line(&s)));
+            app.state::<AppState>().singbox.cleanup_stale();
             // релей и системные настройки — в отдельном потоке: окно не ждёт проверки готовности
             let h = handle.clone();
             let pref = c.relay_port;
@@ -1118,17 +1199,13 @@ pub fn run() {
                 match start_relay(&h, pref) {
                     Ok(port) => {
                         startup_log(&format!("релей 127.0.0.1:{port} готов"));
-                        if let Ok(c) = load() {
-                            post_apply(&h, &c);
-                        }
+                        reconcile(&h);
                     }
                     Err(e) => {
                         startup_log(&format!("релей не запустился: {e}"));
                         // снимаем всё, что AIRoute мог оставить, чтобы система не смотрела на мёртвый порт
-                        if let Ok(c) = load() {
-                            post_apply(&h, &c);
-                        }
-                        notify(&h, "AIRoute: прокси не работает", &format!("Не запустился локальный релей: {e}. Настройки системы не менялись."));
+                        reconcile(&h);
+                        notify(&h, "AIRoute: прокси не работает", &format!("Не запустился локальный релей: {e}. Проверьте настройки сети."));
                     }
                 }
             });
@@ -1200,4 +1277,27 @@ fn find_singbox() -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routing_requires_live_listener_applied_pac_and_proxy() {
+        assert!(routing_active(true, true, 1));
+        assert!(!routing_active(false, true, 1));
+        assert!(!routing_active(true, false, 1));
+        assert!(!routing_active(true, true, 0));
+    }
+
+    #[test]
+    fn simultaneous_apply_cannot_overtake_prior_change() {
+        let first = apply_guard();
+        let blocked = std::thread::spawn(|| APPLY.try_lock().is_err()).join().unwrap();
+        assert!(blocked);
+        drop(first);
+        assert!(APPLY.try_lock().is_ok());
+    }
 }
