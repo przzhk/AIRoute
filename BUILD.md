@@ -1,0 +1,20 @@
+# Сборка AIRoute 2 (можно на Linux)
+
+1. sing-box (из исходников, Go 1.24+):
+   GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go install -trimpath -ldflags "-s -w" -tags "with_quic,with_utls,with_gvisor,with_wireguard" github.com/sagernet/sing-box/cmd/sing-box@v1.14.10
+   Положите sing-box.exe в src-tauri/binaries/sing-box-x86_64-pc-windows-gnu.exe
+2. Окно: cd app && npm i && npx vite build
+3. Подпись обновлений: TAURI_SIGNING_PRIVATE_KEY = содержимое airoute-updater.key (открытый ключ уже в src-tauri/tauri.conf.json).
+4. rustup target add x86_64-pc-windows-gnu; нужны mingw-w64 и nsis (на Linux ещё libayatana-appindicator3-dev).
+   В корне: app/node_modules/.bin/tauri build --target x86_64-pc-windows-gnu --bundles nsis
+   Версия с консолью: cargo build --release -p airoute --target x86_64-pc-windows-gnu --features console,tauri/custom-protocol
+Тесты ядра: SINGBOX=путь/к/sing-box cargo test -p airoute-core
+
+Выпуск новой версии на GitHub
+1. Поднимите version в src-tauri/tauri.conf.json и src-tauri/Cargo.toml, соберите установщик (шаг 4) с ключом подписи.
+2. Создайте релиз vX.Y.Z и приложите два файла:
+   - AIRoute-setup.exe — установщик из target/x86_64-pc-windows-gnu/release/bundle/nsis/ (переименованный);
+   - latest.json — по образцу ниже, signature = содержимое файла .sig рядом с установщиком.
+   {"version":"X.Y.Z","notes":"что нового","pub_date":"2026-12-20T00:00:00Z",
+    "platforms":{"windows-x86_64":{"signature":"…","url":"https://github.com/przzhk/AIRoute/releases/download/vX.Y.Z/AIRoute-setup.exe"}}}
+Программа сама берёт releases/latest/download/latest.json и предлагает обновиться. Приватный ключ в репозиторий не кладите.

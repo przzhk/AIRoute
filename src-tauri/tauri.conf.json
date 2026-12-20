@@ -1,0 +1,75 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AIRoute",
+  "version": "2.1.1",
+  "identifier": "app.airoute.windows",
+  "build": {
+    "frontendDist": "../app/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "",
+    "beforeDevCommand": ""
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "AIRoute",
+        "url": "index.html",
+        "width": 980,
+        "height": 700,
+        "minWidth": 820,
+        "minHeight": 600,
+        "center": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
+        "visible": false,
+        "resizable": true
+      },
+      {
+        "label": "mini",
+        "title": "AIRoute — мини",
+        "url": "index.html#mini",
+        "width": 340,
+        "height": 236,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
+        "visible": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "externalBin": ["binaries/sing-box"],
+    "publisher": "AIRoute",
+    "shortDescription": "ИИ-программы через прокси",
+    "longDescription": "AIRoute пускает Claude, ChatGPT, Codex, Antigravity и другие ИИ-программы через ваш прокси или VLESS-сервер.",
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Russian", "English"],
+        "displayLanguageSelector": false,
+        "startMenuFolder": "AIRoute"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZBOUYyM0VGNUY1MDM4OTMKUldTVE9GQmY3eU9mYWhNRmt2SkNQRlN2cEt3aVRYUUk1MXFRNHNlSjVKNjhiU2h0NlQ1VWlncDAK",
+      "endpoints": ["https://localhost.invalid/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

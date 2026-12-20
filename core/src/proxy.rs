@@ -1,0 +1,220 @@
+//! Разбор строки прокси.
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proxy {
+    /// "http", "https", "socks5" или "vless"
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pass: String,
+}
+
+impl Proxy {
+    pub fn addr(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+    /// Адрес без пароля, для показа.
+    pub fn display(&self) -> String {
+        if self.scheme == "vless" {
+            return format!("vless://{}", self.addr());
+        }
+        let mut s = format!("{}://", self.scheme);
+        if !self.user.is_empty() {
+            s.push_str(&self.user);
+            s.push_str(":•••@");
+        }
+        s + &self.addr()
+    }
+    /// Адрес с логином и паролем (для HTTP-клиента).
+    pub fn url(&self) -> String {
+        if self.user.is_empty() {
+            format!("{}://{}", self.scheme, self.addr())
+        } else {
+            format!(
+                "{}://{}:{}@{}",
+                self.scheme,
+                url::form_urlencoded::byte_serialize(self.user.as_bytes()).collect::<String>(),
+                url::form_urlencoded::byte_serialize(self.pass.as_bytes()).collect::<String>(),
+                self.addr()
+            )
+        }
+    }
+    pub fn basic_auth(&self) -> String {
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", self.user, self.pass))
+        )
+    }
+}
+
+pub fn looks_like_port(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) && s.len() <= 5 && matches!(s.parse::<u32>(), Ok(1..=65535))
+}
+
+pub fn looks_like_host(s: &str) -> bool {
+    if s.is_empty() || s.contains([' ', '/', '\\', '@']) {
+        return false;
+    }
+    if s.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    if !s.contains('.') && s != "localhost" {
+        return false;
+    }
+    s.chars().all(|c| c == '.' || c == '-' || c == '_' || c.is_ascii_alphanumeric() || !c.is_ascii())
+}
+
+fn split_host_port(s: &str) -> (&str, &str) {
+    match s.rfind(':') {
+        Some(i) => (s[..i].trim_matches(|c| c == '[' || c == ']'), &s[i + 1..]),
+        None => (s, ""),
+    }
+}
+
+fn unescape(s: &str) -> String {
+    url::form_urlencoded::parse(format!("x={}", s.replace('+', "%2B")).as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_else(|| s.to_string())
+}
+
+/// Понимает: host:port, host:port:user:pass, user:pass:host:port,
+/// user:pass@host:port, host:port@user:pass, http(s)://user:pass@host:port.
+pub fn parse_proxy(raw: &str) -> Result<Proxy, String> {
+    let mut s = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`').trim();
+    if s.is_empty() {
+        return Err("пустая строка".into());
+    }
+    if s.to_ascii_lowercase().starts_with("vless://") {
+        let v = crate::vless::parse_vless(s)?;
+        return Ok(Proxy { scheme: "vless".into(), host: v.host.clone(), port: v.port, user: v.uuid.clone(), pass: s.to_string() });
+    }
+    let mut scheme = "http".to_string();
+    if let Some(i) = s.find("://") {
+        let sc = s[..i].to_ascii_lowercase();
+        s = &s[i + 3..];
+        match sc.as_str() {
+            "http" | "https" => scheme = sc,
+            "socks" | "socks5" | "socks5h" => scheme = "socks5".into(),
+            "socks4" | "socks4a" => return Err("SOCKS4 не поддерживается, нужен SOCKS5 или HTTP(S)".into()),
+            _ => return Err(format!("непонятный тип прокси «{sc}»")),
+        }
+    }
+    let s = s.trim_end_matches('/');
+    let mut p = Proxy { scheme, host: String::new(), port: 0, user: String::new(), pass: String::new() };
+
+    if let Some(at) = s.rfind('@') {
+        let (left, right) = (&s[..at], &s[at + 1..]);
+        let (lh, lp) = split_host_port(left);
+        let (rh, rp) = split_host_port(right);
+        let (host_part, user_part) = if looks_like_host(rh) && looks_like_port(rp) {
+            (right, left)
+        } else if looks_like_host(lh) && looks_like_port(lp) {
+            (left, right)
+        } else {
+            return Err("не разобрал, где адрес, а где логин с паролем".into());
+        };
+        let (u, pw) = user_part.split_once(':').unwrap_or((user_part, ""));
+        p.user = unescape(u);
+        p.pass = unescape(pw);
+        let (h, port) = split_host_port(host_part);
+        return finish(p, h, port);
+    }
+
+    let parts: Vec<&str> = s.split(':').collect();
+    match parts.len() {
+        1 => Err("в строке нет порта, нужен вид адрес:порт".into()),
+        2 => finish(p, parts[0], parts[1]),
+        3 => Err("три части — не хватает пароля или порта".into()),
+        4 => {
+            let a = looks_like_host(parts[0]) && looks_like_port(parts[1]);
+            let b = looks_like_host(parts[2]) && looks_like_port(parts[3]);
+            match (a, b) {
+                (true, false) => {
+                    p.user = parts[2].into();
+                    p.pass = parts[3].into();
+                    finish(p, parts[0], parts[1])
+                }
+                (false, true) => {
+                    p.user = parts[0].into();
+                    p.pass = parts[1].into();
+                    finish(p, parts[2], parts[3])
+                }
+                _ => Err("из четырёх частей не понял, какая из них порт".into()),
+            }
+        }
+        n => Err(format!("ожидал от двух до четырёх частей, а получил {n}")),
+    }
+}
+
+fn finish(mut p: Proxy, host: &str, port: &str) -> Result<Proxy, String> {
+    let (host, port) = (host.trim(), port.trim());
+    if host.is_empty() {
+        return Err("в строке нет адреса".into());
+    }
+    if !looks_like_host(host) {
+        return Err(format!("«{host}» не похоже на адрес прокси"));
+    }
+    if !looks_like_port(port) {
+        return Err(format!("«{port}» не похоже на порт (нужно число от 1 до 65535)"));
+    }
+    if p.user.is_empty() && !p.pass.is_empty() {
+        return Err("есть пароль, но нет логина".into());
+    }
+    if !p.user.is_empty() && p.pass.is_empty() {
+        return Err("есть логин, но нет пароля".into());
+    }
+    p.host = host.into();
+    p.port = port.parse().unwrap();
+    Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn good() {
+        for (i, w) in [
+            ("1.2.3.4:8000", "http://1.2.3.4:8000"),
+            ("1.2.3.4:8000:user:pass", "http://user:•••@1.2.3.4:8000"),
+            ("user:pass:1.2.3.4:8000", "http://user:•••@1.2.3.4:8000"),
+            ("user:pass@proxy.example.com:3128", "http://user:•••@proxy.example.com:3128"),
+            ("proxy.example.com:3128@user:pass", "http://user:•••@proxy.example.com:3128"),
+            ("https://u:p@proxy.example.com:443/", "https://u:•••@proxy.example.com:443"),
+            ("  'http://1.2.3.4:80'  ", "http://1.2.3.4:80"),
+            ("socks5://u:p@1.2.3.4:1080", "socks5://u:•••@1.2.3.4:1080"),
+        ] {
+            assert_eq!(parse_proxy(i).map(|p| p.display()), Ok(w.to_string()), "{i}");
+        }
+        let p = parse_proxy("http://u%40x:p%3Aw@h.example.com:1").unwrap();
+        assert_eq!((p.user.as_str(), p.pass.as_str()), ("u@x", "p:w"));
+    }
+    #[test]
+    fn bad() {
+        for (i, w) in [
+            ("", "пустая"),
+            ("socks4://1.2.3.4:1080", "SOCKS4"),
+            ("ftp://1.2.3.4:21", "непонятный"),
+            ("1.2.3.4:8000:user", "три части"),
+            ("1.2.3.4:99999", "порт"),
+            ("1.2.3.4", "нет порта"),
+            ("a:b:c:d", "четырёх"),
+            ("1.2.3.4:80:2.3.4.5:90", "четырёх"),
+            ("1.2.3.4:8000:user:pa:ss", "ожидал"),
+        ] {
+            let e = parse_proxy(i).unwrap_err();
+            assert!(e.contains(w), "{i}: {e}");
+        }
+    }
+}

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>AIRoute</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 14px "Segoe UI", sans-serif; }
+  #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    background: #1b2140; color: #e8ecff; border-radius: 10px; }
+  #boot-error { display: none; max-width: 80%; color: #ffb4b4; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="boot">AIRoute загружается…<div id="boot-error"></div></div>
+<div id="root"></div>
+<script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

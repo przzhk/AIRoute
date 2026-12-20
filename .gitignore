@@ -1,0 +1,8 @@
+target/
+node_modules/
+app/dist/
+src-tauri/gen/
+src-tauri/binaries/*
+!src-tauri/binaries/.gitkeep
+*.key
+.env

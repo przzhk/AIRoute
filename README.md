@@ -1,0 +1,73 @@
+<p align="center">
+  <img src="docs/banner.png" alt="AIRoute" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/przzhk/AIRoute/releases/latest/download/AIRoute-setup.exe"><img src="https://img.shields.io/badge/Скачать_для_Windows-c8ff3d?style=for-the-badge&labelColor=c8ff3d&color=c8ff3d" alt="Скачать для Windows"></a>
+  <a href="https://github.com/przzhk/AIRoute/releases/latest"><img src="https://img.shields.io/github/v/release/przzhk/AIRoute?style=for-the-badge&label=версия&color=7b4dff&labelColor=1a1626" alt="Версия"></a>
+</p>
+
+<p align="center"><b>Claude, ChatGPT, Codex и Antigravity — через твой прокси. Всё остальное — напрямую.</b></p>
+
+---
+
+## Установка
+
+**Скачать:** [AIRoute-setup.exe](https://github.com/przzhk/AIRoute/releases/latest/download/AIRoute-setup.exe), открыть, готово.
+
+**Или одной командой** (PowerShell, Win + X → «Терминал»):
+
+```powershell
+irm https://raw.githubusercontent.com/przzhk/AIRoute/main/install.ps1 | iex
+```
+
+Скачает, установит и запустит. Права администратора не нужны.
+
+> Если Windows покажет «Windows защитил ваш компьютер», нажми «Подробнее» → «Выполнить в любом случае».
+
+## Как пользоваться
+
+1. **Прокси** → вставь свой прокси → «Добавить».
+   Подходит `адрес:порт:логин:пароль`, `socks5://…` или ссылка `vless://…`.
+2. **Главная** → нажми **ВКЛ**.
+3. **Программы** → «Перезапустить» у открытых Claude или ChatGPT.
+
+Всё. Окно сворачивается в трей, AIRoute работает в фоне.
+
+## Как это работает
+
+```
+Claude · ChatGPT · Codex · Antigravity · Cursor  ──▶  AIRoute  ──▶  твой прокси  ──▶  ИИ-сервисы
+YouTube · банки · игры · всё остальное  ─────────────────────────────────────────▶  напрямую
+```
+
+AIRoute пускает через прокси только адреса ИИ-сервисов. Остальной интернет не трогает, поэтому ничего не тормозит. Выключил — Windows вернулась как была.
+
+<p align="center">
+  <img src="docs/apps.png" width="49%"> <img src="docs/home-light.png" width="49%">
+</p>
+
+## Что умеет
+
+- Прокси **HTTP, SOCKS5 и VLESS** (Reality, TLS, WebSocket, gRPC)
+- **Несколько прокси**: если один упал, переключается на следующий сам
+- Показывает **страну, IP, задержку и скорость**, проверяет доступ к Claude, ChatGPT и Google
+- Настраивает **Claude Code, Codex CLI и Antigravity** в терминале
+- Отдельный переключатель «через прокси / напрямую» для каждой программы
+- Готовые наборы: Cursor, Perplexity, Gemini, Midjourney, Grok, Copilot и другие
+- **Обновляется сама** из этого репозитория
+- Светлая и тёмная тема, мини-окно у трея, автозапуск с Windows
+
+## Обновления
+
+AIRoute проверяет новые версии при запуске и раз в 6 часов. Когда выйдет новая, в окне появится кнопка **«Обновить»**. Обновления подписаны, поэтому подменить их нельзя.
+
+## Если что-то не так
+
+- **Не открывается:** пришли файл `%APPDATA%\AIRoute\startup.log` в [Issues](https://github.com/przzhk/AIRoute/issues).
+- **Программа не идёт через прокси:** перезапусти её кнопкой на вкладке «Программы».
+- **Убрать всё:** «Настройки» → «Выключить всё и вернуть как было», потом удалить AIRoute в «Приложениях» Windows.
+
+---
+
+<sub>Windows 10 и 11 (x64). Сделано на Rust и Tauri. Для VLESS внутри идёт <a href="https://github.com/SagerNet/sing-box">sing-box</a> (GPL-3.0). Сборка из исходников — в <a href="BUILD.md">BUILD.md</a>.</sub>
