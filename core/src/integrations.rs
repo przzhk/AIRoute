@@ -1,20 +1,22 @@
 //! Claude Code, Antigravity и Codex CLI: прописываем им адрес релея.
 
 use crate::config::{app_dir, home_dir, relay_url, NO_PROXY_LIST};
+use crate::owned::{Ledger, Store};
 use crate::platform;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
-fn backup_file(path: &Path, dir: &Path) -> Result<(), String> {
+/// Один снимок файла до первой правки AIRoute (на случай ручного отката). Повторно не перезаписывается.
+fn backup_once(path: &Path, dir: &Path) -> Result<(), String> {
+    let name = format!("{}.before-airoute", path.file_name().unwrap_or_default().to_string_lossy());
+    let dst = dir.join(name);
+    if dst.exists() {
+        return Ok(());
+    }
     match std::fs::read(path) {
-        Ok(b) => {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-            let name = format!("{stem}-{}{ext}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-            std::fs::write(dir.join(name), b).map_err(|e| e.to_string())
-        }
-        Err(_) => Ok(()),
+        Ok(b) => crate::owned::write_atomic(&dst, &b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("не удалось прочитать {}: {e}", path.display())),
     }
 }
 
@@ -100,16 +102,93 @@ fn read_obj(path: &Path, jsonc: bool) -> Result<Map<String, Value>, String> {
 }
 
 fn write_obj(path: &Path, m: &Map<String, Value>) -> Result<(), String> {
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("airoute-tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(m).unwrap() + "\n").map_err(|e| format!("не удалось записать {}: {e}", path.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    let body = serde_json::to_string_pretty(m).map_err(|e| e.to_string())? + "\n";
+    crate::owned::write_atomic(path, body.as_bytes())
 }
 
-fn is_ours(v: Option<&Value>) -> bool {
-    v.and_then(|v| v.as_str()).is_some_and(|s| s.starts_with("http://127.0.0.1:"))
+/// Одно поле в JSON-файле настроек (на верхнем уровне или внутри объекта `parent`).
+/// Значения в учёте хранятся как текст JSON, чтобы вернуть и строку, и число, и объект как было.
+pub struct JsonFieldStore {
+    pub ns: String,
+    pub path: PathBuf,
+    pub jsonc: bool,
+    pub parent: Option<String>,
+    pub backup_dir: PathBuf,
+}
+
+impl Store for JsonFieldStore {
+    fn ns(&self) -> String {
+        self.ns.clone()
+    }
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        let m = read_obj(&self.path, self.jsonc)?;
+        let obj = match &self.parent {
+            Some(p) => match m.get(p) {
+                Some(Value::Object(o)) => o.clone(),
+                _ => return Ok(None),
+            },
+            None => m,
+        };
+        Ok(obj.get(key).map(|v| v.to_string()))
+    }
+    fn set(&self, key: &str, v: Option<&str>) -> Result<(), String> {
+        let mut m = read_obj(&self.path, self.jsonc)?;
+        let val = match v {
+            Some(t) => Some(serde_json::from_str::<Value>(t).map_err(|e| format!("неверное значение для {key}: {e}"))?),
+            None => None,
+        };
+        match &self.parent {
+            Some(p) => {
+                let mut o = match m.get(p) {
+                    Some(Value::Object(o)) => o.clone(),
+                    Some(_) => return Err(format!("в {} поле {p} не объект — поправьте файл вручную", self.path.display())),
+                    None => Map::new(),
+                };
+                match val {
+                    Some(x) => o.insert(key.into(), x),
+                    None => o.remove(key),
+                };
+                if o.is_empty() {
+                    m.remove(p);
+                } else {
+                    m.insert(p.clone(), Value::Object(o));
+                }
+            }
+            None => {
+                match val {
+                    Some(x) => m.insert(key.into(), x),
+                    None => m.remove(key),
+                };
+            }
+        }
+        backup_once(&self.path, &self.backup_dir)?;
+        write_obj(&self.path, &m)
+    }
+    fn owns(&self, _key: &str, cur: Option<&str>, applied: &str) -> bool {
+        let Some(cur) = cur else { return false };
+        match (serde_json::from_str::<Value>(cur), serde_json::from_str::<Value>(applied)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => cur == applied,
+        }
+    }
+}
+
+fn js(s: &str) -> String {
+    Value::String(s.into()).to_string()
+}
+
+/// Ставит или снимает набор полей через учёт. `legacy` — какие поля без записи в учёте считать
+/// оставленными старой версией AIRoute (только точное совпадение с нашим значением).
+fn sync_fields(s: &dyn Store, l: &Ledger, on: bool, fields: &[(&str, String, bool)]) -> Result<(), String> {
+    for (k, want, legacy_ok) in fields {
+        if on {
+            let legacy = *legacy_ok && !l.has(s, k)? && s.owns(k, s.get(k)?.as_deref(), want);
+            l.apply(s, k, want, legacy)?;
+        } else {
+            l.release(s, k)?;
+        }
+    }
+    Ok(())
 }
 
 // ---------- Claude Code ----------
@@ -118,41 +197,23 @@ pub fn claude_settings_path() -> PathBuf {
     home_dir().join(".claude").join("settings.json")
 }
 
+pub fn claude_store() -> JsonFieldStore {
+    JsonFieldStore {
+        ns: "claude".into(),
+        path: claude_settings_path(),
+        jsonc: false,
+        parent: Some("env".into()),
+        backup_dir: app_dir().join("backups"),
+    }
+}
+
 pub fn set_claude_code(on: bool, port: u16) -> Result<(), String> {
-    let path = claude_settings_path();
-    let mut m = read_obj(&path, false)?;
-    let mut env = m.get("env").and_then(|v| v.as_object()).cloned().unwrap_or_default();
-    let url = relay_url(port);
-    let mut changed = false;
-    if on {
-        for (k, v) in [("HTTPS_PROXY", url.as_str()), ("HTTP_PROXY", url.as_str()), ("NO_PROXY", NO_PROXY_LIST)] {
-            if env.get(k).and_then(|x| x.as_str()) != Some(v) {
-                env.insert(k.into(), Value::String(v.into()));
-                changed = true;
-            }
-        }
-    } else {
-        for k in ["HTTPS_PROXY", "HTTP_PROXY"] {
-            if is_ours(env.get(k)) {
-                env.remove(k);
-                changed = true;
-            }
-        }
-        if env.get("NO_PROXY").and_then(|v| v.as_str()) == Some(NO_PROXY_LIST) && !env.contains_key("HTTPS_PROXY") {
-            env.remove("NO_PROXY");
-            changed = true;
-        }
-    }
-    if !changed {
-        return Ok(());
-    }
-    backup_file(&path, &home_dir().join(".claude").join("proxy-backups"))?;
-    if env.is_empty() {
-        m.remove("env");
-    } else {
-        m.insert("env".into(), Value::Object(env));
-    }
-    write_obj(&path, &m)
+    sync_claude(&claude_store(), &Ledger::standard(), on, port)
+}
+
+pub fn sync_claude(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
+    let url = js(&relay_url(port));
+    sync_fields(s, l, on, &[("HTTPS_PROXY", url.clone(), true), ("HTTP_PROXY", url, true), ("NO_PROXY", js(NO_PROXY_LIST), false)])
 }
 
 // ---------- Antigravity ----------
@@ -166,35 +227,33 @@ pub fn antigravity_installed() -> bool {
     antigravity_settings_path().parent().and_then(|p| p.parent()).is_some_and(|p| p.exists())
 }
 
+pub fn antigravity_store() -> JsonFieldStore {
+    JsonFieldStore { ns: "antigravity".into(), path: antigravity_settings_path(), jsonc: true, parent: None, backup_dir: app_dir().join("backups") }
+}
+
 pub fn set_antigravity(on: bool, port: u16) -> Result<(), String> {
     if !antigravity_installed() {
         return if on { Err("Antigravity не найден на этом компьютере".into()) } else { Ok(()) };
     }
-    let path = antigravity_settings_path();
-    let mut m = read_obj(&path, true)?;
+    sync_antigravity(&antigravity_store(), &Ledger::standard(), on, port)
+}
+
+pub fn sync_antigravity(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
+    let url = js(&relay_url(port));
+    // http.proxySupport считаем оставленным старой версией, только если и http.proxy — её
+    let legacy_proxy = !l.has(s, "http.proxy")? && s.owns("http.proxy", s.get("http.proxy")?.as_deref(), &url);
+    sync_fields(s, l, on, &[("http.proxy", url, true), ("http.proxySupport", js("override"), legacy_proxy)])
+}
+
+// ---------- переменные окружения ----------
+
+pub fn set_env_vars(on: bool, port: u16) -> Result<(), String> {
+    sync_env(&platform::EnvStore, &Ledger::standard(), on, port)
+}
+
+pub fn sync_env(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
     let url = relay_url(port);
-    let mut changed = false;
-    if on {
-        if m.get("http.proxy").and_then(|v| v.as_str()) != Some(url.as_str()) {
-            m.insert("http.proxy".into(), Value::String(url));
-            changed = true;
-        }
-        if m.get("http.proxySupport").and_then(|v| v.as_str()) != Some("override") {
-            m.insert("http.proxySupport".into(), Value::String("override".into()));
-            changed = true;
-        }
-    } else if is_ours(m.get("http.proxy")) {
-        m.remove("http.proxy");
-        if m.get("http.proxySupport").and_then(|v| v.as_str()) == Some("override") {
-            m.remove("http.proxySupport");
-        }
-        changed = true;
-    }
-    if !changed {
-        return Ok(());
-    }
-    backup_file(&path, &app_dir().join("backups"))?;
-    write_obj(&path, &m)
+    sync_fields(s, l, on, &[("HTTPS_PROXY", url.clone(), true), ("HTTP_PROXY", url, true), ("NO_PROXY", NO_PROXY_LIST.to_string(), false)])
 }
 
 // ---------- Codex CLI ----------
@@ -267,20 +326,42 @@ pub fn set_codex_cli(on: bool, port: u16) -> Result<Option<String>, String> {
         user_path_prepend(&codex_wrapper_dir(), true)?;
         Ok(real.is_none().then(|| "Обёртка codex установлена, но сам Codex CLI не найден. Установите его: npm i -g @openai/codex".into()))
     } else {
-        user_path_prepend(&codex_wrapper_dir(), false).map(|_| None)
+        user_path_prepend(&codex_wrapper_dir(), false)?;
+        // обёртка лежит в собственной папке AIRoute; чужие файлы рядом не трогаем
+        let w = codex_wrapper_dir().join("codex.cmd");
+        match std::fs::remove_file(&w) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("не удалось удалить {}: {e}", w.display())),
+            _ => Ok(None),
+        }
     }
 }
 
+/// Добавляет папку в начало PATH пользователя или убирает её. Остальные записи PATH не трогает,
+/// включая пустые и порядок, и не пишет реестр, если менять нечего.
 pub fn user_path_prepend(dir: &Path, add: bool) -> Result<(), String> {
     let cur = platform::get_user_path();
-    let sep = if cfg!(windows) { ";" } else { ":" };
-    let mut keep: Vec<String> = cur.split(sep).filter(|d| !d.is_empty() && !same_dir(d, dir)).map(String::from).collect();
-    if add {
-        keep.insert(0, dir.to_string_lossy().into_owned());
-    }
-    let nv = keep.join(sep);
+    let nv = path_with(&cur, dir, add);
     if nv == cur {
         return Ok(());
     }
     platform::set_user_path(&nv)
+}
+
+pub fn path_with(cur: &str, dir: &Path, add: bool) -> String {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let parts: Vec<&str> = if cur.is_empty() { vec![] } else { cur.split(sep).collect() };
+    let ours = |d: &&str| !d.is_empty() && same_dir(d, dir);
+    if add {
+        if parts.first().is_some_and(&ours) && parts.iter().filter(|d| ours(d)).count() == 1 {
+            return cur.to_string();
+        }
+        let mut v: Vec<String> = vec![dir.to_string_lossy().into_owned()];
+        v.extend(parts.iter().filter(|d| !ours(d)).map(|d| d.to_string()));
+        v.join(&sep.to_string())
+    } else {
+        if !parts.iter().any(ours) {
+            return cur.to_string();
+        }
+        parts.iter().filter(|d| !ours(d)).copied().collect::<Vec<_>>().join(&sep.to_string())
+    }
 }

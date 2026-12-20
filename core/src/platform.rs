@@ -22,16 +22,48 @@ mod stub {
     pub fn unprotect(s: &str) -> String {
         s.to_string()
     }
-    pub fn set_system_pac(on: bool, port: u16) -> Result<(), String> {
-        *PAC.lock().unwrap() = if on { format!("http://127.0.0.1:{port}/proxy.pac") } else { String::new() };
-        Ok(())
+    /// Системный прокси «Windows» в памяти: проверка той же логики учёта, что и в Windows.
+    pub struct PacStore;
+    impl crate::owned::Store for PacStore {
+        fn ns(&self) -> String {
+            "windows".into()
+        }
+        fn get(&self, _key: &str) -> Result<Option<String>, String> {
+            let p = PAC.lock().unwrap();
+            Ok(Some(p.clone()))
+        }
+        fn set(&self, _key: &str, v: Option<&str>) -> Result<(), String> {
+            *PAC.lock().unwrap() = v.unwrap_or("").to_string();
+            Ok(())
+        }
     }
-    pub fn restore_network() -> Result<String, String> {
-        PAC.lock().unwrap().clear();
-        Ok("Прежних настроек не нашлось.".into())
+    pub fn set_system_pac(on: bool, port: u16) -> Result<(), String> {
+        let l = crate::owned::Ledger::standard();
+        if on {
+            l.apply(&PacStore, "pac", &format!("http://127.0.0.1:{port}/proxy.pac"), false)
+        } else {
+            l.release(&PacStore, "pac").map(|_| ())
+        }
+    }
+    pub fn restore_network(_port: u16) -> Result<String, String> {
+        match crate::owned::Ledger::standard().release(&PacStore, "pac")? {
+            crate::owned::Released::Restored => Ok("Прежние настройки прокси Windows возвращены.".into()),
+            crate::owned::Released::KeptUserValue => Ok("Настройки прокси Windows поменяли после AIRoute — оставил их как есть.".into()),
+            crate::owned::Released::NotOurs => Ok("AIRoute не менял настройки прокси Windows.".into()),
+        }
     }
     pub fn system_pac_state() -> bool {
-        !PAC.lock().unwrap().is_empty()
+        PAC.lock().unwrap().contains("/proxy.pac")
+    }
+    pub fn get_user_env_opt(n: &str) -> Result<Option<String>, String> {
+        Ok(with_env(|e| e.get(n).cloned()))
+    }
+    pub fn set_user_env_opt(n: &str, v: Option<&str>) -> Result<(), String> {
+        with_env(|e| match v {
+            Some(v) => e.insert(n.into(), v.into()),
+            None => e.remove(n),
+        });
+        Ok(())
     }
     pub fn get_user_env(n: &str) -> String {
         with_env(|e| e.get(n).cloned().unwrap_or_default())
@@ -69,35 +101,34 @@ pub use stub::*;
 pub struct KnownApp {
     pub id: &'static str,
     pub name: &'static str,
-    pub exe: &'static str,
+    /// Имена процессов: первое основное, остальные для старых и переименованных версий.
+    pub exes: &'static [&'static str],
     pub stub: &'static str,
     pub start_name: &'static str,
+    /// Части имени пакета Microsoft Store, где лежит логотип (по порядку).
+    pub appx: &'static [&'static str],
 }
 
 pub const APPS: &[KnownApp] = &[
-    KnownApp { id: "claude", name: "Claude", exe: "claude.exe", stub: r"%LOCALAPPDATA%\AnthropicClaude\claude.exe", start_name: "Claude" },
-    KnownApp { id: "chatgpt", name: "ChatGPT", exe: "ChatGPT.exe", stub: "", start_name: "ChatGPT" },
-    KnownApp { id: "codex", name: "Codex", exe: "Codex.exe", stub: "", start_name: "Codex" },
-    KnownApp { id: "antigravity", name: "Antigravity", exe: "Antigravity.exe", stub: r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe", start_name: "Antigravity" },
-    KnownApp { id: "cursor", name: "Cursor", exe: "Cursor.exe", stub: r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe", start_name: "Cursor" },
+    KnownApp { id: "claude", name: "Claude", exes: &["claude.exe"], stub: r"%LOCALAPPDATA%\AnthropicClaude\claude.exe", start_name: "Claude", appx: &["Claude"] },
+    // С июля 2026 ChatGPT и Codex — одно приложение «ChatGPT» (пакет OpenAI.Codex, процесс ChatGPT.exe).
+    // Старая отдельная версия называется «ChatGPT Classic» (пакет OpenAI.ChatGPT-Desktop).
+    KnownApp { id: "chatgpt", name: "ChatGPT", exes: &["ChatGPT.exe", "ChatGPT Classic.exe", "Codex.exe"], stub: "", start_name: "ChatGPT", appx: &["OpenAI.Codex", "OpenAI.ChatGPT"] },
+    KnownApp { id: "antigravity", name: "Antigravity", exes: &["Antigravity.exe"], stub: r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe", start_name: "Antigravity", appx: &["Antigravity"] },
+    KnownApp { id: "cursor", name: "Cursor", exes: &["Cursor.exe"], stub: r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe", start_name: "Cursor", appx: &["Cursor"] },
 ];
 
-/// Переменные HTTP(S)_PROXY для всех программ пользователя.
-pub fn set_env_vars(on: bool, port: u16) -> Result<(), String> {
-    let url = crate::config::relay_url(port);
-    if on {
-        for (n, v) in [("HTTPS_PROXY", url.as_str()), ("HTTP_PROXY", url.as_str()), ("NO_PROXY", crate::config::NO_PROXY_LIST)] {
-            set_user_env(n, v).map_err(|e| format!("не удалось записать переменную {n}: {e}"))?;
-        }
-        return Ok(());
+/// Переменные окружения пользователя как хранилище для учёта настроек.
+pub struct EnvStore;
+
+impl crate::owned::Store for EnvStore {
+    fn ns(&self) -> String {
+        "env".into()
     }
-    for n in ["HTTPS_PROXY", "HTTP_PROXY"] {
-        if get_user_env(n).starts_with("http://127.0.0.1:") {
-            set_user_env(n, "")?;
-        }
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        get_user_env_opt(key)
     }
-    if get_user_env("NO_PROXY") == crate::config::NO_PROXY_LIST && get_user_env("HTTPS_PROXY").is_empty() {
-        set_user_env("NO_PROXY", "")?;
+    fn set(&self, key: &str, v: Option<&str>) -> Result<(), String> {
+        set_user_env_opt(key, v)
     }
-    Ok(())
 }

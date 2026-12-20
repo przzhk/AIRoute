@@ -279,17 +279,16 @@ fn vless_singbox() {
     std::thread::sleep(std::time::Duration::from_millis(500));
 
     let link = format!("vless://{uuid}@127.0.0.1:{srv_port}?type=tcp&security=none#test");
-    let entry = ProxyEntry { id: "v".into(), name: "VLESS".into(), proxy: parse_proxy(&link).unwrap() };
-    let sb = airoute_core::singbox::SingBox::new(Some(bin.into()));
+    let entry = ProxyEntry { id: "0a0b0c0d0e0f".into(), name: "VLESS".into(), proxy: parse_proxy(&link).unwrap() };
+    let sb = airoute_core::singbox::SingBox::with_dir(Some(bin.into()), dir.path().join("sb"));
     let ports: Arc<std::sync::Mutex<std::collections::HashMap<String, u16>>> = Default::default();
     // свой каталог настроек, чтобы не мешать другим тестам: sing-box пишет в app_dir
-    let errs = sb.sync(&[entry.clone()], &ports);
+    let errs = sb.sync(std::slice::from_ref(&entry), &ports);
     assert!(errs.is_empty(), "{errs:?}");
-    std::thread::sleep(std::time::Duration::from_millis(700));
-    let local = *ports.lock().unwrap().get("v").unwrap();
+    let local = sb.wait_ready("0a0b0c0d0e0f", &ports, std::time::Duration::from_secs(10)).expect("sing-box не запустился");
     let rt = tokio::runtime::Runtime::new().unwrap();
     let body = rt.block_on(async {
-        let mut s = airoute_core::relay::open_tunnel(&entry.proxy, &ports, "v", &format!("127.0.0.1:{target}"), std::time::Duration::from_secs(5)).await.unwrap();
+        let mut s = airoute_core::relay::open_tunnel(&entry.proxy, &ports, "0a0b0c0d0e0f", &format!("127.0.0.1:{target}"), std::time::Duration::from_secs(5)).await.unwrap();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         s.write_all(b"GET /vless HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
         let mut out = String::new();
@@ -298,5 +297,6 @@ fn vless_singbox() {
     });
     sb.stop_all();
     let _ = server.kill();
+    let _ = server.wait();
     assert!(local > 0 && body.contains("hello /vless"), "{body}");
 }

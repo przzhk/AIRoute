@@ -100,7 +100,10 @@ pub const PRESETS: &[Group] = &[
     Group { id: "notion", name: "Notion AI", hint: "заметки", domains: &["notion.so", "notion.com"] },
 ];
 
+/// Защищает запись файла.
 static LOCK: Mutex<()> = Mutex::new(());
+/// Защищает всю цепочку «прочитать → изменить → сохранить», чтобы правки не терялись.
+static UPDATE: Mutex<()> = Mutex::new(());
 
 pub fn app_dir() -> PathBuf {
     let base = std::env::var_os("AIROUTE_HOME")
@@ -128,7 +131,7 @@ pub fn log_path() -> PathBuf {
 
 impl Config {
     pub fn load() -> Result<Config, String> {
-        let _g = LOCK.lock().unwrap();
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         match std::fs::read(config_path()) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e.to_string()),
@@ -155,16 +158,28 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let _g = LOCK.lock().unwrap();
-        let p = config_path();
-        let tmp = p.with_extension("json.tmp");
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut disk = self.clone();
         for e in disk.proxies.iter_mut() {
             e.proxy.pass = crate::platform::protect(&e.proxy.pass);
         }
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&disk).unwrap())
-            .map_err(|e| format!("не удалось записать {}: {e}", p.display()))?;
-        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+        let body = serde_json::to_vec_pretty(&disk).map_err(|e| e.to_string())?;
+        crate::owned::write_atomic(&config_path(), &body)
+    }
+
+    /// Единственный способ изменить сохранённые настройки: читает свежую копию с диска,
+    /// меняет её и сохраняет, не отпуская блокировку. Параллельные изменения не теряются.
+    /// Внутри `f` нельзя делать сетевые запросы и долгие операции.
+    pub fn update<T>(f: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<(Config, T), String> {
+        let _g = UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = Config::load()?;
+        let before = c.clone();
+        c.ensure_token();
+        let out = f(&mut c)?;
+        if c != before {
+            c.save()?;
+        }
+        Ok((c, out))
     }
 
     pub fn ensure_token(&mut self) {
@@ -207,6 +222,79 @@ impl Config {
 
     pub fn any_feature(&self) -> bool {
         self.system_pac || self.claude_code || self.codex_cli || self.antigravity || self.env_vars
+    }
+}
+
+impl Config {
+    /// Файл экспорта. Без `with_secrets` в нём нет паролей, UUID и ссылок VLESS.
+    /// Внутренние поля (токен, порт релея) не попадают никогда.
+    pub fn export_json(&self, with_secrets: bool) -> serde_json::Value {
+        let mut c = self.clone();
+        if !with_secrets {
+            for e in c.proxies.iter_mut() {
+                e.proxy = e.proxy.without_secrets();
+            }
+        }
+        let mut v = serde_json::to_value(&c).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("token");
+            o.remove("relay_port");
+        }
+        serde_json::json!({"airoute": 2, "secrets": with_secrets, "config": v})
+    }
+
+    /// Разбирает файл экспорта (новый формат или просто config.json старых версий).
+    pub fn parse_import(bytes: &[u8]) -> Result<Config, String> {
+        let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| format!("файл не читается: {e}"))?;
+        let inner = v.get("config").cloned().unwrap_or(v);
+        if !inner.is_object() {
+            return Err("это не файл настроек AIRoute".into());
+        }
+        serde_json::from_value(inner).map_err(|e| format!("это не файл настроек AIRoute: {e}"))
+    }
+
+    /// Объединяет текущие настройки с импортированными. Прокси добавляются без дублей,
+    /// новые получают новые id, а активный прокси выбирается через таблицу соответствия id.
+    /// Возвращает итог и число прокси, для которых нужно заново ввести пароль или ссылку.
+    pub fn merge_import(&self, inc: Config) -> (Config, usize) {
+        let mut out = inc.clone();
+        out.proxy = None;
+        out.token = self.token.clone();
+        out.relay_port = self.relay_port;
+        let mut proxies = self.proxies.clone();
+        let mut map: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(p) = inc.proxy.clone() {
+            // экспорт очень старой версии: один прокси без id
+            out.proxies.insert(0, ProxyEntry { id: new_id(), name: "Основной".into(), proxy: p });
+        }
+        for e in out.proxies.iter() {
+            let same = |x: &ProxyEntry| {
+                x.proxy.scheme == e.proxy.scheme
+                    && x.proxy.host.eq_ignore_ascii_case(&e.proxy.host)
+                    && x.proxy.port == e.proxy.port
+                    && (e.proxy.user.is_empty() || x.proxy.user == e.proxy.user)
+            };
+            if let Some(x) = proxies.iter_mut().find(|x| same(x)) {
+                if x.proxy.incomplete() && !e.proxy.incomplete() {
+                    x.proxy = e.proxy.clone();
+                }
+                map.insert(e.id.clone(), x.id.clone());
+            } else {
+                let mut n = e.clone();
+                n.id = new_id();
+                map.insert(e.id.clone(), n.id.clone());
+                proxies.push(n);
+            }
+        }
+        let wanted = map.get(&inc.active).cloned();
+        out.proxies = proxies;
+        out.active = match wanted {
+            Some(id) => id,
+            None if out.proxies.iter().any(|e| e.id == self.active) => self.active.clone(),
+            None => out.proxies.first().map(|e| e.id.clone()).unwrap_or_default(),
+        };
+        let incomplete = out.proxies.iter().filter(|e| e.proxy.incomplete()).count();
+        (out, incomplete)
     }
 }
 

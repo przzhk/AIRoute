@@ -24,6 +24,23 @@ impl Proxy {
             format!("{}:{}", self.host, self.port)
         }
     }
+    /// Не хватает секрета (после импорта файла без паролей): нужно ввести заново.
+    pub fn incomplete(&self) -> bool {
+        if self.scheme == "vless" {
+            self.pass.is_empty() || self.user.is_empty()
+        } else {
+            !self.user.is_empty() && self.pass.is_empty()
+        }
+    }
+    /// Копия без секретов: без пароля, а у VLESS ещё и без UUID и исходной ссылки.
+    pub fn without_secrets(&self) -> Proxy {
+        let mut p = self.clone();
+        p.pass.clear();
+        if p.scheme == "vless" {
+            p.user.clear();
+        }
+        p
+    }
     /// Адрес без пароля, для показа.
     pub fn display(&self) -> String {
         if self.scheme == "vless" {

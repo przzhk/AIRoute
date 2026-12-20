@@ -50,7 +50,7 @@ impl Relay {
             match open_tunnel(&e.proxy, &self.vless_ports, &e.id, target, Duration::from_secs(if i == 0 { 20 } else { 12 })).await {
                 Ok(s) => {
                     if i > 0 {
-                        self.switch_active(&e.id);
+                        self.switch_active(&order[0].id, &e.id);
                     }
                     return Ok((s, e.clone()));
                 }
@@ -65,16 +65,19 @@ impl Relay {
         Err(last)
     }
 
-    fn switch_active(&self, id: &str) {
-        if let Ok(mut c) = Config::load() {
-            if c.active != id {
-                c.active = id.to_string();
-                let _ = c.save();
+    /// Переключает активный прокси на запасной. Меняет только поле active и только если
+    /// за это время активный не сменили вручную и запасной всё ещё есть в списке.
+    fn switch_active(&self, was: &str, id: &str) {
+        let r = Config::update(|c| Ok(switch_target(c, was, id)));
+        match r {
+            Ok((_, true)) => {
                 self.logf(format!("переключился на запасной прокси {id}"));
                 if let Some(cb) = &self.on_switch {
                     cb(id.to_string());
                 }
             }
+            Ok((_, false)) => {}
+            Err(e) => self.logf(format!("не удалось сохранить переключение на запасной прокси: {e}")),
         }
     }
 
@@ -408,6 +411,16 @@ pub async fn socks5_connect(host: &str, port: u16, user: &str, pass: &str, targe
     })
     .await
     .map_err(|_| "Прокси не ответил вовремя".to_string())?
+}
+
+/// Решает, можно ли переключиться на запасной прокси, и переключает в переданной копии настроек.
+pub fn switch_target(c: &mut Config, was: &str, id: &str) -> bool {
+    let current = c.active_proxy().map(|e| e.id.clone()).unwrap_or_default();
+    if current != was || current == id || !c.proxies.iter().any(|e| e.id == id) {
+        return false;
+    }
+    c.active = id.to_string();
+    true
 }
 
 /// Выбирает порт: сохранённый, если свободен, иначе первый свободный из диапазона.

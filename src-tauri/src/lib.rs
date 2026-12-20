@@ -1,6 +1,7 @@
 //! AIRoute 2: окно, трей, релей, проверки и уведомления.
 
 use airoute_core::apply::{apply_all, suspend, turn_off_everything};
+use airoute_core::relay::relay_alive;
 use airoute_core::check::{self, CheckItem, BLOCKED};
 use airoute_core::config::{self, Config, ProxyEntry, GROUPS, PRESETS};
 use airoute_core::platform::{self, APPS};
@@ -20,8 +21,19 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
+/// Состояние локального релея. Интеграции включаются только в состоянии Ready.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RelayState {
+    Starting,
+    Ready(u16),
+    Failed(String),
+    Stopped,
+}
+
 pub struct AppState {
     relay: Mutex<Option<Relay>>,
+    relay_state: Mutex<RelayState>,
+    relay_restarts: Mutex<u32>,
     singbox: SingBox,
     latency: Mutex<VecDeque<(i64, Option<u64>)>>,
     country: Mutex<String>,
@@ -139,6 +151,7 @@ struct ProxyView {
     scheme: String,
     display: String,
     active: bool,
+    incomplete: bool,
 }
 
 #[derive(Serialize)]
@@ -152,7 +165,7 @@ struct AppView {
 fn app_group(id: &str) -> (&'static str, bool) {
     match id {
         "claude" => ("claude", false),
-        "chatgpt" | "codex" => ("openai", false),
+        "chatgpt" => ("openai", false),
         "antigravity" => ("antigravity", false),
         "cursor" => ("cursor", true),
         _ => ("", false),
@@ -161,8 +174,14 @@ fn app_group(id: &str) -> (&'static str, bool) {
 
 fn state_json(app: &AppHandle, c: &Config) -> Value {
     let st = app.state::<AppState>();
-    let relay_alive = st.relay.lock().unwrap().is_some();
-    let on = c.system_pac && relay_alive;
+    let rs = st.relay_state.lock().unwrap().clone();
+    let relay_alive = matches!(rs, RelayState::Ready(_));
+    let relay_error = match &rs {
+        RelayState::Failed(e) => e.clone(),
+        RelayState::Stopped => "Локальный релей AIRoute остановлен".into(),
+        _ => String::new(),
+    };
+    let on = c.system_pac && relay_alive && !c.proxies.is_empty();
     let apps: Vec<AppView> = APPS
         .iter()
         .map(|a| {
@@ -180,6 +199,7 @@ fn state_json(app: &AppHandle, c: &Config) -> Value {
             scheme: e.proxy.scheme.clone(),
             display: e.proxy.display(),
             active: c.active_proxy().is_some_and(|a| a.id == e.id),
+            incomplete: e.proxy.incomplete(),
         })
         .collect();
     json!({
@@ -188,11 +208,13 @@ fn state_json(app: &AppHandle, c: &Config) -> Value {
         "failover": c.failover,
         "relayPort": c.relay_port,
         "relayAlive": relay_alive,
+        "relayError": relay_error,
         "on": on,
         "systemPAC": c.system_pac,
         "systemPACNow": platform::system_pac_state(),
         "claudeCode": c.claude_code,
         "codexCLI": c.codex_cli,
+        "codexInstalled": airoute_core::integrations::find_real_codex().is_some(),
         "antigravity": c.antigravity,
         "antigravityInstalled": airoute_core::integrations::antigravity_installed(),
         "envVars": c.env_vars,
@@ -238,16 +260,29 @@ fn sync_singbox(app: &AppHandle, c: &Config) -> Vec<String> {
     }
 }
 
-fn save_apply(app: &AppHandle, c: &mut Config) -> Result<Value, String> {
-    c.save()?;
-    track_on(c.system_pac);
+fn relay_ready(app: &AppHandle) -> bool {
+    matches!(*app.state::<AppState>().relay_state.lock().unwrap(), RelayState::Ready(_))
+}
+
+/// После изменения настроек: sing-box, системные настройки, окно и трей. Конфигурацию не пишет.
+fn post_apply(app: &AppHandle, c: &Config) -> Value {
+    track_on(c.system_pac && relay_ready(app));
     let mut msgs = sync_singbox(app, c);
-    msgs.extend(apply_all(c));
-    let _ = c.save();
+    msgs.extend(apply_all(c, relay_ready(app)));
+    for m in &msgs {
+        log_line(m);
+    }
     let s = state_json(app, c);
     let _ = app.emit("state", s.clone());
     refresh_tray(app, c.clone());
-    Ok(json!({"state": s, "msgs": msgs}))
+    json!({"state": s, "msgs": msgs})
+}
+
+/// Изменить настройки (атомарно: прочитать, изменить, сохранить) и применить.
+/// Ошибка сохранения возвращается окну, система при этом не меняется.
+fn commit(app: &AppHandle, f: impl FnOnce(&mut Config) -> Result<(), String>) -> Result<Value, String> {
+    let (c, _) = Config::update(f).map_err(|e| format!("Не удалось сохранить настройки: {e}"))?;
+    Ok(post_apply(app, &c))
 }
 
 // ---------- команды окна ----------
@@ -266,72 +301,83 @@ fn parse_proxy_cmd(raw: String) -> Result<Value, String> {
 #[tauri::command]
 fn add_proxy(app: AppHandle, raw: String, name: String) -> Result<Value, String> {
     let p = parse_proxy(&raw)?;
-    let mut c = load()?;
     let mut name = name.trim().to_string();
     if name.is_empty() && p.scheme == "vless" {
         name = airoute_core::vless::parse_vless(&raw).map(|v| v.name).unwrap_or_default();
     }
-    if name.is_empty() {
-        name = format!("Прокси {}", c.proxies.len() + 1);
-    }
-    let id = config::new_id();
-    c.proxies.push(ProxyEntry { id: id.clone(), name, proxy: p });
-    if c.proxies.len() == 1 {
-        c.active = id;
-    }
-    save_apply(&app, &mut c)
+    commit(&app, |c| {
+        if name.is_empty() {
+            name = format!("Прокси {}", c.proxies.len() + 1);
+        }
+        let id = config::new_id();
+        c.proxies.push(ProxyEntry { id: id.clone(), name, proxy: p });
+        if c.proxies.len() == 1 {
+            c.active = id;
+        }
+        Ok(())
+    })
 }
 
 #[tauri::command]
 fn update_proxy(app: AppHandle, id: String, raw: String, name: String) -> Result<Value, String> {
-    let mut c = load()?;
-    let e = c.proxies.iter_mut().find(|e| e.id == id).ok_or("прокси не найден")?;
-    if !raw.trim().is_empty() {
-        e.proxy = parse_proxy(&raw)?;
-    }
-    if !name.trim().is_empty() {
-        e.name = name.trim().to_string();
-    }
-    save_apply(&app, &mut c)
+    let parsed = if raw.trim().is_empty() { None } else { Some(parse_proxy(&raw)?) };
+    commit(&app, |c| {
+        let e = c.proxies.iter_mut().find(|e| e.id == id).ok_or("прокси не найден")?;
+        if let Some(p) = parsed {
+            e.proxy = p;
+        }
+        if !name.trim().is_empty() {
+            e.name = name.trim().to_string();
+        }
+        Ok(())
+    })
 }
 
 #[tauri::command]
 fn remove_proxy(app: AppHandle, id: String) -> Result<Value, String> {
-    let mut c = load()?;
-    c.proxies.retain(|e| e.id != id);
-    if c.active == id {
-        c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
+    let mut v = commit(&app, |c| {
+        c.proxies.retain(|e| e.id != id);
+        if c.active == id {
+            c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
+        }
+        if c.proxies.is_empty() {
+            // без прокси интеграции не нужны: выключаем, система вернётся как была
+            c.system_pac = false;
+            c.claude_code = false;
+            c.codex_cli = false;
+            c.antigravity = false;
+            c.env_vars = false;
+        }
+        Ok(())
+    })?;
+    if let Some(m) = v["msgs"].as_array_mut() {
+        m.push(json!("Прокси удалён."));
     }
-    if c.proxies.is_empty() {
-        let mut m = turn_off_everything(&mut c);
-        let mut v = save_apply(&app, &mut c)?;
-        m.push("Прокси удалён.".into());
-        v["msgs"] = json!(m);
-        return Ok(v);
-    }
-    save_apply(&app, &mut c)
+    Ok(v)
 }
 
 #[tauri::command]
 fn set_active(app: AppHandle, id: String) -> Result<Value, String> {
-    let mut c = load()?;
-    if !c.proxies.iter().any(|e| e.id == id) {
-        return Err("прокси не найден".into());
-    }
-    c.active = id;
-    save_apply(&app, &mut c)
+    commit(&app, |c| {
+        if !c.proxies.iter().any(|e| e.id == id) {
+            return Err("прокси не найден".into());
+        }
+        c.active = id;
+        Ok(())
+    })
 }
 
 #[tauri::command]
 fn move_proxy(app: AppHandle, id: String, up: bool) -> Result<Value, String> {
-    let mut c = load()?;
-    if let Some(i) = c.proxies.iter().position(|e| e.id == id) {
-        let j = if up { i.checked_sub(1) } else { (i + 1 < c.proxies.len()).then_some(i + 1) };
-        if let Some(j) = j {
-            c.proxies.swap(i, j);
+    commit(&app, |c| {
+        if let Some(i) = c.proxies.iter().position(|e| e.id == id) {
+            let j = if up { i.checked_sub(1) } else { (i + 1 < c.proxies.len()).then_some(i + 1) };
+            if let Some(j) = j {
+                c.proxies.swap(i, j);
+            }
         }
-    }
-    save_apply(&app, &mut c)
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -346,53 +392,53 @@ async fn ping_proxy(app: AppHandle, id: String) -> Result<u64, String> {
 
 #[tauri::command]
 fn set_option(app: AppHandle, name: String, value: Value) -> Result<Value, String> {
-    let mut c = load()?;
     let b = value.as_bool().unwrap_or(false);
-    match name.as_str() {
-        "power" => {
-            c.system_pac = b;
-            if b && !c.claude_code && !c.codex_cli {
-                // первое включение: Claude Code и Codex CLI тоже, если они есть
-                c.claude_code = airoute_core::integrations::claude_settings_path().parent().is_some_and(|p| p.exists());
-                c.codex_cli = airoute_core::integrations::find_real_codex().is_some();
+    if name == "autostart" {
+        let al = app.autolaunch();
+        let r = if b { al.enable() } else { al.disable() };
+        r.map_err(|e| format!("Автозапуск: {e}"))?;
+    }
+    commit(&app, |c| {
+        if b && c.proxies.is_empty() && ["power", "systemPAC", "claudeCode", "codexCLI", "antigravity", "envVars"].contains(&name.as_str()) {
+            return Err("Сначала добавьте прокси.".into());
+        }
+        match name.as_str() {
+            "power" => {
+                c.system_pac = b;
+                if b && !c.claude_code && !c.codex_cli {
+                    // первое включение: Claude Code и Codex CLI тоже, если они есть
+                    c.claude_code = airoute_core::integrations::claude_settings_path().parent().is_some_and(|p| p.exists());
+                    c.codex_cli = airoute_core::integrations::find_real_codex().is_some();
+                }
             }
+            "systemPAC" => c.system_pac = b,
+            "claudeCode" => c.claude_code = b,
+            "codexCLI" => c.codex_cli = b,
+            "antigravity" => c.antigravity = b,
+            "envVars" => c.env_vars = b,
+            "failover" => c.failover = b,
+            "notify" => c.notify = b,
+            "autoCheckMin" => c.auto_check_min = value.as_u64().unwrap_or(10).clamp(0, 1440) as u32,
+            "theme" => c.theme = value.as_str().unwrap_or("system").to_string(),
+            "updateUrl" => c.update_url = value.as_str().unwrap_or("").trim().to_string(),
+            "autostart" => c.autostart = b,
+            n if n.starts_with("group:") => {
+                c.groups.insert(n[6..].to_string(), b);
+            }
+            n if n.starts_with("preset:") => {
+                c.presets.insert(n[7..].to_string(), b);
+            }
+            _ => return Err(format!("неизвестная настройка {name}")),
         }
-        "systemPAC" => c.system_pac = b,
-        "claudeCode" => c.claude_code = b,
-        "codexCLI" => c.codex_cli = b,
-        "antigravity" => c.antigravity = b,
-        "envVars" => c.env_vars = b,
-        "failover" => c.failover = b,
-        "notify" => c.notify = b,
-        "autoCheckMin" => c.auto_check_min = value.as_u64().unwrap_or(10).clamp(0, 1440) as u32,
-        "theme" => c.theme = value.as_str().unwrap_or("system").to_string(),
-        "updateUrl" => c.update_url = value.as_str().unwrap_or("").trim().to_string(),
-        "autostart" => {
-            c.autostart = b;
-            let al = app.autolaunch();
-            let r = if b { al.enable() } else { al.disable() };
-            r.map_err(|e| format!("Автозапуск: {e}"))?;
-        }
-        n if n.starts_with("group:") => {
-            c.groups.insert(n[6..].to_string(), b);
-        }
-        n if n.starts_with("preset:") => {
-            c.presets.insert(n[7..].to_string(), b);
-        }
-        _ => return Err(format!("неизвестная настройка {name}")),
-    }
-    if b && c.proxies.is_empty() && ["power", "systemPAC", "claudeCode", "codexCLI", "antigravity", "envVars"].contains(&name.as_str()) {
-        return Err("Сначала добавьте прокси.".into());
-    }
-    save_apply(&app, &mut c)
+        Ok(())
+    })
 }
 
 #[tauri::command]
 fn set_extra_domains(app: AppHandle, text: String) -> Result<Value, String> {
-    let mut c = load()?;
     let mut bad = vec![];
-    c.extra_domains = text
-        .split(|ch: char| ch == '\n' || ch == ',' || ch == ' ' || ch == ';' || ch == '\r')
+    let list: Vec<String> = text
+        .split(['\n', ',', ' ', ';', '\r'])
         .filter(|s| !s.trim().is_empty())
         .filter_map(|s| {
             let d = config::normalize_domain(s);
@@ -402,9 +448,14 @@ fn set_extra_domains(app: AppHandle, text: String) -> Result<Value, String> {
             d
         })
         .collect();
-    let mut v = save_apply(&app, &mut c)?;
+    let mut v = commit(&app, |c| {
+        c.extra_domains = list;
+        Ok(())
+    })?;
     if !bad.is_empty() {
-        v["msgs"].as_array_mut().unwrap().push(json!(format!("Пропустил, не похоже на адрес: {}", bad.join(", "))));
+        if let Some(m) = v["msgs"].as_array_mut() {
+            m.push(json!(format!("Пропустил, не похоже на адрес: {}", bad.join(", "))));
+        }
     }
     Ok(v)
 }
@@ -483,10 +534,11 @@ fn track_on(on: bool) {
 
 #[tauri::command]
 fn turn_off(app: AppHandle) -> Result<Value, String> {
-    let mut c = load()?;
-    let m = turn_off_everything(&mut c);
-    let mut v = save_apply(&app, &mut c)?;
-    v["msgs"] = json!(m);
+    let (c, m) = turn_off_everything().map_err(|e| format!("Не удалось сохранить настройки: {e}"))?;
+    let mut v = post_apply(&app, &c);
+    if let Some(arr) = v["msgs"].as_array_mut() {
+        arr.extend(m.into_iter().map(Value::String));
+    }
     Ok(v)
 }
 
@@ -506,44 +558,33 @@ fn open_dir() {
 
 #[tauri::command]
 fn export_settings(path: String, with_passwords: bool) -> Result<String, String> {
-    let mut c = load()?;
-    c.token.clear();
-    if !with_passwords {
-        for e in c.proxies.iter_mut() {
-            e.proxy.pass.clear();
-        }
-    }
-    let j = json!({"airoute": 2, "config": c});
-    std::fs::write(&path, serde_json::to_string_pretty(&j).unwrap()).map_err(|e| e.to_string())?;
-    Ok(if with_passwords { "Настройки сохранены вместе с паролями. Храните файл в надёжном месте.".into() } else { "Настройки сохранены без паролей.".into() })
+    let c = load()?;
+    let body = serde_json::to_vec_pretty(&c.export_json(with_passwords)).map_err(|e| e.to_string())?;
+    airoute_core::owned::write_atomic(std::path::Path::new(&path), &body)?;
+    Ok(if with_passwords {
+        "Настройки сохранены вместе с паролями и ссылками VLESS. Храните файл в надёжном месте.".into()
+    } else {
+        "Настройки сохранены без паролей и ссылок VLESS.".into()
+    })
 }
 
 #[tauri::command]
 fn import_settings(app: AppHandle, path: String) -> Result<Value, String> {
-    let b = std::fs::read(&path).map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_slice(&b).map_err(|e| format!("файл не читается: {e}"))?;
-    let inc: Config = serde_json::from_value(v.get("config").cloned().unwrap_or(v)).map_err(|e| format!("это не файл настроек AIRoute: {e}"))?;
-    let mut c = load()?;
-    let token = c.token.clone();
-    let port = c.relay_port;
-    // прокси добавляем к своим, без дублей
-    let mut proxies = c.proxies.clone();
-    for e in inc.proxies.iter() {
-        if !proxies.iter().any(|x| x.proxy.host == e.proxy.host && x.proxy.port == e.proxy.port && x.proxy.user == e.proxy.user) {
-            let mut e = e.clone();
-            e.id = config::new_id();
-            proxies.push(e);
+    let b = std::fs::read(&path).map_err(|e| format!("файл не открывается: {e}"))?;
+    let inc = Config::parse_import(&b)?;
+    let mut incomplete = 0;
+    let mut v = commit(&app, |c| {
+        let (m, n) = c.merge_import(inc);
+        *c = m;
+        incomplete = n;
+        Ok(())
+    })?;
+    if let Some(m) = v["msgs"].as_array_mut() {
+        m.push(json!("Настройки загружены."));
+        if incomplete > 0 {
+            m.push(json!(format!("У {incomplete} прокси нет пароля или ссылки VLESS: удалите их и добавьте заново с полными данными.")));
         }
     }
-    c = inc;
-    c.proxies = proxies;
-    c.token = token;
-    c.relay_port = port;
-    if !c.proxies.iter().any(|e| e.id == c.active) {
-        c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
-    }
-    let mut v = save_apply(&app, &mut c)?;
-    v["msgs"].as_array_mut().unwrap().push(json!("Настройки загружены."));
     Ok(v)
 }
 
@@ -587,7 +628,7 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 async fn get_app_icons(refresh: bool) -> std::collections::HashMap<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use base64::Engine;
-        let dir = config::app_dir().join("icons");
+        let dir = config::app_dir().join("icons-v2"); // v2: ChatGPT и Codex теперь одно приложение
         let _ = std::fs::create_dir_all(&dir);
         let mut out = std::collections::HashMap::new();
         for a in APPS {
@@ -761,16 +802,150 @@ fn update_tray(app: &AppHandle, c: &Config) {
 }
 
 fn shutdown(app: &AppHandle) {
-    if let Ok(c) = load() {
-        suspend(&c);
+    match load() {
+        Ok(c) => {
+            for m in suspend(&c) {
+                log_line(&format!("при закрытии: {m}"));
+            }
+        }
+        Err(e) => log_line(&format!("при закрытии настройки не прочитаны: {e}")),
     }
     app.state::<AppState>().singbox.stop_all();
     log_line("программа закрыта, системные настройки сняты до следующего запуска");
 }
 
+// ---------- локальный релей ----------
+
+fn set_relay_state(app: &AppHandle, st: RelayState) {
+    *app.state::<AppState>().relay_state.lock().unwrap() = st;
+}
+
+/// Запускает релей и ждёт, пока он ответит на /health. Только после этого он считается готовым.
+fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
+    set_relay_state(app, RelayState::Starting);
+    let r = (|| {
+        let (std_ln, port) = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+            rt.block_on(async {
+                let (ln, port) = pick_port(preferred).await?;
+                Ok::<_, String>((ln.into_std().map_err(|e| e.to_string())?, port))
+            })
+        })
+        .join()
+        .unwrap_or_else(|_| Err("сбой при выборе порта".into()))?;
+        std_ln.set_nonblocking(true).map_err(|e| format!("порт {port}: {e}"))?;
+        Config::update(|c| {
+            c.relay_port = port;
+            Ok(())
+        })
+        .map_err(|e| format!("не удалось сохранить порт релея: {e}"))?;
+        let h2 = app.clone();
+        let mut relay = Relay::new(port, Arc::new(|s: String| log_line(&s)));
+        relay.on_switch = Some(Arc::new(move |id: String| {
+            let name = load().ok().and_then(|c| c.proxies.iter().find(|e| e.id == id).map(|e| e.name.clone())).unwrap_or(id);
+            notify(&h2, "Переключился на запасной прокси", &format!("Основной не ответил, теперь работает «{name}»."));
+            if let Ok(c) = load() {
+                post_apply(&h2, &c);
+            }
+        }));
+        *app.state::<AppState>().relay.lock().unwrap() = Some(relay.clone());
+        let h3 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            match tokio::net::TcpListener::from_std(std_ln) {
+                Ok(ln) => relay.serve(ln).await,
+                Err(e) => log_line(&format!("релей не запустился: {e}")),
+            }
+            // сюда попадаем, только если релей остановился
+            relay_lost(&h3, "локальный релей остановился".into());
+        });
+        let t = std::time::Instant::now();
+        while t.elapsed() < Duration::from_secs(5) {
+            if relay_alive(port) {
+                return Ok(port);
+            }
+            if matches!(*app.state::<AppState>().relay_state.lock().unwrap(), RelayState::Failed(_) | RelayState::Stopped) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err(format!("релей на порту {port} не ответил"))
+    })();
+    match &r {
+        Ok(p) => set_relay_state(app, RelayState::Ready(*p)),
+        Err(e) => set_relay_state(app, RelayState::Failed(e.clone())),
+    }
+    r
+}
+
+/// Релей перестал отвечать: снимаем интеграции, сообщаем и пробуем поднять заново (не больше трёх раз).
+fn relay_lost(app: &AppHandle, why: String) {
+    {
+        let st = app.state::<AppState>();
+        let mut s = st.relay_state.lock().unwrap();
+        if !matches!(*s, RelayState::Ready(_)) {
+            return;
+        }
+        *s = RelayState::Failed(why.clone());
+    }
+    log_line(&format!("релей: {why}; снимаю системные настройки"));
+    if let Ok(c) = load() {
+        post_apply(app, &c);
+    }
+    let attempt = {
+        let st = app.state::<AppState>();
+        let mut n = st.relay_restarts.lock().unwrap();
+        *n += 1;
+        *n
+    };
+    if attempt > 3 {
+        notify(app, "AIRoute: прокси выключен", "Локальный релей остановился, настройки системы возвращены. Перезапустите AIRoute.");
+        return;
+    }
+    let h = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2 * attempt as u64));
+        let pref = load().map(|c| c.relay_port).unwrap_or(0);
+        match start_relay(&h, pref) {
+            Ok(port) => {
+                log_line(&format!("релей снова работает на 127.0.0.1:{port}"));
+                if let Ok(c) = load() {
+                    post_apply(&h, &c);
+                }
+            }
+            Err(e) => {
+                log_line(&format!("релей не удалось перезапустить: {e}"));
+                if let Ok(c) = load() {
+                    post_apply(&h, &c);
+                }
+                notify(&h, "AIRoute: прокси выключен", &format!("Локальный релей не запустился: {e}. Настройки системы возвращены."));
+            }
+        }
+    });
+}
+
 // ---------- фоновые задачи ----------
 
 fn start_background(app: AppHandle) {
+    // сторож релея: два промаха подряд — релей считается упавшим
+    let a = app.clone();
+    std::thread::spawn(move || {
+        let mut misses = 0;
+        loop {
+            std::thread::sleep(Duration::from_secs(10));
+            let st = a.state::<AppState>().relay_state.lock().unwrap().clone();
+            if let RelayState::Ready(port) = st {
+                if relay_alive(port) {
+                    misses = 0;
+                } else {
+                    misses += 1;
+                    if misses >= 2 {
+                        misses = 0;
+                        relay_lost(&a, format!("релей на порту {port} перестал отвечать"));
+                    }
+                }
+            }
+        }
+    });
     // задержка каждые 5 секунд
     let a = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -877,6 +1052,8 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .manage(AppState {
             relay: Mutex::new(None),
+            relay_state: Mutex::new(RelayState::Starting),
+            relay_restarts: Mutex::new(0),
             singbox: SingBox::new(find_singbox()),
             latency: Mutex::new(VecDeque::new()),
             country: Mutex::new(String::new()),
@@ -887,7 +1064,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             startup_log("этап 1: окна и плагины созданы, читаю настройки");
-            let mut c = match load() {
+            let c = match load() {
                 Ok(c) => c,
                 Err(e) => {
                     startup_log(&format!("настройки не читаются: {e}"));
@@ -931,54 +1108,30 @@ pub fn run() {
                 });
             }
             startup_log("этап 2: окно показано, запускаю релей");
-            match std::thread::spawn({
-                let pref = c.relay_port;
-                move || {
-                    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-                    rt.block_on(async {
-                        let (ln, port) = pick_port(pref).await?;
-                        Ok::<_, String>((ln.into_std().map_err(|e| e.to_string())?, port))
-                    })
-                }
-            })
-            .join()
-            .unwrap_or_else(|_| Err("сбой при выборе порта".into()))
-            {
-                Ok((std_ln, port)) => {
-                    c.relay_port = port;
-                    if let Err(e) = c.save() {
-                        startup_log(&format!("не удалось сохранить настройки: {e}"));
-                    }
-                    let h2 = handle.clone();
-                    let mut relay = Relay::new(port, Arc::new(|s: String| log_line(&s)));
-                    relay.on_switch = Some(Arc::new(move |id: String| {
-                        let name = load().ok().and_then(|c| c.proxies.iter().find(|e| e.id == id).map(|e| e.name.clone())).unwrap_or(id);
-                        notify(&h2, "Переключился на запасной прокси", &format!("Основной не ответил, теперь работает «{name}»."));
-                        push_state(&h2);
-                    }));
-                    *app.state::<AppState>().relay.lock().unwrap() = Some(relay.clone());
-                    tauri::async_runtime::spawn(async move {
-                        let _ = std_ln.set_nonblocking(true);
-                        match tokio::net::TcpListener::from_std(std_ln) {
-                            Ok(ln) => relay.serve(ln).await,
-                            Err(e) => startup_log(&format!("релей не запустился: {e}")),
+            app.state::<AppState>().singbox.cleanup_stale();
+            app.state::<AppState>().singbox.set_log(Arc::new(|s: String| log_line(&s)));
+            // релей и системные настройки — в отдельном потоке: окно не ждёт проверки готовности
+            let h = handle.clone();
+            let pref = c.relay_port;
+            std::thread::spawn(move || {
+                startup_log("этап 3: релей, sing-box и системные настройки");
+                match start_relay(&h, pref) {
+                    Ok(port) => {
+                        startup_log(&format!("релей 127.0.0.1:{port} готов"));
+                        if let Ok(c) = load() {
+                            post_apply(&h, &c);
                         }
-                    });
-                    startup_log(&format!("релей 127.0.0.1:{port}"));
+                    }
+                    Err(e) => {
+                        startup_log(&format!("релей не запустился: {e}"));
+                        // снимаем всё, что AIRoute мог оставить, чтобы система не смотрела на мёртвый порт
+                        if let Ok(c) = load() {
+                            post_apply(&h, &c);
+                        }
+                        notify(&h, "AIRoute: прокси не работает", &format!("Не запустился локальный релей: {e}. Настройки системы не менялись."));
+                    }
                 }
-                Err(e) => {
-                    startup_log(&format!("релей не запустился: {e}"));
-                    error_box("AIRoute", &format!("Релей не запустился: {e}\n\nОкно откроется, но прокси для программ работать не будет."));
-                }
-            }
-            track_on(c.system_pac);
-            startup_log("этап 3: sing-box и системные настройки");
-            for e in sync_singbox(&handle, &c) {
-                log_line(&e);
-            }
-            for m in apply_all(&c) {
-                log_line(&m);
-            }
+            });
             startup_log("этап 4: трей");
             if let Err(e) = build_tray(&handle) {
                 startup_log(&format!("трей не создан: {e}"));

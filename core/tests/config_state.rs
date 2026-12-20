@@ -1,0 +1,317 @@
+//! Целостность конфигурации (P2-04, P3-02), экспорт и импорт (P2-01, P2-03),
+//! включение интеграций только при готовом релее (P1-03).
+//! Отдельный процесс: каталог настроек — временный (AIROUTE_HOME).
+
+use airoute_core::apply::{apply_all, effective};
+use airoute_core::config::{config_path, Config, ProxyEntry};
+use airoute_core::proxy::parse_proxy;
+use airoute_core::relay::switch_target;
+use std::sync::{Arc, Barrier, Once};
+
+static INIT: Once = Once::new();
+static mut DIR: Option<tempfile::TempDir> = None;
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn home() -> std::sync::MutexGuard<'static, ()> {
+    INIT.call_once(|| {
+        let d = tempfile::tempdir().unwrap();
+        std::env::set_var("AIROUTE_HOME", d.path().join("app"));
+        std::env::set_var("USERPROFILE", d.path().join("user"));
+        std::env::set_var("HOME", d.path().join("user"));
+        std::env::set_var("APPDATA", d.path().join("appdata"));
+        #[allow(static_mut_refs)]
+        unsafe {
+            DIR = Some(d)
+        };
+    });
+    let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::remove_file(config_path());
+    g
+}
+
+fn entry(id: &str, raw: &str) -> ProxyEntry {
+    ProxyEntry { id: id.into(), name: id.into(), proxy: parse_proxy(raw).unwrap() }
+}
+
+const UUID: &str = "11112222-3333-4444-5555-666677778888";
+
+fn sample() -> Config {
+    Config {
+        proxies: vec![
+            entry("aaaaaaaaaaaa", "http://bob:S3CRET-HTTP-PW-1@10.0.0.1:8080"),
+            entry("bbbbbbbbbbbb", "socks5://alice:SOCKS-PW-UNIQUE@10.0.0.2:1080"),
+            entry("cccccccccccc", &format!("vless://{UUID}@10.0.0.3:443?security=reality&pbk=PUBKEY&sni=x.com#nl")),
+        ],
+        active: "bbbbbbbbbbbb".into(),
+        token: "TOKEN-ABCDEF".into(),
+        relay_port: 18765,
+        ..Default::default()
+    }
+}
+
+// ---------- P2-04: гонки ----------
+
+#[test]
+fn lost_update_without_lock_and_none_with_update() {
+    let _g = home();
+    Config::default().save().unwrap();
+    // старый способ: два снимка, сохранённые по очереди, теряют правку
+    let mut a = Config::load().unwrap();
+    let mut b = Config::load().unwrap();
+    a.proxies.push(entry("aaaaaaaaaaaa", "1.1.1.1:80"));
+    b.active = "x".into();
+    a.save().unwrap();
+    b.save().unwrap();
+    assert!(Config::load().unwrap().proxies.is_empty(), "проблема воспроизводится на прямом load/save");
+    // новый способ
+    Config::default().save().unwrap();
+    Config::update(|c| {
+        c.proxies.push(entry("aaaaaaaaaaaa", "1.1.1.1:80"));
+        Ok(())
+    })
+    .unwrap();
+    Config::update(|c| {
+        c.failover = false;
+        Ok(())
+    })
+    .unwrap();
+    let c = Config::load().unwrap();
+    assert_eq!(c.proxies.len(), 1);
+    assert!(!c.failover);
+}
+
+#[test]
+fn failover_does_not_override_manual_choice_or_revive_deleted() {
+    let _g = home();
+    sample().save().unwrap();
+    // ручной выбор после начала фоновой операции
+    Config::update(|c| {
+        c.active = "aaaaaaaaaaaa".into();
+        Ok(())
+    })
+    .unwrap();
+    let (c, switched) = Config::update(|c| Ok(switch_target(c, "bbbbbbbbbbbb", "cccccccccccc"))).unwrap();
+    assert!(!switched);
+    assert_eq!(c.active, "aaaaaaaaaaaa");
+    // удалённый прокси не возвращается
+    Config::update(|c| {
+        c.proxies.retain(|e| e.id != "cccccccccccc");
+        Ok(())
+    })
+    .unwrap();
+    let (c, switched) = Config::update(|c| Ok(switch_target(c, "aaaaaaaaaaaa", "cccccccccccc"))).unwrap();
+    assert!(!switched);
+    assert_eq!(c.proxies.len(), 2);
+    // обычное переключение работает
+    let (c, switched) = Config::update(|c| Ok(switch_target(c, "aaaaaaaaaaaa", "bbbbbbbbbbbb"))).unwrap();
+    assert!(switched && c.active == "bbbbbbbbbbbb");
+}
+
+#[test]
+fn parallel_updates_stress() {
+    let _g = home();
+    Config::default().save().unwrap();
+    let n = 8;
+    let per = 25;
+    let bar = Arc::new(Barrier::new(n + 1));
+    let mut hs = vec![];
+    for t in 0..n {
+        let bar = bar.clone();
+        hs.push(std::thread::spawn(move || {
+            bar.wait();
+            for i in 0..per {
+                Config::update(|c| {
+                    c.proxies.push(entry(&format!("{t:02x}{i:010x}"), &format!("10.0.{t}.{i}:80")));
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }));
+    }
+    // одновременно «фоновое переключение» и правка флагов
+    let bar2 = bar.clone();
+    let sw = std::thread::spawn(move || {
+        bar2.wait();
+        for i in 0..100 {
+            Config::update(|c| {
+                if let Some(first) = c.proxies.first().map(|e| e.id.clone()) {
+                    let was = c.active_proxy().map(|e| e.id.clone()).unwrap_or_default();
+                    switch_target(c, &was, &first);
+                }
+                c.notify = i % 2 == 0;
+                Ok(())
+            })
+            .unwrap();
+        }
+    });
+    for h in hs {
+        h.join().unwrap();
+    }
+    sw.join().unwrap();
+    let c = Config::load().unwrap();
+    assert_eq!(c.proxies.len(), n * per, "ни один прокси не потерян");
+    assert!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(config_path()).unwrap()).is_ok());
+}
+
+#[test]
+fn update_writes_once_and_skips_unchanged() {
+    let _g = home();
+    let mut c0 = Config::default();
+    c0.ensure_token();
+    c0.save().unwrap();
+    let before = std::fs::metadata(config_path()).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    Config::update(|_| Ok(())).unwrap();
+    assert_eq!(std::fs::metadata(config_path()).unwrap().modified().unwrap(), before, "неизменённая конфигурация не перезаписывается");
+    // ошибка внутри изменения — файл не трогается
+    let e = Config::update(|c| {
+        c.failover = false;
+        Err::<(), _>("отказ".to_string())
+    });
+    assert!(e.is_err());
+    assert!(Config::load().unwrap().failover);
+}
+
+#[test]
+fn update_reports_save_error() {
+    let _g = home();
+    Config::default().save().unwrap();
+    // на месте config.json — каталог: сохранить невозможно
+    let p = config_path();
+    std::fs::remove_file(&p).unwrap();
+    std::fs::create_dir_all(p.join("x")).unwrap();
+    let r = Config::update(|c| {
+        c.failover = false;
+        Ok(())
+    });
+    assert!(r.is_err());
+    std::fs::remove_dir_all(&p).unwrap();
+}
+
+// ---------- P2-01: экспорт ----------
+
+#[test]
+fn export_without_secrets_has_no_secrets() {
+    let _g = home();
+    let c = sample();
+    let text = serde_json::to_string(&c.export_json(false)).unwrap();
+    for secret in ["S3CRET-HTTP-PW-1", "SOCKS-PW-UNIQUE", UUID, "vless://", "PUBKEY", "TOKEN-ABCDEF", "token", "relay_port"] {
+        assert!(!text.contains(secret), "в экспорте без паролей нашлось {secret}: {text}");
+    }
+    assert!(text.contains("10.0.0.3") && text.contains("\"bob\""), "адреса и логины остаются: {text}");
+    // рабочая конфигурация не изменилась
+    assert_eq!(c.proxies[0].proxy.pass, "S3CRET-HTTP-PW-1");
+    assert!(!c.proxies[2].proxy.user.is_empty());
+}
+
+#[test]
+fn export_with_secrets_round_trip() {
+    let _g = home();
+    let c = sample();
+    let v = c.export_json(true);
+    let text = serde_json::to_string(&v).unwrap();
+    assert!(text.contains("S3CRET-HTTP-PW-1") && text.contains(UUID) && !text.contains("TOKEN-ABCDEF"));
+    let inc = Config::parse_import(text.as_bytes()).unwrap();
+    let (m, incomplete) = Config::default().merge_import(inc);
+    assert_eq!(incomplete, 0);
+    assert_eq!(m.proxies.len(), 3);
+    let active = m.proxies.iter().find(|e| e.id == m.active).unwrap();
+    assert_eq!(active.name, "bbbbbbbbbbbb", "активным остаётся второй");
+    assert!(m.proxies.iter().all(|e| !["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"].contains(&e.id.as_str())), "новые id");
+}
+
+// ---------- P2-03: импорт ----------
+
+#[test]
+fn import_into_non_empty_profile_maps_active_and_dedups() {
+    let _g = home();
+    let mut cur = Config { proxies: vec![entry("dddddddddddd", "socks5://alice:SOCKS-PW-UNIQUE@10.0.0.2:1080"), entry("eeeeeeeeeeee", "9.9.9.9:80")], active: "eeeeeeeeeeee".into(), token: "keep".into(), relay_port: 18800, ..Default::default() };
+    let inc = Config::parse_import(serde_json::to_string(&sample().export_json(true)).unwrap().as_bytes()).unwrap();
+    let (m, _) = cur.merge_import(inc.clone());
+    assert_eq!(m.proxies.len(), 4, "дубликат SOCKS не добавлен");
+    assert_eq!(m.active, "dddddddddddd", "активный — существующий дубликат с его актуальным id");
+    assert_eq!(m.token, "keep");
+    assert_eq!(m.relay_port, 18800);
+    // повторный импорт — без лишних дублей
+    cur = m;
+    let (m2, _) = cur.merge_import(inc);
+    assert_eq!(m2.proxies.len(), 4);
+}
+
+#[test]
+fn import_sanitized_file_reports_missing_secrets_and_keeps_existing() {
+    let _g = home();
+    let inc = Config::parse_import(serde_json::to_string(&sample().export_json(false)).unwrap().as_bytes()).unwrap();
+    let (m, incomplete) = Config::default().merge_import(inc.clone());
+    assert_eq!(incomplete, 3, "HTTP и SOCKS без пароля, VLESS без ссылки");
+    // в профиле с полными данными секреты не теряются
+    let (m2, incomplete2) = sample().merge_import(inc);
+    assert_eq!(incomplete2, 0);
+    assert_eq!(m2.proxies.len(), 3);
+    assert_eq!(m2.proxies[0].proxy.pass, "S3CRET-HTTP-PW-1");
+    let _ = m;
+}
+
+#[test]
+fn import_different_protocols_same_host_port() {
+    let _g = home();
+    let cur = Config { proxies: vec![entry("aaaaaaaaaaaa", "http://10.0.0.9:1080")], active: "aaaaaaaaaaaa".into(), ..Default::default() };
+    let inc = Config { proxies: vec![entry("x1", "socks5://10.0.0.9:1080")], active: "x1".into(), ..Default::default() };
+    let (m, _) = cur.merge_import(inc);
+    assert_eq!(m.proxies.len(), 2);
+    assert_eq!(m.proxies.iter().find(|e| e.id == m.active).unwrap().proxy.scheme, "socks5");
+}
+
+#[test]
+fn import_bad_active_and_bad_json() {
+    let _g = home();
+    let cur = Config { proxies: vec![entry("aaaaaaaaaaaa", "1.1.1.1:80")], active: "aaaaaaaaaaaa".into(), ..Default::default() };
+    let inc = Config { proxies: vec![entry("x1", "2.2.2.2:80")], active: "nope".into(), ..Default::default() };
+    let (m, _) = cur.merge_import(inc);
+    assert_eq!(m.active, "aaaaaaaaaaaa", "неизвестный active — остаётся текущий");
+    assert!(Config::parse_import(b"{broken").is_err());
+    assert!(Config::parse_import(b"[1,2]").is_err());
+    // старый формат: просто config.json
+    let old = serde_json::to_vec(&sample()).unwrap();
+    assert_eq!(Config::parse_import(&old).unwrap().proxies.len(), 3);
+}
+
+// ---------- P1-03: интеграции только при готовом релее ----------
+
+#[test]
+fn e_relay_not_ready_changes_nothing() {
+    let _g = home();
+    let user = std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap());
+    let cp = user.join(".claude").join("settings.json");
+    std::fs::create_dir_all(cp.parent().unwrap()).unwrap();
+    std::fs::write(&cp, r#"{"env":{"HTTPS_PROXY":"http://127.0.0.1:7890"}}"#).unwrap();
+    let mut c = sample();
+    c.claude_code = true;
+    c.env_vars = true;
+    c.system_pac = true;
+    assert!(!effective(&c, false).any_feature());
+    let msgs = apply_all(&c, false);
+    assert!(msgs.iter().any(|m| m.contains("релей")), "{msgs:?}");
+    assert_eq!(std::fs::read_to_string(&cp).unwrap(), r#"{"env":{"HTTPS_PROXY":"http://127.0.0.1:7890"}}"#);
+    assert!(!airoute_core::platform::system_pac_state());
+    assert_eq!(airoute_core::platform::get_user_env_opt("HTTPS_PROXY").unwrap(), None);
+    // релей готов — применяется, потом релей упал — всё снимается
+    let msgs = apply_all(&c, true);
+    assert!(msgs.is_empty(), "{msgs:?}");
+    assert!(airoute_core::platform::system_pac_state());
+    assert!(std::fs::read_to_string(&cp).unwrap().contains("18765"));
+    apply_all(&c, false);
+    assert!(!airoute_core::platform::system_pac_state());
+    assert_eq!(airoute_core::platform::get_user_env_opt("HTTPS_PROXY").unwrap(), None);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cp).unwrap()).unwrap();
+    assert_eq!(v["env"]["HTTPS_PROXY"], "http://127.0.0.1:7890");
+}
+
+#[test]
+fn no_proxies_means_no_integrations() {
+    let _g = home();
+    let c = Config { system_pac: true, env_vars: true, ..Default::default() };
+    let msgs = apply_all(&c, true);
+    assert!(msgs.iter().any(|m| m.contains("добавьте прокси")));
+    assert_eq!(airoute_core::platform::get_user_env_opt("HTTP_PROXY").unwrap(), None);
+}

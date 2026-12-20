@@ -1,0 +1,415 @@
+//! Учёт настроек, которые поменял AIRoute.
+//!
+//! Для каждого параметра (переменная окружения, поле в settings.json, системный прокси Windows)
+//! запоминаем, что было до AIRoute и что поставил он сам. Это позволяет:
+//! - не трогать параметры, которыми AIRoute не управлял (чужие локальные прокси остаются как есть);
+//! - при выключении вернуть исходное значение, различая «не было», «пусто» и «было значение»;
+//! - не затирать правки пользователя: если значение поменяли после AIRoute, оно остаётся.
+//!
+//! Записи хранятся в owned.json в папке программы. Файл пишется атомарно и до изменения системы,
+//! поэтому после аварийного завершения при следующем запуске исходные значения известны.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Хранилище одного вида настроек (реестр, JSON-файл, WinINet и т. п.).
+pub trait Store {
+    /// Пространство имён в учёте, например "env" или "claude".
+    fn ns(&self) -> String;
+    /// Текущее значение: None — параметра нет.
+    fn get(&self, key: &str) -> Result<Option<String>, String>;
+    /// Записать значение; None — удалить параметр.
+    fn set(&self, key: &str, v: Option<&str>) -> Result<(), String>;
+    /// Принадлежит ли текущее значение AIRoute (совпадает с тем, что он поставил).
+    fn owns(&self, _key: &str, cur: Option<&str>, applied: &str) -> bool {
+        cur == Some(applied)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct Entry {
+    /// Исходное значение (зашифровано средствами Windows). None — параметра не было.
+    original: Option<String>,
+    /// Что поставил AIRoute.
+    applied: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Book {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    entries: BTreeMap<String, Entry>,
+}
+
+/// Что произошло при снятии параметра.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Released {
+    /// AIRoute этим параметром не управлял — ничего не трогали.
+    NotOurs,
+    /// Исходное значение возвращено.
+    Restored,
+    /// Пользователь поменял значение сам — его значение оставлено.
+    KeptUserValue,
+}
+
+static BOOK_LOCK: Mutex<()> = Mutex::new(());
+
+pub struct Ledger {
+    path: PathBuf,
+}
+
+impl Ledger {
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Ledger { path: path.into() }
+    }
+
+    /// Учёт в папке программы.
+    pub fn standard() -> Self {
+        Ledger::at(crate::config::app_dir().join("owned.json"))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn read(&self) -> Result<Book, String> {
+        match std::fs::read(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Book::default()),
+            Err(e) => Err(format!("не удалось прочитать {}: {e}", self.path.display())),
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| {
+                format!(
+                    "{} повреждён ({e}). AIRoute не будет менять настройки, пока файл не исправлен или не удалён.",
+                    self.path.display()
+                )
+            }),
+        }
+    }
+
+    fn write(&self, b: &Book) -> Result<(), String> {
+        write_atomic(&self.path, &serde_json::to_vec_pretty(b).map_err(|e| e.to_string())?)?;
+        // проверяем, что записанное читается
+        let back = self.read()?;
+        if back.entries != b.entries {
+            return Err(format!("{} записан с ошибкой", self.path.display()));
+        }
+        Ok(())
+    }
+
+    /// Есть ли запись о параметре.
+    pub fn has(&self, s: &dyn Store, key: &str) -> Result<bool, String> {
+        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self.read()?.entries.contains_key(&full_key(s, key)))
+    }
+
+    /// Ставит значение AIRoute. Перед первым изменением запоминает исходное.
+    /// `legacy_ours` — значение без записи в учёте, которое точно оставила старая версия AIRoute
+    /// (тогда исходным считается «параметра не было»).
+    pub fn apply(&self, s: &dyn Store, key: &str, want: &str, legacy_ours: bool) -> Result<(), String> {
+        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let fk = full_key(s, key);
+        let mut book = self.read()?;
+        let cur = s.get(key)?;
+        match book.entries.get(&fk).cloned() {
+            None => {
+                let original = if legacy_ours { None } else { cur.clone() };
+                book.entries.insert(fk, Entry { original: original.map(|v| crate::platform::protect(&v)), applied: want.to_string() });
+                // сначала учёт, потом система: при сбое записи систему не трогаем
+                self.write(&book)?;
+                if cur.as_deref() != Some(want) {
+                    s.set(key, Some(want))?;
+                }
+                Ok(())
+            }
+            Some(mut e) => {
+                if !s.owns(key, cur.as_deref(), &e.applied) {
+                    // значение поменяли после AIRoute — теперь исходным считается оно
+                    e.original = cur.clone().map(|v| crate::platform::protect(&v));
+                }
+                e.applied = want.to_string();
+                book.entries.insert(fk, e);
+                self.write(&book)?;
+                if cur.as_deref() != Some(want) {
+                    s.set(key, Some(want))?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Снимает значение AIRoute: возвращает исходное, если текущее всё ещё поставлено AIRoute.
+    /// Запись из учёта удаляется только после успешного восстановления.
+    pub fn release(&self, s: &dyn Store, key: &str) -> Result<Released, String> {
+        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let fk = full_key(s, key);
+        let mut book = self.read()?;
+        let Some(e) = book.entries.get(&fk).cloned() else { return Ok(Released::NotOurs) };
+        let cur = s.get(key)?;
+        let res = if s.owns(key, cur.as_deref(), &e.applied) {
+            let original = match &e.original {
+                Some(p) => Some(unprotect_checked(p)?),
+                None => None,
+            };
+            if cur != original {
+                s.set(key, original.as_deref())?;
+            }
+            Released::Restored
+        } else {
+            Released::KeptUserValue
+        };
+        book.entries.remove(&fk);
+        self.write(&book)?;
+        Ok(res)
+    }
+
+    /// Исходное значение из учёта (для показа и проверок).
+    pub fn original(&self, s: &dyn Store, key: &str) -> Result<Option<Option<String>>, String> {
+        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let book = self.read()?;
+        match book.entries.get(&full_key(s, key)) {
+            None => Ok(None),
+            Some(e) => Ok(Some(match &e.original {
+                Some(p) => Some(unprotect_checked(p)?),
+                None => None,
+            })),
+        }
+    }
+
+    /// Ставит запись об исходном значении, не меняя систему (перенос из старых версий).
+    pub fn adopt(&self, s: &dyn Store, key: &str, original: Option<&str>, applied: &str) -> Result<(), String> {
+        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let fk = full_key(s, key);
+        let mut book = self.read()?;
+        if book.entries.contains_key(&fk) {
+            return Ok(());
+        }
+        book.entries.insert(fk, Entry { original: original.map(crate::platform::protect), applied: applied.to_string() });
+        self.write(&book)
+    }
+}
+
+fn full_key(s: &dyn Store, key: &str) -> String {
+    format!("{}:{key}", s.ns())
+}
+
+fn unprotect_checked(p: &str) -> Result<String, String> {
+    let v = crate::platform::unprotect(p);
+    if v.is_empty() && p.starts_with("dpapi:") {
+        return Err("не удалось расшифровать сохранённое исходное значение".into());
+    }
+    Ok(v)
+}
+
+/// Атомарная запись: временный файл, сброс на диск, переименование.
+pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("не удалось создать {}: {e}", d.display()))?;
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let res = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("не удалось записать {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub mod mem {
+    use super::Store;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// Хранилище в памяти для тестов; умеет имитировать отказ записи.
+    #[derive(Default)]
+    pub struct MemStore {
+        pub ns: String,
+        pub vals: Mutex<HashMap<String, String>>,
+        pub fail_set: Mutex<bool>,
+    }
+    impl MemStore {
+        pub fn new(ns: &str) -> Self {
+            MemStore { ns: ns.into(), ..Default::default() }
+        }
+        pub fn put(&self, k: &str, v: Option<&str>) {
+            let mut m = self.vals.lock().unwrap();
+            match v {
+                Some(v) => m.insert(k.into(), v.into()),
+                None => m.remove(k),
+            };
+        }
+        pub fn val(&self, k: &str) -> Option<String> {
+            self.vals.lock().unwrap().get(k).cloned()
+        }
+    }
+    impl Store for MemStore {
+        fn ns(&self) -> String {
+            self.ns.clone()
+        }
+        fn get(&self, key: &str) -> Result<Option<String>, String> {
+            Ok(self.val(key))
+        }
+        fn set(&self, key: &str, v: Option<&str>) -> Result<(), String> {
+            if *self.fail_set.lock().unwrap() {
+                return Err("запись запрещена".into());
+            }
+            self.put(key, v);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mem::MemStore;
+    use super::*;
+
+    fn ledger() -> (tempfile::TempDir, Ledger) {
+        let d = tempfile::tempdir().unwrap();
+        let l = Ledger::at(d.path().join("owned.json"));
+        (d, l)
+    }
+
+    #[test]
+    fn untouched_without_apply() {
+        let (_d, l) = ledger();
+        let s = MemStore::new("env");
+        s.put("HTTP_PROXY", Some("http://127.0.0.1:7890"));
+        assert_eq!(l.release(&s, "HTTP_PROXY").unwrap(), Released::NotOurs);
+        assert_eq!(s.val("HTTP_PROXY").as_deref(), Some("http://127.0.0.1:7890"));
+        assert!(!l.path().exists(), "учёт не создаётся без изменений");
+    }
+
+    #[test]
+    fn restores_existing_absent_and_empty() {
+        let (_d, l) = ledger();
+        let s = MemStore::new("env");
+        s.put("A", Some("http://corp:3128"));
+        s.put("B", Some(""));
+        for k in ["A", "B", "C"] {
+            l.apply(&s, k, "http://127.0.0.1:18765", false).unwrap();
+            assert_eq!(s.val(k).as_deref(), Some("http://127.0.0.1:18765"));
+        }
+        for k in ["A", "B", "C"] {
+            assert_eq!(l.release(&s, k).unwrap(), Released::Restored);
+        }
+        assert_eq!(s.val("A").as_deref(), Some("http://corp:3128"));
+        assert_eq!(s.val("B").as_deref(), Some(""));
+        assert_eq!(s.val("C"), None);
+    }
+
+    #[test]
+    fn on_on_off_and_port_change_keep_original() {
+        let (_d, l) = ledger();
+        let s = MemStore::new("env");
+        s.put("A", Some("orig"));
+        l.apply(&s, "A", "http://127.0.0.1:1", false).unwrap();
+        l.apply(&s, "A", "http://127.0.0.1:1", false).unwrap();
+        l.apply(&s, "A", "http://127.0.0.1:2", false).unwrap();
+        assert_eq!(s.val("A").as_deref(), Some("http://127.0.0.1:2"));
+        // перезапуск программы — новый объект учёта с тем же файлом
+        let l2 = Ledger::at(l.path());
+        assert_eq!(l2.release(&s, "A").unwrap(), Released::Restored);
+        assert_eq!(s.val("A").as_deref(), Some("orig"));
+        // повторное выключение ничего не меняет
+        assert_eq!(l2.release(&s, "A").unwrap(), Released::NotOurs);
+        assert_eq!(s.val("A").as_deref(), Some("orig"));
+    }
+
+    #[test]
+    fn user_change_is_kept() {
+        let (_d, l) = ledger();
+        let s = MemStore::new("env");
+        s.put("A", Some("orig"));
+        l.apply(&s, "A", "ours", false).unwrap();
+        s.put("A", Some("user-new"));
+        assert_eq!(l.release(&s, "A").unwrap(), Released::KeptUserValue);
+        assert_eq!(s.val("A").as_deref(), Some("user-new"));
+    }
+
+    #[test]
+    fn user_change_while_on_becomes_new_original() {
+        let (_d, l) = ledger();
+        let s = MemStore::new("env");
+        s.put("A", Some("orig"));
+        l.apply(&s, "A", "ours:1", false).unwrap();
+        s.put("A", Some("user-new"));
+        l.apply(&s, "A", "ours:2", false).unwrap(); // повторное применение, например после смены порта
+        assert_eq!(s.val("A").as_deref(), Some("ours:2"));
+        l.release(&s, "A").unwrap();
+        assert_eq!(s.val("A").as_deref(), Some("user-new"));
+    }
+
+    #[test]
+    fn legacy_value_without_record() {
+        let (_d, l) = ledger();
+        let s = MemStore::new("env");
+        s.put("A", Some("http://127.0.0.1:18765"));
+        l.apply(&s, "A", "http://127.0.0.1:18765", true).unwrap();
+        l.release(&s, "A").unwrap();
+        assert_eq!(s.val("A"), None);
+    }
+
+    #[test]
+    fn failed_ledger_write_leaves_system_untouched() {
+        let d = tempfile::tempdir().unwrap();
+        // путь, где вместо папки лежит файл — записать учёт невозможно
+        let blocker = d.path().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let l = Ledger::at(blocker.join("owned.json"));
+        let s = MemStore::new("env");
+        s.put("A", Some("orig"));
+        assert!(l.apply(&s, "A", "ours", false).is_err());
+        assert_eq!(s.val("A").as_deref(), Some("orig"));
+    }
+
+    #[test]
+    fn failed_restore_keeps_record_and_can_retry() {
+        let (_d, l) = ledger();
+        let s = MemStore::new("env");
+        s.put("A", Some("orig"));
+        l.apply(&s, "A", "ours", false).unwrap();
+        *s.fail_set.lock().unwrap() = true;
+        assert!(l.release(&s, "A").is_err());
+        assert!(l.has(&s, "A").unwrap(), "запись остаётся для повторной попытки");
+        *s.fail_set.lock().unwrap() = false;
+        assert_eq!(l.release(&s, "A").unwrap(), Released::Restored);
+        assert_eq!(s.val("A").as_deref(), Some("orig"));
+    }
+
+    #[test]
+    fn corrupted_ledger_blocks_changes() {
+        let (_d, l) = ledger();
+        std::fs::write(l.path(), b"{not json").unwrap();
+        let s = MemStore::new("env");
+        s.put("A", Some("orig"));
+        let e = l.apply(&s, "A", "ours", false).unwrap_err();
+        assert!(e.contains("повреждён"), "{e}");
+        assert_eq!(s.val("A").as_deref(), Some("orig"));
+        assert!(l.release(&s, "A").is_err());
+        assert_eq!(std::fs::read(l.path()).unwrap(), b"{not json", "повреждённый файл не перезаписан");
+    }
+
+    #[test]
+    fn namespaces_do_not_mix() {
+        let (_d, l) = ledger();
+        let a = MemStore::new("env");
+        let b = MemStore::new("claude");
+        a.put("X", Some("a-orig"));
+        b.put("X", Some("b-orig"));
+        l.apply(&a, "X", "ours", false).unwrap();
+        assert_eq!(l.release(&b, "X").unwrap(), Released::NotOurs);
+        assert_eq!(b.val("X").as_deref(), Some("b-orig"));
+        l.release(&a, "X").unwrap();
+        assert_eq!(a.val("X").as_deref(), Some("a-orig"));
+    }
+}

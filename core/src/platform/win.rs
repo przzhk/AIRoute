@@ -164,7 +164,7 @@ fn query_per_conn() -> Option<PerConn> {
     }
 }
 
-fn set_per_conn(p: &PerConn) -> bool {
+fn set_per_conn(p: &PerConn) -> Result<(), String> {
     let (server, bypass, url) = (wide(&p.server), wide(&p.bypass), wide(&p.url));
     let ptr = |w: &Vec<u16>, s: &str| if s.is_empty() { 0 } else { w.as_ptr() as usize };
     let mut opts = [
@@ -175,62 +175,138 @@ fn set_per_conn(p: &PerConn) -> bool {
     ];
     let mut l = PerConnList { size: std::mem::size_of::<PerConnList>() as u32, connection: std::ptr::null(), count: 4, error: 0, options: opts.as_mut_ptr() };
     unsafe {
-        let r = InternetSetOptionW(std::ptr::null_mut(), OPT_PER_CONN, &mut l as *mut _ as *mut c_void, l.size);
-        InternetSetOptionW(std::ptr::null_mut(), OPT_SETTINGS_CHANGED, std::ptr::null_mut(), 0);
-        InternetSetOptionW(std::ptr::null_mut(), OPT_REFRESH, std::ptr::null_mut(), 0);
-        r != 0
+        if InternetSetOptionW(std::ptr::null_mut(), OPT_PER_CONN, &mut l as *mut _ as *mut c_void, l.size) == 0 {
+            return Err("Windows не приняла настройки прокси".into());
+        }
+        if InternetSetOptionW(std::ptr::null_mut(), OPT_SETTINGS_CHANGED, std::ptr::null_mut(), 0) == 0
+            || InternetSetOptionW(std::ptr::null_mut(), OPT_REFRESH, std::ptr::null_mut(), 0) == 0
+        {
+            return Err("Windows приняла настройки прокси, но не обновила их у программ".into());
+        }
+    }
+    // проверяем, что Windows действительно применила то, что просили
+    let now = query_per_conn().ok_or("не удалось прочитать настройки прокси Windows после изменения")?;
+    if now.url != p.url || (now.flags & FLAG_AUTO_URL) != (p.flags & FLAG_AUTO_URL) {
+        return Err("Windows не применила настройки прокси".into());
+    }
+    Ok(())
+}
+
+/// Системный прокси Windows (настройки WinINet) как хранилище для учёта.
+/// Значение — JSON всех четырёх параметров: флаги, сервер, исключения и адрес автонастройки.
+pub struct PacStore;
+
+impl crate::owned::Store for PacStore {
+    fn ns(&self) -> String {
+        "windows".into()
+    }
+    fn get(&self, _key: &str) -> Result<Option<String>, String> {
+        let cur = query_per_conn().ok_or("не удалось прочитать настройки прокси Windows")?;
+        Ok(Some(serde_json::to_string(&cur).map_err(|e| e.to_string())?))
+    }
+    fn set(&self, _key: &str, v: Option<&str>) -> Result<(), String> {
+        let p: PerConn = match v {
+            Some(t) => serde_json::from_str(t).map_err(|e| format!("сохранённые настройки прокси Windows не читаются: {e}"))?,
+            None => PerConn { flags: FLAG_DIRECT, ..Default::default() },
+        };
+        set_per_conn(&p)
+    }
+    /// Наше — если включена автонастройка именно с адресом, который поставил AIRoute.
+    fn owns(&self, _key: &str, cur: Option<&str>, applied: &str) -> bool {
+        let (Some(cur), Ok(a)) = (cur.and_then(|c| serde_json::from_str::<PerConn>(c).ok()), serde_json::from_str::<PerConn>(applied)) else { return false };
+        cur.flags & FLAG_AUTO_URL != 0 && cur.url == a.url
     }
 }
 
-fn is_ours(u: &str) -> bool {
-    u.starts_with("http://127.0.0.1:") && u.contains("/proxy.pac")
+fn pac_url_prefix(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/proxy.pac")
+}
+
+/// Перенос из версий до 2.1.2: исходные настройки лежали в network-before.json.
+/// Берём их, только если сейчас стоит автонастройка AIRoute с его же портом.
+fn adopt_legacy(l: &crate::owned::Ledger, port: u16) -> Result<(), String> {
+    if l.has(&PacStore, "pac")? {
+        return Ok(());
+    }
+    let Some(cur) = query_per_conn() else { return Ok(()) };
+    if cur.flags & FLAG_AUTO_URL == 0 || !cur.url.starts_with(&pac_url_prefix(port)) {
+        return Ok(());
+    }
+    let original = match std::fs::read(backup_path()) {
+        Ok(b) => serde_json::from_slice::<PerConn>(&b).map_err(|e| format!("network-before.json повреждён: {e}. Настройки прокси Windows не трогаю."))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PerConn { flags: (cur.flags & !FLAG_AUTO_URL) | FLAG_DIRECT, server: cur.server.clone(), bypass: cur.bypass.clone(), url: String::new() },
+        Err(e) => return Err(format!("не удалось прочитать network-before.json: {e}")),
+    };
+    let o = serde_json::to_string(&original).map_err(|e| e.to_string())?;
+    let a = serde_json::to_string(&cur).map_err(|e| e.to_string())?;
+    l.adopt(&PacStore, "pac", Some(&o), &a)?;
+    let _ = std::fs::remove_file(backup_path());
+    Ok(())
 }
 
 pub fn set_system_pac(on: bool, port: u16) -> Result<(), String> {
-    let cur = query_per_conn().ok_or("не удалось прочитать настройки прокси Windows")?;
+    let l = crate::owned::Ledger::standard();
+    adopt_legacy(&l, port)?;
     if on {
-        if !backup_path().exists() && !(cur.flags & FLAG_AUTO_URL != 0 && is_ours(&cur.url)) {
-            let _ = std::fs::write(backup_path(), serde_json::to_vec_pretty(&cur).unwrap());
-        }
-        let url = format!("http://127.0.0.1:{port}/proxy.pac?v={}", chrono::Utc::now().timestamp());
-        if set_per_conn(&PerConn { flags: FLAG_DIRECT | FLAG_AUTO_URL, server: cur.server, bypass: cur.bypass, url }) {
-            Ok(())
-        } else {
-            Err("Windows не дала включить автонастройку прокси".into())
-        }
+        let cur = query_per_conn().ok_or("не удалось прочитать настройки прокси Windows")?;
+        let url = format!("{}?v={}", pac_url_prefix(port), chrono::Utc::now().timestamp());
+        let want = PerConn { flags: FLAG_DIRECT | FLAG_AUTO_URL, server: cur.server, bypass: cur.bypass, url };
+        l.apply(&PacStore, "pac", &serde_json::to_string(&want).map_err(|e| e.to_string())?, false)
     } else {
-        restore_network().map(|_| ())
+        l.release(&PacStore, "pac").map(|_| ())
     }
 }
 
-pub fn restore_network() -> Result<String, String> {
-    if let Ok(b) = std::fs::read(backup_path()) {
-        let prev: PerConn = serde_json::from_slice(&b).map_err(|e| format!("network-before.json повреждён: {e}"))?;
-        if !set_per_conn(&prev) {
-            return Err("Windows не дала вернуть настройки прокси".into());
-        }
-        let _ = std::fs::remove_file(backup_path());
-        return Ok("Прежние настройки прокси Windows возвращены.".into());
-    }
-    if let Some(mut cur) = query_per_conn() {
-        if is_ours(&cur.url) {
-            cur.flags = (cur.flags & !FLAG_AUTO_URL) | FLAG_DIRECT;
-            cur.url.clear();
-            set_per_conn(&cur);
-            return Ok("Своя автонастройка убрана.".into());
-        }
-    }
-    Ok("Прежних настроек не нашлось.".into())
+pub fn restore_network(port: u16) -> Result<String, String> {
+    let l = crate::owned::Ledger::standard();
+    adopt_legacy(&l, port)?;
+    Ok(match l.release(&PacStore, "pac")? {
+        crate::owned::Released::Restored => "Прежние настройки прокси Windows возвращены.".into(),
+        crate::owned::Released::KeptUserValue => "Настройки прокси Windows поменяли после AIRoute — оставил их как есть.".into(),
+        crate::owned::Released::NotOurs => "AIRoute не менял настройки прокси Windows.".into(),
+    })
 }
 
 pub fn system_pac_state() -> bool {
-    query_per_conn().is_some_and(|c| c.flags & FLAG_AUTO_URL != 0 && is_ours(&c.url))
+    query_per_conn().is_some_and(|c| c.flags & FLAG_AUTO_URL != 0 && c.url.starts_with("http://127.0.0.1:") && c.url.contains("/proxy.pac"))
 }
 
 // ---------- переменные окружения пользователя ----------
 
 pub fn get_user_env(n: &str) -> String {
     RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment").and_then(|k| k.get_value::<String, _>(n)).unwrap_or_default()
+}
+
+/// Переменная пользователя: None — её нет (а не пустая строка).
+pub fn get_user_env_opt(n: &str) -> Result<Option<String>, String> {
+    let k = match RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment") {
+        Ok(k) => k,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("не удалось прочитать переменные окружения: {e}")),
+    };
+    match k.get_raw_value(n) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("не удалось прочитать {n}: {e}")),
+        Ok(v) => {
+            let u: Vec<u16> = v.bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let s = String::from_utf16_lossy(&u);
+            Ok(Some(s.trim_end_matches('\0').to_string()))
+        }
+    }
+}
+
+/// Записать переменную пользователя или удалить её (None). Пустая строка записывается как пустая.
+pub fn set_user_env_opt(n: &str, v: Option<&str>) -> Result<(), String> {
+    let (k, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey("Environment").map_err(|e| e.to_string())?;
+    let r = match v {
+        None => match k.delete_value(n) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            x => x,
+        },
+        Some(v) => k.set_value(n, &v.to_string()),
+    };
+    broadcast_env();
+    r.map_err(|e| format!("не удалось записать {n}: {e}"))
 }
 
 fn broadcast_env() {
@@ -339,13 +415,18 @@ fn kill(ps: &[Proc]) {
     }
 }
 
+/// Все процессы программы, под любым из её имён.
+fn procs_of(app: &super::KnownApp) -> Vec<Proc> {
+    app.exes.iter().flat_map(|e| find_procs(e)).collect()
+}
+
 pub fn app_running(id: &str) -> bool {
-    APPS.iter().find(|a| a.id == id).is_some_and(|a| !find_procs(a.exe).is_empty())
+    APPS.iter().find(|a| a.id == id).is_some_and(|a| !procs_of(a).is_empty())
 }
 
 pub fn restart_app(id: &str) -> Result<String, String> {
     let app = APPS.iter().find(|a| a.id == id).ok_or("Неизвестная программа")?;
-    let ps = find_procs(app.exe);
+    let ps = procs_of(app);
     if ps.is_empty() {
         return Ok(format!("{} не запущена. Откройте её — она сразу пойдёт через прокси.", app.name));
     }
@@ -357,7 +438,7 @@ pub fn restart_app(id: &str) -> Result<String, String> {
         }
     }
     kill(&ps);
-    if !find_procs(app.exe).is_empty() {
+    if !procs_of(app).is_empty() {
         return Err("Не удалось закрыть программу. Закройте её вручную и откройте снова.".into());
     }
     std::thread::sleep(std::time::Duration::from_millis(1200));
@@ -368,7 +449,7 @@ pub fn restart_app(id: &str) -> Result<String, String> {
         }
     }
     let ps1 = format!(
-        "$a = Get-StartApps | Where-Object {{ $_.Name -like '{}*' }} | Select-Object -First 1; if ($a) {{ Start-Process (\"shell:AppsFolder\\\" + $a.AppID); exit 0 }} else {{ exit 1 }}",
+        "$a = Get-StartApps | Where-Object {{ $_.Name -like '{}*' }} | Sort-Object {{ $_.Name.Length }} | Select-Object -First 1; if ($a) {{ Start-Process (\"shell:AppsFolder\\\" + $a.AppID); exit 0 }} else {{ exit 1 }}",
         app.start_name
     );
     let ok = Command::new("powershell.exe")
@@ -532,14 +613,15 @@ pub fn extract_icon_png(path: &str) -> Option<Vec<u8>> {
 
 /// Где искать exe программы: запущенный процесс, известные папки, записи об установке.
 fn candidate_paths(app: &super::KnownApp) -> Vec<String> {
-    let mut v: Vec<String> = find_procs(app.exe).into_iter().map(|p| p.path).filter(|p| !p.is_empty()).collect();
+    let mut v: Vec<String> = procs_of(app).into_iter().map(|p| p.path).filter(|p| !p.is_empty()).collect();
     if !app.stub.is_empty() {
         v.push(expand_vars(app.stub));
     }
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    let stem = app.exe.trim_end_matches(".exe");
+    let exe = app.exes[0];
+    let stem = exe.trim_end_matches(".exe");
     for dir in [format!(r"{local}\Programs\{stem}"), format!(r"{local}\Programs\{}", stem.to_lowercase()), format!(r"{local}\{stem}"), format!(r"C:\Program Files\{stem}")] {
-        v.push(format!(r"{dir}\{}", app.exe));
+        v.push(format!(r"{dir}\{exe}"));
     }
     // записи об установке (Программы и компоненты)
     for (root, path) in [
@@ -558,7 +640,7 @@ fn candidate_paths(app: &super::KnownApp) -> Vec<String> {
                 v.push(icon);
             }
             if let Ok(loc) = sk.get_value::<String, _>("InstallLocation") {
-                v.push(format!(r"{}\{}", loc.trim_end_matches('\\'), app.exe));
+                v.push(format!(r"{}\{}", loc.trim_end_matches('\\'), exe));
             }
         }
     }
@@ -567,9 +649,12 @@ fn candidate_paths(app: &super::KnownApp) -> Vec<String> {
 
 /// Логотип программы из Microsoft Store (MSIX): берём самую крупную картинку из её Assets.
 fn appx_logo(app: &super::KnownApp) -> Option<Vec<u8>> {
+    app.appx.iter().find_map(|pat| appx_logo_for(pat))
+}
+
+fn appx_logo_for(pat: &str) -> Option<Vec<u8>> {
     let ps = format!(
-        "$p = Get-AppxPackage | Where-Object {{ $_.Name -like '*{}*' -and -not $_.IsFramework }} | Select-Object -First 1; if ($p) {{ $p.InstallLocation }}",
-        app.start_name
+        "$p = Get-AppxPackage | Where-Object {{ $_.Name -like '*{pat}*' -and -not $_.IsFramework }} | Sort-Object {{ $_.Name.Length }} | Select-Object -First 1; if ($p) {{ $p.InstallLocation }}"
     );
     let out = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ps]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
     let loc = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -603,7 +688,7 @@ fn appx_logo(app: &super::KnownApp) -> Option<Vec<u8>> {
         } else {
             100
         };
-        if best.as_ref().map_or(true, |b| score > b.0) {
+        if best.as_ref().is_none_or(|b| score > b.0) {
             best = Some((score, e.path()));
         }
     }
@@ -638,7 +723,7 @@ pub fn launch_app(id: &str) -> Result<String, String> {
         }
     }
     let ps1 = format!(
-        "$a = Get-StartApps | Where-Object {{ $_.Name -like '{}*' }} | Select-Object -First 1; if ($a) {{ Start-Process (\"shell:AppsFolder\\\" + $a.AppID); exit 0 }} else {{ exit 1 }}",
+        "$a = Get-StartApps | Where-Object {{ $_.Name -like '{}*' }} | Sort-Object {{ $_.Name.Length }} | Select-Object -First 1; if ($a) {{ Start-Process (\"shell:AppsFolder\\\" + $a.AppID); exit 0 }} else {{ exit 1 }}",
         app.start_name
     );
     let ok = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ps1]).creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success());
