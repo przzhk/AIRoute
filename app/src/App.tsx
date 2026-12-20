@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, on } from "./api";
+import logo from "./assets/logo.svg";
 import { useAppState, useTheme } from "./store";
 import { errText, I, Ico, Sky, toast, Toasts, useSpotlight } from "./ui";
 import Home from "./views/Home";
@@ -54,7 +55,7 @@ export default function App() {
     <div className={`win ${off ? "off" : ""}`}>
       <Sky />
       <header className={`titlebar ${upd ? "has-upd" : ""}`} data-tauri-drag-region onDoubleClick={(e) => (e.target as HTMLElement).dataset.tauriDragRegion !== undefined && win.toggleMaximize()}>
-        <div className="brand" data-tauri-drag-region><span className="mark"><i /></span>AIRoute <small>{st?.version ?? ""}</small></div>
+        <div className="brand" data-tauri-drag-region><img className="mark" src={logo} alt="" draggable={false} />AIRoute <small>{st?.version ?? ""}</small></div>
         <Nav tab={tab} setTab={setTab} />
         <div className="winbtns">
           {upd && <button className={`updpill ${updating ? "busy" : ""}`} disabled={updating} title={`Скачать и установить AIRoute ${upd}`} onClick={() => { setUpdating(true); api.installUpdate().catch((e) => { setUpdating(false); toast(errText(e), "err"); }); }}>
