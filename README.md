@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/przzhk/AIRoute/releases/latest/download/AIRoute-setup.exe"><img src="https://img.shields.io/badge/Скачать_для_Windows-c8ff3d?style=for-the-badge&labelColor=c8ff3d&color=c8ff3d" alt="Скачать для Windows"></a>
-  <a href="https://github.com/przzhk/AIRoute/releases/latest"><img src="https://img.shields.io/github/v/release/przzhk/AIRoute?style=for-the-badge&label=версия&color=7b4dff&labelColor=1a1626" alt="Версия"></a>
+  <a href="https://github.com/przzhk/AIRoute/releases/latest"><img src="https://img.shields.io/github/v/release/przzhk/AIRoute?style=for-the-badge&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F&color=7b4dff&labelColor=1a1626" alt="Версия"></a>
 </p>
 
 <p align="center"><b>Claude, ChatGPT, Codex и Antigravity — через твой прокси. Всё остальное — напрямую.</b></p>
