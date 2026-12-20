@@ -117,12 +117,12 @@ export function FlagCircle({ code, size = 62 }: { code: string; size?: number })
   return <span className="flagc" style={{ width: size, height: size }}><F title={countryName(code)} /></span>;
 }
 
-export const APP_GLOW: Record<string, string> = { claude: "#D97757", chatgpt: "#19c37d", codex: "#8a8fff", antigravity: "#4f8cff", cursor: "#e8e8f0" };
+export const APP_GLOW: Record<string, string> = { claude: "#D97757", chatgpt: "#19c37d", antigravity: "#4f8cff", cursor: "#e8e8f0" };
 
 export function AppIcon({ id, name, icon, size = 44 }: { id: string; name: string; icon?: string; size?: number }) {
   const st: CSSProperties = { width: size, height: size, borderRadius: Math.round(size * 0.32) };
   return (
-    <div className={`app-ico ${icon ? "real" : id}`} style={st}>
+    <div className={`app-ico ${icon ? "real" : `${id} letter`}`} style={icon ? st : { ...st, ["--app-c" as string]: APP_GLOW[id] ?? "#7b4dff" }}>
       {icon ? <img src={icon} alt="" draggable={false} /> : <span className="mono-letter" style={{ fontSize: size * 0.38 }}>{name[0]}</span>}
     </div>
   );
@@ -228,8 +228,8 @@ export function LatencyChart({ points }: { points: [number, number | null][] }) 
   return (
     <svg className="plot" ref={ref} viewBox={`0 0 ${W || 1} ${H || 1}`} preserveAspectRatio="none">
       <defs>
-        <linearGradient id="lg" x1="0" x2="1"><stop offset="0" stopColor="#3be8ff" /><stop offset=".55" stopColor="#9dff6a" /><stop offset="1" stopColor="#c8ff3d" /></linearGradient>
-        <linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#c8ff3d" stopOpacity=".28" /><stop offset="1" stopColor="#3be8ff" stopOpacity="0" /></linearGradient>
+        <linearGradient id="lg" x1="0" x2="1"><stop offset="0" style={{ stopColor: "var(--ch1)" }} /><stop offset=".55" style={{ stopColor: "var(--ch2)" }} /><stop offset="1" style={{ stopColor: "var(--ch3)" }} /></linearGradient>
+        <linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style={{ stopColor: "var(--ch3)", stopOpacity: 0.3 }} /><stop offset="1" style={{ stopColor: "var(--ch1)", stopOpacity: 0 }} /></linearGradient>
         <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="rgba(255,93,108,.07)" /><rect width="2" height="6" fill="rgba(255,93,108,.35)" /></pattern>
       </defs>
       {W > 0 && <>

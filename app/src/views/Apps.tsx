@@ -4,7 +4,7 @@ import { loadIcons, useAppIcons } from "../icons";
 import { AppIcon, APP_GLOW, errText, I, Ico, Switch, toast } from "../ui";
 import { act, type ViewProps } from "./common";
 
-const GROUP: Record<string, string> = { claude: "group:claude", chatgpt: "group:openai", codex: "group:openai", antigravity: "group:antigravity", cursor: "preset:cursor" };
+const GROUP: Record<string, string> = { claude: "group:claude", chatgpt: "group:openai", antigravity: "group:antigravity", cursor: "preset:cursor" };
 
 export default function Apps({ st, setSt }: ViewProps) {
   const icons = useAppIcons();
@@ -28,16 +28,18 @@ export default function Apps({ st, setSt }: ViewProps) {
         <div><h1>Программы</h1><p>{st.on ? <><b>{onCount} из {st.apps.length}</b> идут через прокси</> : "Прокси выключен — все программы идут напрямую"}</p></div>
         <button className="btn" onClick={() => loadIcons(true).then(() => toast("Значки обновлены"))}><Ico d={I.refresh} className="ic" />Обновить</button>
       </div>
-      <div className="cards">
+      <div className="callout rise" style={{ ["--i" as string]: 1 }}><Ico d={I.info} />Уже открытые программы начнут ходить через прокси только после перезапуска. Нажми «Перезапустить» у нужной.</div>
+      <div className="cards" style={{ gridTemplateColumns: `repeat(${st.apps.length}, 1fr)` }}>
         {st.apps.map((a, i) => {
           const via = routedSetting(a.id);
           const s = !a.running ? ["st-idle", "не запущена"] : a.routed ? ["st-on", "через прокси"] : ["st-direct", "напрямую"];
           return (
-            <section key={a.id} className={`tile card rise ${a.running ? "" : "idle"}`} style={{ ["--i" as string]: i + 1, ["--app" as string]: APP_GLOW[a.id] }}>
+            <section key={a.id} className={`tile card rise ${a.running ? "" : "idle"}`} style={{ ["--i" as string]: i + 2, ["--app" as string]: APP_GLOW[a.id] }}>
               <div className="backlight" />
               <AppIcon id={a.id} name={a.name} icon={icons[a.id]} size={64} />
               <div className="nm">{a.name}</div>
               <span className={`chip ${s[0]}`}><span className="dot" />{s[1]}</span>
+              {a.id === "chatgpt" && <span className="linkbadge" title="С июля 2026 Codex живёт внутри приложения ChatGPT"><Ico d={I.term} />Codex внутри</span>}
               <div className={`seg ${via ? "" : "right"}`}>
                 <span className="thumb" />
                 <button className={via ? "on" : ""} onClick={() => !via && act(api.set(GROUP[a.id], true), setSt).catch(() => {})}>Прокси</button>
@@ -50,7 +52,7 @@ export default function Apps({ st, setSt }: ViewProps) {
           );
         })}
       </div>
-      <div className="sec rise" style={{ ["--i" as string]: 7 }}><h2>Как подключать</h2><span>{(st.apps.find((a) => a.id === "chatgpt") && "ChatGPT и Codex ходят на одни адреса, поэтому переключаются вместе")}</span></div>
+      <div className="sec rise" style={{ ["--i" as string]: 7 }}><h2>Как подключать</h2><span>Можно включить несколько способов сразу</span></div>
       <div className="opts">
         <div className="tile opt main rise" style={{ ["--i" as string]: 8 }}>
           <span className="oi"><Ico d={I.win} /></span>
@@ -64,7 +66,7 @@ export default function Apps({ st, setSt }: ViewProps) {
         </div>
         <div className="tile opt rise" style={{ ["--i" as string]: 10 }}>
           <span className="oi"><Ico d={I.term} /></span>
-          <div><div className="t">Codex CLI в терминале</div><div className="d">Обёртка <code>codex</code> подставит прокси. Откройте терминал заново</div></div>
+          <div><div className="t">Codex CLI в терминале</div><div className="d">Обёртка <code>codex</code> подставит прокси. Открой терминал заново{st.codexCLI && st.codexInstalled === false && <span className="warnline">Codex CLI не установлен: npm i -g @openai/codex</span>}</div></div>
           <Switch on={st.codexCLI} onChange={set("codexCLI")} />
         </div>
         <div className="tile opt rise" style={{ ["--i" as string]: 11 }}>
@@ -78,7 +80,6 @@ export default function Apps({ st, setSt }: ViewProps) {
           <Switch on={st.envVars} onChange={set("envVars")} />
         </div>
       </div>
-      <div className="pg-foot rise" style={{ ["--i" as string]: 13 }}><Ico d={I.info} />Уже открытые программы подхватят прокси после перезапуска</div>
     </div>
   );
 }

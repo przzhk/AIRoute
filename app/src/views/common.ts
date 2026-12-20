@@ -8,7 +8,8 @@ export async function act(p: Promise<Result>, setSt: (s: State) => void) {
   try {
     const r = await p;
     setSt(r.state);
-    if (r.msgs?.length) toast(r.msgs, r.msgs.some((m) => /не удалось|ошибк|не найден|сначала/i.test(m)) ? "err" : "ok");
+    const msgs = (r.msgs ?? []).filter((m) => !/Codex CLI не найден/i.test(m));
+    if (msgs.length) toast(msgs, msgs.some((m) => /не удалось|ошибк|не найден|сначала/i.test(m)) ? "err" : "ok");
     return r;
   } catch (e) {
     toast(errText(e), "err");

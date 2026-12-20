@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtBytes, on, type Stats } from "../api";
-import { CountUp, Switch } from "../ui";
+import { CountUp, I, Ico, Switch } from "../ui";
 import { act, type ViewProps } from "./common";
 
 function Big({ bytes }: { bytes: number }) {
@@ -19,19 +19,20 @@ export default function Sites({ st, setSt }: ViewProps) {
   return (
     <div className="page">
       <div className="ph rise" style={{ ["--i" as string]: 0 }}>
-        <div><h1>Адреса и трафик</h1><p>Через прокси идут <b>{st.domains.length}</b> адресов и их поддомены</p></div>
+        <div><h1>Адреса и трафик</h1><p>Через прокси идут <b>{st.domains.length}</b> адресов и их поддомены</p><p className="period"><Ico d={I.info} />Счётчики идут с запуска AIRoute или с нажатия «Сбросить счётчики»</p></div>
         <button className="btn" onClick={() => api.resetStats().then(() => api.stats().then(setStats))}>Сбросить счётчики</button>
       </div>
       <div className="tgrid">
-        <section className="tile stat rise" style={{ ["--i" as string]: 1 }}><span className="eyebrow">Скачано</span><Big bytes={stats?.total_down ?? 0} /></section>
-        <section className="tile stat rise" style={{ ["--i" as string]: 2 }}><span className="eyebrow">Отправлено</span><Big bytes={stats?.total_up ?? 0} /></section>
+        <section className="tile stat rise" style={{ ["--i" as string]: 1 }}><span className="eyebrow">Скачано через прокси</span><Big bytes={stats?.total_down ?? 0} /></section>
+        <section className="tile stat rise" style={{ ["--i" as string]: 2 }}><span className="eyebrow">Отправлено через прокси</span><Big bytes={stats?.total_up ?? 0} /></section>
         <section className="tile stat rise" style={{ ["--i" as string]: 3 }}>
           <div className="tile-head"><span className="eyebrow">Соединений сейчас</span>{(stats?.active ?? 0) > 0 && <span className="chip st-on"><span className="dot" />живые</span>}</div>
           <div className="bignum"><span className="v num"><CountUp value={stats?.active ?? 0} dur={600} /></span></div>
         </section>
 
         <section className="tile sites rise" style={{ ["--i" as string]: 4 }}>
-          <div className="tile-head" style={{ marginBottom: 6 }}><span className="eyebrow">Сайты через прокси</span><span className="eyebrow" style={{ letterSpacing: 0, textTransform: "none" }}>соединений</span></div>
+          <div className="tile-head" style={{ marginBottom: 6 }}><span className="eyebrow">Сайты через прокси</span></div>
+          <div className="colhead" style={{ gridTemplateColumns: "1fr 80px 90px" }}><span>Сайт</span><span>Трафик</span><span>Соединений</span></div>
           {!stats?.hosts.length ? <div className="empty">Пока пусто — здесь появятся сайты, которые пошли через прокси.</div> :
             stats.hosts.slice(0, 9).map((h, i) => (
               <div className="siterow" key={h.host}>
@@ -71,6 +72,7 @@ export default function Sites({ st, setSt }: ViewProps) {
         <section className="tile loglist rise" style={{ ["--i" as string]: 7 }}>
           <div className="tile-head"><span className="eyebrow">Журнал соединений</span><button className="btn small" onClick={() => setLog(!log)}>{log ? "Скрыть" : "Показать"}</button></div>
           {log && <div style={{ marginTop: 8 }}>
+            <div className="colhead log" style={{ gridTemplateColumns: "70px 1fr 140px 70px 60px" }}><span>Время</span><span>Сайт</span><span>Через прокси</span><span>Трафик</span><span>Время ответа</span></div>
             {stats?.log.slice(0, 80).map((l, i) => (
               <div key={i} className={`logrow ${l.error ? "err" : ""}`}>
                 <span className="mono" style={{ color: "var(--text-3)" }}>{new Date(l.ts).toLocaleTimeString("ru-RU")}</span>

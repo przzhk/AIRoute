@@ -46,7 +46,7 @@ export default function Proxies({ st, setSt }: ViewProps) {
         <div className={`prev ${prev ? (prev.ok ? "good" : "bad") : ""}`}>{prev ? prev.text : <span className="hint">HTTP(S), SOCKS5 или ссылка vless:// с твоего сервера (Reality, TLS, WebSocket, gRPC)</span>}</div>
       </section>
 
-      <div className="sec rise" style={{ ["--i" as string]: 2 }}><h2>Мои прокси</h2><span>Двойной щелчок по названию — переименовать</span></div>
+      <div className="sec rise" style={{ ["--i" as string]: 2 }}><h2>Мои прокси</h2><span>Карандаш у названия — переименовать</span></div>
       <div className="plist">
         <AnimatePresence initial={false}>
           {st.proxies.map((p, i) => {
@@ -63,6 +63,8 @@ export default function Proxies({ st, setSt }: ViewProps) {
                   ) : (
                     <div className="pname" onDoubleClick={() => { setEdit(p.id); setEditName(p.name); }}>
                       {p.name}
+                      <button className="renb" title="Переименовать" onClick={() => { setEdit(p.id); setEditName(p.name); }}><Ico d={I.pen} /></button>
+                      {p.incomplete && <span className="chip st-direct" title="После загрузки настроек без паролей">нужен пароль: добавьте заново</span>}
                       {p.active ? <span className="chip st-on"><span className="dot" />активный</span> : st.failover ? <span className="chip">запасной {i}</span> : null}
                     </div>
                   )}

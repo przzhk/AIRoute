@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-export type ProxyView = { id: string; name: string; scheme: string; display: string; active: boolean };
+export type ProxyView = { id: string; name: string; scheme: string; display: string; active: boolean; incomplete?: boolean };
 export type Group = { id: string; name: string; hint: string; domains: string[] };
 export type AppView = { id: string; name: string; running: boolean; routed: boolean };
 export type State = {
@@ -9,7 +9,7 @@ export type State = {
   systemPAC: boolean; systemPACNow: boolean; claudeCode: boolean; codexCLI: boolean; antigravity: boolean; antigravityInstalled: boolean;
   envVars: boolean; autostart: boolean; autoCheckMin: number; notify: boolean; theme: string; updateUrl: string;
   groups: Group[]; groupsOn: Record<string, boolean>; presets: Group[]; presetsOn: Record<string, boolean>;
-  extraDomains: string; domains: string[]; apps: AppView[]; country: string; ip: string; version: string; configDir: string; onSince: number;
+  extraDomains: string; domains: string[]; apps: AppView[]; country: string; ip: string; version: string; configDir: string; onSince: number; codexInstalled?: boolean; relayError?: string;
 };
 export type CheckItem = { id: string; name: string; status: "ok" | "warn" | "fail"; text: string; ms: number | null };
 export type HostStat = { host: string; up: number; down: number; conns: number; errors: number };
