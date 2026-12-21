@@ -60,6 +60,8 @@ pub struct Config {
     pub theme: String,
     pub update_url: String,
     pub token: String,
+    /// Мастер первой настройки пройден или пропущен.
+    pub setup_done: bool,
 }
 
 impl Default for Config {
@@ -85,6 +87,7 @@ impl Default for Config {
             theme: "system".into(),
             update_url: String::new(),
             token: String::new(),
+            setup_done: false,
         }
     }
 }
@@ -288,6 +291,7 @@ impl Config {
         out.proxy = None;
         out.token = self.token.clone();
         out.relay_port = self.relay_port;
+        out.setup_done = self.setup_done || inc.setup_done;
         let mut proxies = self.proxies.clone();
         let mut map: BTreeMap<String, String> = BTreeMap::new();
         if let Some(p) = inc.proxy.clone() {

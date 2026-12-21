@@ -10,7 +10,7 @@ export type State = {
   systemPAC: boolean; systemPACNow: boolean; claudeCode: boolean; codexCLI: boolean; antigravity: boolean; antigravityInstalled: boolean;
   envVars: boolean; autostart: boolean; autoCheckMin: number; notify: boolean; theme: string; updateUrl: string;
   groups: Group[]; groupsOn: Record<string, boolean>; presets: Group[]; presetsOn: Record<string, boolean>;
-  extraDomains: string; domains: string[]; apps: AppView[]; country: string; ip: string; version: string; configDir: string; onSince: number; codexInstalled?: boolean; relayError?: string;
+  extraDomains: string; domains: string[]; apps: AppView[]; country: string; ip: string; version: string; configDir: string; onSince: number; codexInstalled?: boolean; relayError?: string; setupDone?: boolean;
 };
 export type CheckItem = { id: string; name: string; status: "ok" | "warn" | "fail"; text: string; ms: number | null };
 export type HostStat = { host: string; up: number; down: number; conns: number; errors: number };
