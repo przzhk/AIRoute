@@ -727,6 +727,33 @@ pub fn app_icon_png(id: &str) -> Option<Vec<u8>> {
     appx_logo(app)
 }
 
+/// Существующий exe программы из строки кандидата («путь» или «путь,номер значка»).
+/// Деинсталляторы и файлы из WindowsApps не подходят: их нельзя запустить напрямую.
+fn launchable(raw: &str) -> Option<std::path::PathBuf> {
+    let p = raw.rsplit_once(',').filter(|(_, i)| i.trim().parse::<i32>().is_ok()).map_or(raw, |(f, _)| f);
+    let p = expand_vars(p.trim().trim_matches('"'));
+    let low = p.to_lowercase();
+    (low.ends_with(".exe") && !low.contains("\\windowsapps\\") && !low.contains("unins") && Path::new(&p).is_file()).then(|| p.into())
+}
+
+/// Какие программы есть на компьютере. Ярлыкам в «Пуске» не верим: они остаются и после удаления.
+pub fn installed_apps() -> std::collections::HashMap<String, bool> {
+    let ps = "Get-AppxPackage | Where-Object { -not $_.IsFramework } | ForEach-Object { $_.Name }";
+    let packages = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
+        .unwrap_or_default();
+    APPS.iter()
+        .map(|a| {
+            let store = || a.appx.iter().any(|part| packages.lines().any(|name| name.contains(&part.to_lowercase())));
+            let found = !procs_of(a).is_empty() || candidate_paths(a).iter().any(|p| launchable(p).is_some()) || store();
+            (a.id.to_string(), found)
+        })
+        .collect()
+}
+
 /// Открывает программу: её exe, если он найден, иначе через меню «Пуск».
 pub fn launch_app(id: &str) -> Result<String, String> {
     let app = APPS.iter().find(|a| a.id == id).ok_or("Неизвестная программа")?;
@@ -734,10 +761,8 @@ pub fn launch_app(id: &str) -> Result<String, String> {
         return Ok(format!("{} уже запущена.", app.name));
     }
     for p in candidate_paths(app) {
-        let p = p.rsplit_once(',').filter(|(_, i)| i.trim().parse::<i32>().is_ok()).map(|(f, _)| f.to_string()).unwrap_or(p);
-        let p = expand_vars(p.trim().trim_matches('"'));
-        if p.to_lowercase().ends_with(".exe") && Path::new(&p).is_file() && !p.to_lowercase().contains("\\windowsapps\\") && !p.to_lowercase().contains("unins") {
-            let dir = Path::new(&p).parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        if let Some(p) = launchable(&p) {
+            let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
             if Command::new(&p).current_dir(dir).creation_flags(DETACHED_PROCESS).spawn().is_ok() {
                 return Ok(format!("{} запускается.", app.name));
             }
@@ -758,6 +783,26 @@ pub fn launch_app(id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod pac_tests {
     use super::*;
+
+    #[test]
+    fn launchable_needs_a_real_exe() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("Cursor.exe");
+        assert!(launchable(exe.to_str().unwrap()).is_none(), "ярлык на удалённую программу");
+        for n in ["Cursor.exe", "unins000.exe", "app.ico"] {
+            std::fs::write(d.path().join(n), b"x").unwrap();
+        }
+        assert_eq!(launchable(&format!("\"{}\",0", exe.display())), Some(exe));
+        assert!(launchable(d.path().join("unins000.exe").to_str().unwrap()).is_none());
+        assert!(launchable(d.path().join("app.ico").to_str().unwrap()).is_none());
+    }
+
+    #[test]
+    fn installed_apps_lists_every_known_app() {
+        let m = installed_apps();
+        println!("{m:?}");
+        assert!(APPS.iter().all(|a| m.contains_key(a.id)));
+    }
     use crate::owned::Store;
 
     #[test]

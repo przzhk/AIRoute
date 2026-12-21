@@ -97,6 +97,9 @@ mod stub {
     pub fn app_icon_png(_id: &str) -> Option<Vec<u8>> {
         None
     }
+    pub fn installed_apps() -> HashMap<String, bool> {
+        super::APPS.iter().map(|a| (a.id.to_string(), false)).collect()
+    }
 }
 #[cfg(not(windows))]
 pub use stub::*;

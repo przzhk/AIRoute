@@ -375,3 +375,21 @@ fn master_switch_pauses_all_and_restores_exact_choices_after_restart() {
     restored.power(true, || unreachable!());
     assert_eq!(expected, restored);
 }
+
+/// Мастер первой настройки показывается один раз: отметка хранится в config.json
+/// и не сбрасывается при загрузке настроек из файла старой версии.
+#[test]
+fn setup_done_is_persisted_and_survives_import() {
+    let _g = home();
+    assert!(!Config::load().unwrap().setup_done);
+    Config::update(|c| {
+        c.setup_done = true;
+        Ok(())
+    })
+    .unwrap();
+    let saved = Config::load().unwrap();
+    assert!(saved.setup_done);
+    let old = Config::parse_import(br#"{"airoute":2,"secrets":false,"config":{"theme":"dark"}}"#).unwrap();
+    assert!(!old.setup_done);
+    assert!(saved.merge_import(old).0.setup_done);
+}
