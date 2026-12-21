@@ -10,16 +10,20 @@ export default function Settings({ st, setSt, openSetup }: ViewProps & { openSet
   const [url, setUrl] = useState(st.updateUrl);
   const [upd, setUpd] = useState<string | null>(null);
   const [avail, setAvail] = useState(false);
+  const [fallback, setFallback] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [withPw, setWithPw] = useState(false);
   const set = (n: string, v: unknown) => { act(api.set(n, v), setSt).catch(() => {}); };
-  const checkUpd = async () => {
-    setUpd("Проверяю…");
+  const checkUpd = async (address: string) => {
+    setBusy(true); setUpd("Проверяю…"); setAvail(false); setFallback(false);
     try {
-      if (url !== st.updateUrl) await act(api.set("updateUrl", url), setSt);
+      if (address !== st.updateUrl) setSt((await api.setUpdateUrl(address)).state);
+      setUrl(address);
       const r = await api.checkUpdate();
-      setAvail(r.available);
+      setAvail(r.available); setFallback(r.fallback);
       setUpd(r.available ? `Есть версия ${r.version}` : "У вас последняя версия");
     } catch (e) { setUpd(null); toast(errText(e), "err"); }
+    setBusy(false);
   };
   const exportFile = async () => {
     const p = await save({ defaultPath: "airoute-settings.json", filters: JSON_FILE });
@@ -49,9 +53,10 @@ export default function Settings({ st, setSt, openSetup }: ViewProps & { openSet
 
       <h2 className="sec">Обновления</h2>
       <section className="panel rows">
-        <div className="row"><div className="grow"><div className="t">{upd ?? "Новые версии"}</div><div className="d">AIRoute сама ищет их на GitHub при запуске и раз в 6 часов. Файлы без подписи автора не установятся</div></div>
+        <div className="row"><div className="grow"><div className="t">{upd ?? "Новые версии"}</div><div className="d">{fallback ? "Ваш адрес обновлений не подошёл, поэтому проверили на GitHub" : "AIRoute сама ищет их на GitHub при запуске и раз в 6 часов. Файлы без подписи автора не установятся"}</div></div>
+          {fallback && <button className="btn" disabled={busy} onClick={() => checkUpd("")}>Убрать адрес</button>}
           {avail && <button className="btn primary" onClick={() => api.installUpdate().catch((e) => toast(errText(e), "err"))}>Установить</button>}
-          <button className="btn" onClick={checkUpd}>Проверить</button></div>
+          <button className="btn" disabled={busy} onClick={() => checkUpd(url.trim())}>Проверить</button></div>
         <details className="row more"><summary>Другой источник обновлений</summary>
           <input className="input mono" aria-label="Адрес обновлений" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Пусто: релизы AIRoute на GitHub" spellCheck={false} /></details>
       </section>
