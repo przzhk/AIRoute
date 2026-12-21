@@ -436,6 +436,29 @@ fn kill(ps: &[Proc]) {
     }
 }
 
+/// Ждёт, пока закроются другие копии этого же exe, а не успевшие за wait завершает.
+/// true — все закрылись сами.
+pub fn wait_own_copies(wait: std::time::Duration) -> bool {
+    let Ok(me) = std::env::current_exe() else { return true };
+    let name = me.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mine = me.to_string_lossy().into_owned();
+    let others = || -> Vec<Proc> {
+        find_procs(&name).into_iter().filter(|p| p.pid != std::process::id() && p.path.eq_ignore_ascii_case(&mine)).collect()
+    };
+    let t = std::time::Instant::now();
+    loop {
+        let left = others();
+        if left.is_empty() {
+            return true;
+        }
+        if t.elapsed() >= wait {
+            kill(&left);
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Все процессы программы, под любым из её имён.
 fn procs_of(app: &super::KnownApp) -> Vec<Proc> {
     app.exes.iter().flat_map(|e| find_procs(e)).collect()

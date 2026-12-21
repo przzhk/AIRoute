@@ -90,6 +90,9 @@ mod stub {
     pub fn app_running(_id: &str) -> bool {
         false
     }
+    pub fn wait_own_copies(_wait: std::time::Duration) -> bool {
+        true
+    }
     pub fn open_path(_p: &std::path::Path) {}
     pub fn launch_app(_id: &str) -> Result<String, String> {
         Ok("запуск есть только в Windows".into())

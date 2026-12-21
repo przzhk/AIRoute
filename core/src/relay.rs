@@ -439,6 +439,24 @@ pub async fn pick_port(preferred: u16) -> Result<(TcpListener, u16), String> {
     Err("Не нашлось свободного порта для релея.".into())
 }
 
+/// Просит работающую копию штатно закрыться. true — она приняла просьбу.
+pub fn request_quit(port: u16, token: &str) -> bool {
+    use std::io::{Read, Write};
+    if port == 0 || token.is_empty() {
+        return false;
+    }
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(800)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(1500)));
+    if s.write_all(format!("POST /quit HTTP/1.1\r\nHost: 127.0.0.1\r\nX-AIRoute-Token: {token}\r\n\r\n").as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    buf.starts_with("HTTP/1.1 200") && buf.contains("bye")
+}
+
 /// Отвечает ли наш релей на порту.
 pub fn relay_alive(port: u16) -> bool {
     use std::io::{Read, Write};
