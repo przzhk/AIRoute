@@ -1,6 +1,6 @@
 [package]
 name = "airoute"
-version = "2.2.1"
+version = "2.2.2"
 edition = "2021"
 description = "AIRoute — ИИ-программы через прокси"
 
