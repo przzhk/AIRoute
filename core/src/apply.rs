@@ -49,6 +49,7 @@ pub fn apply_all(c: &Config, relay_ready: bool) -> Vec<String> {
 /// Выключает все интеграции в настройках (прокси остаются) и возвращает систему как было.
 pub fn turn_off_everything() -> Result<(Config, Vec<String>), String> {
     let (c, _) = Config::update(|c| {
+        c.paused_integrations = None;
         c.system_pac = false;
         c.claude_code = false;
         c.codex_cli = false;

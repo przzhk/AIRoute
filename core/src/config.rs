@@ -51,6 +51,9 @@ pub struct Config {
     #[serde(rename = "antigravity_settings")]
     pub antigravity: bool,
     pub env_vars: bool,
+    /// Только для паузы главной кнопкой. Индивидуальные переключатели остаются независимыми.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_integrations: Option<[bool; 4]>,
     pub autostart: bool,
     pub auto_check_min: u32,
     pub notify: bool,
@@ -75,6 +78,7 @@ impl Default for Config {
             codex_cli: false,
             antigravity: false,
             env_vars: false,
+            paused_integrations: None,
             autostart: false,
             auto_check_min: 10,
             notify: true,
@@ -130,6 +134,25 @@ pub fn log_path() -> PathBuf {
 }
 
 impl Config {
+    pub fn power(&mut self, on: bool, defaults: impl FnOnce() -> (bool, bool)) {
+        let current = [self.claude_code, self.codex_cli, self.antigravity, self.env_vars];
+        let next = if !on {
+            if self.any_feature() {
+                self.paused_integrations = Some(current);
+            }
+            [false; 4]
+        } else if let Some(saved) = self.paused_integrations.take() {
+            saved
+        } else if !self.any_feature() {
+            let (claude, codex) = defaults();
+            [claude, codex, false, false]
+        } else {
+            current
+        };
+        self.system_pac = on;
+        [self.claude_code, self.codex_cli, self.antigravity, self.env_vars] = next;
+    }
+
     pub fn load() -> Result<Config, String> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         match std::fs::read(config_path()) {

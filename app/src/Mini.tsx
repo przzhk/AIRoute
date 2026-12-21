@@ -17,7 +17,7 @@ export default function Mini() {
         <section className="tile" data-tauri-drag-region>
           <div className="tile-head" data-tauri-drag-region>
             <span className="eyebrow">AIRoute</span>
-            <button className={`sw ${st.on ? "on" : ""}`} onClick={() => api.set("power", !st.on).then((r) => setSt(r.state)).catch((e) => toast(errText(e), "err"))} />
+            <button className={`sw ${st.on ? "on" : ""}`} onClick={() => api.set("togglePower", null).then((r) => setSt(r.state)).catch((e) => toast(errText(e), "err"))} />
           </div>
           <div className={`mword ${st.on ? "on" : ""}`}>{st.on ? "Включено" : "Выключено"}</div>
           <div className="mline"><FlagCircle code={st.country} size={18} />{active ? `${countryName(st.country) || active.name}` : "прокси не добавлен"}</div>

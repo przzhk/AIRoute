@@ -51,7 +51,7 @@ export default function Home({ st, setSt, go }: ViewProps & { go: (t: string) =>
     setFx((f) => [...f, { id, x: k.left + k.width / 2 - h.left, y: k.top + k.height / 2 - h.top }]);
     setTimeout(() => setFx((f) => f.filter((x) => x.id !== id)), 1300);
     setBusy(true);
-    await act(api.set("power", !on), setSt).catch(() => {});
+    await act(api.set("togglePower", null), setSt).catch(() => {});
     setBusy(false);
   };
 

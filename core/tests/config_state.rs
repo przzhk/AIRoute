@@ -358,3 +358,20 @@ fn failed_dpapi_read_cannot_erase_saved_password() {
     assert!(Config::update(|c| { c.failover = false; Ok(()) }).is_err());
     assert_eq!(std::fs::read(config_path()).unwrap(), bytes);
 }
+
+#[test]
+fn master_switch_pauses_all_and_restores_exact_choices_after_restart() {
+    let mut c = sample();
+    c.power(true, || (true, true));
+    assert!(c.system_pac && c.codex_cli && c.claude_code);
+    c.codex_cli = false;
+    c.env_vars = true;
+    c.antigravity = true;
+    let expected = c.clone();
+    c.power(false, || unreachable!());
+    c.power(false, || unreachable!());
+    assert!(!c.any_feature());
+    let mut restored: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+    restored.power(true, || unreachable!());
+    assert_eq!(expected, restored);
+}

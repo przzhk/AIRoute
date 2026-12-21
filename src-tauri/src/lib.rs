@@ -331,9 +331,13 @@ fn commit(app: &AppHandle, f: impl FnOnce(&mut Config) -> Result<(), String>) ->
 // ---------- команды окна ----------
 
 #[tauri::command]
-fn get_state(app: AppHandle) -> Result<Value, String> {
-    let _guard = apply_guard();
-    Ok(state_json(&app, &load()?))
+async fn get_state(app: AppHandle) -> Result<Value, String> {
+    // При запуске поток применения рассылает WM_SETTINGCHANGE. Поток
+    // окна должен обрабатывать сообщения, пока запрос ждёт блокировку.
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = apply_guard();
+        Ok(state_json(&app, &load()?))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -386,6 +390,7 @@ fn remove_proxy(app: AppHandle, id: String) -> Result<Value, String> {
         }
         if c.proxies.is_empty() {
             // без прокси интеграции не нужны: выключаем, система вернётся как была
+            c.paused_integrations = None;
             c.system_pac = false;
             c.claude_code = false;
             c.codex_cli = false;
@@ -443,18 +448,19 @@ fn set_option(app: AppHandle, name: String, value: Value) -> Result<Value, Strin
         r.map_err(|e| format!("Автозапуск: {e}"))?;
     }
     commit(&app, |c| {
-        if b && c.proxies.is_empty() && ["power", "systemPAC", "claudeCode", "codexCLI", "antigravity", "envVars"].contains(&name.as_str()) {
+        // Состояние окна могло устареть во время запуска или восстановления.
+        let b = if name == "togglePower" { !active_now(&app, c) } else { b };
+        if b && c.proxies.is_empty() && ["power", "togglePower", "systemPAC", "claudeCode", "codexCLI", "antigravity", "envVars"].contains(&name.as_str()) {
             return Err("Сначала добавьте прокси.".into());
         }
+        if matches!(name.as_str(), "systemPAC" | "claudeCode" | "codexCLI" | "antigravity" | "envVars") {
+            c.paused_integrations = None;
+        }
         match name.as_str() {
-            "power" => {
-                c.system_pac = b;
-                if b && !c.claude_code && !c.codex_cli {
-                    // первое включение: Claude Code и Codex CLI тоже, если они есть
-                    c.claude_code = airoute_core::integrations::claude_settings_path().parent().is_some_and(|p| p.exists());
-                    c.codex_cli = airoute_core::integrations::find_real_codex().is_some();
-                }
-            }
+            "power" | "togglePower" => c.power(b, || (
+                airoute_core::integrations::claude_settings_path().parent().is_some_and(|p| p.exists()),
+                airoute_core::integrations::find_real_codex().is_some(),
+            )),
             "systemPAC" => c.system_pac = b,
             "claudeCode" => c.claude_code = b,
             "codexCLI" => c.codex_cli = b,
@@ -579,6 +585,7 @@ fn track_on(on: bool) {
 #[tauri::command]
 fn turn_off(app: AppHandle) -> Result<Value, String> {
     commit(&app, |c| {
+        c.paused_integrations = None;
         c.system_pac = false;
         c.claude_code = false;
         c.codex_cli = false;
@@ -792,8 +799,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 "show" => show_main_window(app),
                 "mini" => toggle_mini_window(app),
                 "power" => {
-                    let on = !load().map(|c| active_now(app, &c)).unwrap_or(false);
-                    let _ = set_option(app.clone(), "power".into(), json!(on));
+                    let _ = set_option(app.clone(), "togglePower".into(), Value::Null);
                 }
                 "check" => {
                     let app = app.clone();
