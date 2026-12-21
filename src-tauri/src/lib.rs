@@ -472,7 +472,6 @@ fn set_option(app: AppHandle, name: String, value: Value) -> Result<Value, Strin
             "setupDone" => c.setup_done = b,
             "autoCheckMin" => c.auto_check_min = value.as_u64().unwrap_or(10).clamp(0, 1440) as u32,
             "theme" => c.theme = value.as_str().unwrap_or("system").to_string(),
-            "updateUrl" => c.update_url = value.as_str().unwrap_or("").trim().to_string(),
             "autostart" => c.autostart = b,
             n if n.starts_with("group:") => {
                 c.groups.insert(n[6..].to_string(), b);
@@ -646,42 +645,157 @@ fn import_settings(app: AppHandle, path: String) -> Result<Value, String> {
 /// Откуда брать обновления, если в настройках ничего не указано: релизы на GitHub.
 const DEFAULT_UPDATE_URL: &str = "https://github.com/przzhk/AIRoute/releases/latest/download/latest.json";
 
-/// Ищет обновление: сначала напрямую, а если GitHub не отвечает, то через свой же прокси.
-async fn find_update(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
-    let c = load()?;
-    let raw = if c.update_url.trim().is_empty() { DEFAULT_UPDATE_URL.to_string() } else { c.update_url.clone() };
-    let url: url::Url = raw.parse().map_err(|e| format!("адрес обновлений: {e}"))?;
+/// Почему источник обновлений не подошёл. Внутри подробности для журнала.
+#[derive(Debug)]
+enum SourceError {
+    /// Сервер не ответил.
+    Silent(String),
+    /// Ответил, но это не файл обновлений.
+    NotUpdates(String),
+}
+
+impl SourceError {
+    fn details(&self) -> &str {
+        match self {
+            SourceError::Silent(s) | SourceError::NotUpdates(s) => s,
+        }
+    }
+}
+
+impl From<tauri_plugin_updater::Error> for SourceError {
+    fn from(e: tauri_plugin_updater::Error) -> Self {
+        match &e {
+            tauri_plugin_updater::Error::Reqwest(r) if !r.is_decode() => SourceError::Silent(e.to_string()),
+            _ => SourceError::NotUpdates(e.to_string()),
+        }
+    }
+}
+
+/// Свой адрес обновлений из настроек. None: поле пустое, обновления берутся с GitHub.
+fn parse_update_url(raw: &str) -> Result<Option<url::Url>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match url::Url::parse(raw) {
+        Ok(u) if u.scheme() == "https" && u.has_host() => Ok(Some(u)),
+        _ => Err("Адрес обновлений должен начинаться с https://. Оставьте поле пустым, чтобы брать обновления с GitHub.".into()),
+    }
+}
+
+async fn check_once(app: &AppHandle, url: &url::Url, proxy: Option<url::Url>) -> Result<Option<tauri_plugin_updater::Update>, SourceError> {
     // Не останавливаем релей до скачивания, проверки подписи и распаковки.
     // Замена hook требует сохранить штатную очистку Tauri.
-    let builder = || {
-        let owner = app.clone();
-        app.updater_builder().on_before_exit(move || {
+    let owner = app.clone();
+    let mut b = app
+        .updater_builder()
+        .on_before_exit(move || {
             shutdown(&owner);
             owner.cleanup_before_exit();
         })
+        .endpoints(vec![url.clone()])?;
+    if let Some(p) = proxy {
+        b = b.proxy(p);
+    }
+    let updater = b.build()?;
+    match tokio::time::timeout(Duration::from_secs(20), updater.check()).await {
+        Ok(r) => Ok(r?),
+        Err(_) => Err(SourceError::Silent("нет ответа за 20 секунд".into())),
+    }
+}
+
+/// Спрашивает один источник: сначала напрямую, потом через свой же прокси.
+async fn check_source(app: &AppHandle, url: &url::Url, relay_port: u16) -> Result<Option<tauri_plugin_updater::Update>, SourceError> {
+    let direct = match check_once(app, url, None).await {
+        Ok(u) => return Ok(u),
+        Err(e) => e,
     };
-    let direct = builder().endpoints(vec![url.clone()]).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?;
-    match direct.check().await {
-        Ok(u) => Ok(u),
+    let Ok(proxy) = format!("http://127.0.0.1:{relay_port}").parse() else { return Err(direct) };
+    let via = match check_once(app, url, Some(proxy)).await {
+        Ok(u) => return Ok(u),
+        Err(e) => e,
+    };
+    let text = format!("{}; через прокси: {}", direct.details(), via.details());
+    Err(match (direct, via) {
+        (SourceError::Silent(_), SourceError::Silent(_)) => SourceError::Silent(text),
+        _ => SourceError::NotUpdates(text),
+    })
+}
+
+struct Found {
+    update: Option<tauri_plugin_updater::Update>,
+    /// Адрес из настроек не подошёл, поэтому ответ взят с GitHub.
+    fallback: bool,
+}
+
+/// Ищет обновление по адресу из настроек, а если он не указан или не работает, то на GitHub.
+async fn find_update(app: &AppHandle) -> Result<Found, String> {
+    let c = load()?;
+    let mut fallback = false;
+    match parse_update_url(&c.update_url) {
+        Ok(None) => {}
+        Ok(Some(url)) => match check_source(app, &url, c.relay_port).await {
+            Ok(update) => return Ok(Found { update, fallback }),
+            Err(e) => {
+                log_line(&format!("обновление: адрес из настроек не подошёл, проверяю на GitHub: {}", e.details()));
+                fallback = true;
+            }
+        },
         Err(e) => {
-            let proxy: url::Url = format!("http://127.0.0.1:{}", c.relay_port).parse().map_err(|e| format!("{e}"))?;
-            let via = builder().endpoints(vec![url]).map_err(|e| e.to_string())?.proxy(proxy).build().map_err(|e| e.to_string())?;
-            via.check().await.map_err(|e2| format!("Не удалось проверить обновления: {e}; через прокси: {e2}"))
+            log_line(&format!("обновление: {e}"));
+            fallback = true;
+        }
+    }
+    let github: url::Url = DEFAULT_UPDATE_URL.parse().map_err(|e| format!("адрес обновлений: {e}"))?;
+    match check_source(app, &github, c.relay_port).await {
+        Ok(update) => Ok(Found { update, fallback }),
+        Err(e) => {
+            log_line(&format!("обновление: GitHub: {}", e.details()));
+            Err(match e {
+                SourceError::Silent(_) => "Не удалось проверить обновления: GitHub не отвечает. Проверьте интернет и попробуйте ещё раз.",
+                SourceError::NotUpdates(_) => "Не удалось проверить обновления: GitHub прислал неожиданный ответ. Попробуйте позже.",
+            }
+            .into())
         }
     }
 }
 
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<Value, String> {
-    match find_update(&app).await? {
-        Some(u) => Ok(json!({"available": true, "version": u.version, "notes": u.body})),
-        None => Ok(json!({"available": false})),
+    let f = find_update(&app).await?;
+    Ok(match f.update {
+        Some(u) => json!({"available": true, "version": u.version, "notes": u.body, "fallback": f.fallback}),
+        None => json!({"available": false, "fallback": f.fallback}),
+    })
+}
+
+/// Сохраняет свой адрес обновлений, только если по нему действительно лежит файл обновлений.
+#[tauri::command]
+async fn set_update_url(app: AppHandle, url: String) -> Result<Value, String> {
+    if let Some(u) = parse_update_url(&url)? {
+        let port = load()?.relay_port;
+        if let Err(e) = check_source(&app, &u, port).await {
+            log_line(&format!("обновление: адрес {u} не сохранён: {}", e.details()));
+            return Err(match e {
+                SourceError::Silent(_) => "Этот адрес не отвечает, поэтому не сохранён. Оставьте поле пустым, чтобы брать обновления с GitHub.",
+                SourceError::NotUpdates(_) => "По этому адресу нет файла обновлений AIRoute, поэтому он не сохранён. Оставьте поле пустым, чтобы брать обновления с GitHub.",
+            }
+            .into());
+        }
     }
+    tauri::async_runtime::spawn_blocking(move || {
+        commit(&app, |c| {
+            c.update_url = url.trim().to_string();
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
-    let u = find_update(&app).await?.ok_or("Обновлений нет")?;
+    let u = find_update(&app).await?.update.ok_or("Обновлений нет")?;
     u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
     app.restart();
 }
@@ -1083,7 +1197,7 @@ fn start_background(app: AppHandle) {
         let mut told = String::new();
         loop {
             match find_update(&a).await {
-                Ok(Some(u)) => {
+                Ok(Found { update: Some(u), .. }) => {
                     let _ = a.emit("update", json!({"version": u.version, "notes": u.body}));
                     if told != u.version {
                         told = u.version.clone();
@@ -1091,7 +1205,7 @@ fn start_background(app: AppHandle) {
                         notify(&a, &format!("Вышла AIRoute {}", u.version), "Нажми «Обновить» в окне программы.");
                     }
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(e) => log_line(&format!("обновление: {e}")),
             }
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
@@ -1256,7 +1370,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state, parse_proxy_cmd, add_proxy, update_proxy, remove_proxy, set_active, move_proxy, ping_proxy,
             set_option, set_extra_domains, run_checks, run_speed, get_stats, reset_stats, get_latency, restart_app,
-            turn_off, open_log, open_dir, export_settings, import_settings, check_update, install_update, toggle_mini, show_main,
+            turn_off, open_log, open_dir, export_settings, import_settings, check_update, set_update_url, install_update, toggle_mini, show_main,
             ui_ready, ui_error, get_app_icons, get_installed_apps, launch_app
         ])
         .build(tauri::generate_context!());
@@ -1317,5 +1431,27 @@ mod tests {
         assert!(blocked);
         drop(first);
         assert!(APPLY.try_lock().is_ok());
+    }
+
+    #[test]
+    fn update_address_is_optional_and_https_only() {
+        assert!(parse_update_url("  ").unwrap().is_none());
+        assert_eq!(parse_update_url(&format!(" {DEFAULT_UPDATE_URL} ")).unwrap().unwrap().as_str(), DEFAULT_UPDATE_URL);
+        for bad in ["http://example.com/latest.json", "github.com/przzhk/AIRoute", "latest.json", "https://", "file:///C:/latest.json"] {
+            assert!(parse_update_url(bad).unwrap_err().contains("https://"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn page_without_version_is_not_an_update_file() {
+        let e = serde_json::from_str::<ProbeRelease>(r#"{"payload":{},"meta":{}}"#).unwrap_err();
+        assert!(matches!(SourceError::from(tauri_plugin_updater::Error::from(e)), SourceError::NotUpdates(_)));
+        assert!(matches!(SourceError::from(tauri_plugin_updater::Error::ReleaseNotFound), SourceError::NotUpdates(_)));
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct ProbeRelease {
+        #[allow(dead_code)]
+        version: String,
     }
 }
