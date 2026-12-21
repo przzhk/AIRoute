@@ -773,17 +773,6 @@ fn toggle_mini_window(app: &AppHandle) {
     let _ = w.set_focus();
 }
 
-fn apply_glass(w: &tauri::WebviewWindow, dark: Option<bool>) {
-    #[cfg(windows)]
-    {
-        use window_vibrancy::{apply_acrylic, apply_mica};
-        if apply_mica(w, dark).is_err() {
-            let _ = apply_acrylic(w, Some((18, 18, 28, 90)));
-        }
-    }
-    let _ = (w, dark);
-}
-
 static TRAY_ITEMS: Mutex<Option<(CheckMenuItem<tauri::Wry>, Submenu<tauri::Wry>)>> = Mutex::new(None);
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -1169,7 +1158,6 @@ pub fn run() {
             };
             // окно показываем сразу, до всего остального, чтобы сбой ниже не оставил программу невидимой
             if let Some(w) = app.get_webview_window("main") {
-                apply_glass(&w, None);
                 if !hidden {
                     let _ = w.center();
                     let _ = w.show();
@@ -1189,7 +1177,6 @@ pub fn run() {
                 startup_log("главное окно не создано");
             }
             if let Some(w) = app.get_webview_window("mini") {
-                apply_glass(&w, None);
                 let w2 = w.clone();
                 w.on_window_event(move |ev| match ev {
                     WindowEvent::CloseRequested { api, .. } => {

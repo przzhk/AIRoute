@@ -35,7 +35,7 @@
         "height": 236,
         "decorations": false,
         "transparent": true,
-        "shadow": true,
+        "shadow": false,
         "visible": false,
         "resizable": false,
         "alwaysOnTop": true,
