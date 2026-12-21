@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "airoute"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "airoute-core",
  "base64 0.22.1",

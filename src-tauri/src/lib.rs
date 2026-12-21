@@ -1,7 +1,7 @@
 //! AIRoute 2: окно, трей, релей, проверки и уведомления.
 
 use airoute_core::apply::{apply_all, suspend};
-use airoute_core::relay::relay_alive;
+use airoute_core::relay::{relay_alive, request_quit};
 use airoute_core::check::{self, CheckItem, BLOCKED};
 use airoute_core::config::{self, Config, ProxyEntry, GROUPS, PRESETS};
 use airoute_core::platform::{self, APPS};
@@ -874,6 +874,23 @@ fn shutdown(app: &AppHandle) {
         log_line(&format!("при закрытии: {m}"));
     }
     app.state::<AppState>().singbox.stop_all();
+}
+
+/// Режим --uninstall: деинсталлятор вызывает его перед удалением файлов. Закрывает работающую копию
+/// и возвращает настройки Windows и программ. Окон не показывает: удаление может идти без пользователя.
+pub fn release_system() {
+    let c = load().unwrap_or_else(|e| {
+        startup_log(&format!("при удалении настройки не прочитаны: {e}"));
+        Config::default()
+    });
+    let asked = request_quit(c.relay_port, &c.token);
+    let wait = Duration::from_secs(if asked { 10 } else { 0 });
+    let closed = platform::wait_own_copies(wait);
+    startup_log(&format!("удаление: просьба закрыться принята={asked}, закрылась сама={closed}"));
+    // после штатного закрытия возвращать уже нечего, а после аварийного это сделает только этот вызов
+    for m in suspend(&c) {
+        startup_log(&format!("при удалении: {m}"));
+    }
 }
 
 fn stop_listener(app: &AppHandle) {

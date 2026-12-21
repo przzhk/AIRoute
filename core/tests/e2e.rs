@@ -1,6 +1,6 @@
 use airoute_core::config::{Config, ProxyEntry};
 use airoute_core::proxy::parse_proxy;
-use airoute_core::relay::{pick_port, relay_alive, Relay};
+use airoute_core::relay::{pick_port, relay_alive, request_quit, Relay};
 use base64::Engine;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -216,17 +216,10 @@ fn everything() {
     assert!(snap.hosts.iter().any(|h| h.host == "127.0.0.1" && h.down > 0));
 
     // 6. остановка по токену
-    let mut s = TcpStream::connect(("127.0.0.1", rport)).unwrap();
-    s.write_all(b"POST /quit HTTP/1.1\r\nHost: x\r\nX-AIRoute-Token: bad\r\n\r\n").unwrap();
-    let mut out = String::new();
-    s.read_to_string(&mut out).unwrap();
-    assert!(out.contains("403"));
+    assert!(!request_quit(0, "tok") && !request_quit(dead, "tok") && !request_quit(rport, ""));
+    assert!(!request_quit(rport, "bad"));
     assert!(stopped.try_recv().is_err());
-    let mut client = TcpStream::connect(("127.0.0.1", rport)).unwrap();
-    client.write_all(b"POST /quit HTTP/1.1\r\nHost: x\r\nX-AIRoute-Token: tok\r\n\r\n").unwrap();
-    let mut response = String::new();
-    client.read_to_string(&mut response).unwrap();
-    assert!(response.contains("bye"));
+    assert!(request_quit(rport, "tok"));
     stopped.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
 }
 
