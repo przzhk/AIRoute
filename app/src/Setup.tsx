@@ -20,6 +20,12 @@ function Screen({ title, text, children, actions, onSubmit, back }: { title: str
   );
 }
 
+/** Причина отказа для человека: с заглавной буквы и без служебного кода Windows. */
+const reason = (e: string) => {
+  const t = e.replace(/\s*\(os error \d+\)/g, "").trim().replace(/\.*$/, ".");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
 function ProxyStep({ st, setSt, next }: ViewProps & { next: () => void }) {
   const draft = useProxyDraft();
   const [adding, setAdding] = useState(!st.proxies.length);
@@ -67,7 +73,7 @@ function ProxyStep({ st, setSt, next }: ViewProps & { next: () => void }) {
         </div>
       )}
       {st.proxies.length > 0 && !mine.current && <button type="button" className="link" onClick={() => { setError(null); setAdding(!adding); }}>{adding ? "Выбрать из сохранённых" : "Добавить другой прокси"}</button>}
-      {error && <div className="callout" role="alert"><Ico d={I.alert} /><span><b>Прокси не отвечает.</b> {error.replace(/\.?$/, ".")} Проверьте адрес, логин и пароль.</span></div>}
+      {error && <div className="callout" role="alert"><Ico d={I.alert} /><span><b>Прокси не отвечает.</b> {reason(error)} Проверьте адрес, логин и пароль.</span></div>}
     </Screen>
   );
 }
