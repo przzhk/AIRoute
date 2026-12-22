@@ -37,7 +37,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .manage(AppState::new(relay_host::find_singbox()))
         .setup(move |app| {
-            setup(app.handle(), hidden);
+            setup(app.handle(), hidden)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -96,22 +96,25 @@ pub fn run() {
     });
 }
 
-/// Порядок запуска: окно, релей, трей, фоновые задачи. Строки «этап N» в startup.log показывают, где он остановился.
-fn setup(app: &AppHandle, hidden: bool) {
-    startup_log("этап 1: окна и плагины созданы, читаю настройки");
+/// Порядок запуска: релей, окно, трей, фоновые задачи. Строки «этап N» в startup.log показывают, где он остановился.
+fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
+    startup_log("этап 1: плагины созданы, читаю настройки");
     let c = load().unwrap_or_else(|e| {
         startup_log(&format!("настройки не читаются: {e}"));
         error_box("AIRoute", &format!("{e}\n\nПрограмма откроется с настройками по умолчанию."));
         Config::default()
     });
-    // окно показываем сразу, до всего остального, чтобы сбой ниже не оставил программу невидимой
-    window::open_main(app, hidden);
-    startup_log("этап 2: окно показано, запускаю релей");
     let singbox = &app.state::<AppState>().singbox;
     singbox.set_log(Arc::new(log_message));
     singbox.cleanup_stale();
-    // релей и системные настройки — в отдельном потоке: окно не ждёт проверки готовности
+    // релей и системные настройки — в отдельном потоке и до окна: WebView2 создаётся секунду-две, а программам прокси нужен сразу
     relay_host::start_in_background(app.clone(), c.relay_port);
+    startup_log("этап 3: создаю окно");
+    if let Err(e) = window::open_main(app, hidden) {
+        startup_log(&format!("главное окно не создано: {e}"));
+        lifecycle::shutdown(app);
+        return Err(e);
+    }
     startup_log("этап 4: трей");
     if let Err(e) = tray::build_tray(app, &c) {
         startup_log(&format!("трей не создан: {e}"));
@@ -122,4 +125,5 @@ fn setup(app: &AppHandle, hidden: bool) {
         window::watch_ui(app.clone());
     }
     startup_log("запуск завершён");
+    Ok(())
 }

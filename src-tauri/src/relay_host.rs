@@ -21,7 +21,7 @@ pub(crate) fn find_singbox() -> Option<PathBuf> {
 /// Первый запуск релея при старте программы и приведение системы в соответствие с настройками.
 pub(crate) fn start_in_background(app: AppHandle, preferred: u16) {
     std::thread::spawn(move || {
-        startup_log("этап 3: релей, sing-box и системные настройки");
+        startup_log("этап 2: релей, sing-box и системные настройки");
         match start_relay(&app, preferred) {
             Ok(port) => {
                 startup_log(&format!("релей 127.0.0.1:{port} готов"));

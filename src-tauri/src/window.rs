@@ -23,6 +23,7 @@ fn set_rendering(w: &WebviewWindow, visible: bool) {
     let _ = (w, visible);
 }
 
+/// Только в главном потоке: между «рисовать» и «показать» не должна вклиниться pause_if_hidden.
 fn show(w: &WebviewWindow) {
     set_rendering(w, true);
     let _ = w.unminimize();
@@ -35,29 +36,37 @@ pub(crate) fn hide(w: &WebviewWindow) {
     set_rendering(w, false);
 }
 
+/// Страница загрузилась и нарисована один раз. Если окно не показано, дальше рисовать незачем.
+pub(crate) fn pause_if_hidden(w: &WebviewWindow) {
+    if !w.is_visible().unwrap_or(true) {
+        set_rendering(w, false);
+    }
+}
+
 pub(crate) fn show_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
         show(&w);
     }
 }
 
-/// Главное окно при запуске: показать (если запуск не в трей) и научить прятаться вместо закрытия.
-pub(crate) fn open_main(app: &AppHandle, hidden: bool) {
-    let Some(w) = app.get_webview_window(MAIN) else {
-        startup_log("главное окно не создано");
-        return;
-    };
+/// Создать окно, описанное в tauri.conf.json. Там оба окна с "create": false, чтобы программа сама выбирала, когда их создавать.
+fn create(app: &AppHandle, label: &str, focused: bool) -> tauri::Result<WebviewWindow> {
+    let config = app.config().app.windows.iter().find(|w| w.label == label).ok_or(tauri::Error::WindowNotFound)?;
+    WebviewWindowBuilder::from_config(app, config)?.focused(focused).build()
+}
+
+/// Главное окно при запуске: создать, показать (если запуск не в трей) и научить прятаться вместо закрытия.
+pub(crate) fn open_main(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
+    let w = create(app, MAIN, true)?;
     if !hidden {
         let _ = w.center();
         show(&w);
-    } else {
-        // запуск в трей: страница загрузится, но не будет рисовать для окна, которого нет
-        set_rendering(&w, false);
     }
     hide_instead_of_closing(&w, false);
     if std::env::args().any(|a| a == "--devtools") {
         w.open_devtools();
     }
+    Ok(())
 }
 
 fn hide_instead_of_closing(w: &WebviewWindow, also_on_blur: bool) {
@@ -80,12 +89,10 @@ fn ensure_mini(app: &AppHandle) -> Option<WebviewWindow> {
     if let Some(w) = app.get_webview_window(MINI) {
         return Some(w);
     }
-    let config = app.config().app.windows.iter().find(|w| w.label == MINI)?;
     // без фокуса: окно создаётся скрытым, пока пользователь работает в главном
-    match WebviewWindowBuilder::from_config(app, config).and_then(|b| b.focused(false).build()) {
+    match create(app, MINI, false) {
         Ok(w) => {
             hide_instead_of_closing(&w, true);
-            set_rendering(&w, false);
             Some(w)
         }
         Err(e) => {
@@ -151,7 +158,8 @@ pub(crate) fn watch_ui(app: AppHandle) {
                 startup_log_path()
             ),
         );
-        show_main_window(&app);
+        let owner = app.clone();
+        let _ = app.run_on_main_thread(move || show_main_window(&owner));
     });
 }
 

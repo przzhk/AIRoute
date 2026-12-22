@@ -15,6 +15,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "AIRoute",
         "url": "index.html",
         "width": 980,
