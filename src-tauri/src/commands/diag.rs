@@ -4,7 +4,7 @@ use crate::diag::startup_log;
 use crate::state::{load, lock, notify, AppState};
 use crate::view::push_state_off_worker;
 use crate::window::{create_mini_in_background, pause_if_hidden};
-use airoute_core::check::{self, CheckItem};
+use airoute_core::check::{self, CheckItem, Status};
 use airoute_core::stats::{Snapshot, Stats};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -32,16 +32,8 @@ async fn check_proxy(app: &AppHandle) -> Result<Vec<CheckItem>, String> {
 
 /// Страна и внешний IP из результатов проверки; None — проверка их не узнала, прежние остаются.
 fn country_and_ip(items: &[CheckItem]) -> (Option<String>, Option<String>) {
-    let (mut country, mut ip) = (None, None);
-    for it in items {
-        if it.id == "country" && it.status != "warn" {
-            country = Some(it.text.split_whitespace().next().unwrap_or("").to_string());
-        }
-        if it.id == "conn" && it.status == "ok" {
-            ip = Some(it.text.trim_start_matches("Внешний IP: ").to_string());
-        }
-    }
-    (country, ip)
+    let value = |id: &str| items.iter().find(|i| i.id == id).and_then(|i| i.value.clone());
+    (value("country"), value("conn"))
 }
 
 /// Проверка из меню трея: итог приходит уведомлением.
@@ -53,7 +45,7 @@ pub(crate) async fn check_and_notify(app: AppHandle) {
 }
 
 fn check_summary(items: &[CheckItem]) -> (&'static str, String) {
-    let bad: Vec<String> = items.iter().filter(|i| i.status == "fail").map(|i| format!("{}: {}", i.name, i.text)).collect();
+    let bad: Vec<String> = items.iter().filter(|i| i.status == Status::Fail).map(|i| format!("{}: {}", i.name, i.text)).collect();
     if bad.is_empty() {
         ("Прокси работает", items.iter().map(|i| i.text.clone()).take(2).collect::<Vec<_>>().join(" · "))
     } else {
@@ -113,30 +105,26 @@ pub(crate) fn ui_error(window: tauri::WebviewWindow, msg: String) {
 mod tests {
     use super::*;
 
-    fn item(id: &str, status: &str, text: &str) -> CheckItem {
-        CheckItem { id: id.into(), name: id.into(), status: status.into(), text: text.into(), ms: None }
+    fn check(id: &str, status: Status, text: &str, value: Option<&str>) -> CheckItem {
+        CheckItem { id: id.into(), name: id.into(), status, text: text.into(), ms: None, value: value.map(Into::into) }
     }
 
     #[test]
-    fn country_and_ip_come_from_check_lines() {
-        let ok = [item("conn", "ok", "Внешний IP: 1.2.3.4"), item("country", "ok", "DE")];
+    fn country_and_ip_come_from_the_check() {
+        let ok = [check("conn", Status::Ok, "Внешний IP: 1.2.3.4", Some("1.2.3.4")), check("country", Status::Ok, "DE", Some("DE"))];
         assert_eq!(country_and_ip(&ok), (Some("DE".into()), Some("1.2.3.4".into())));
         // неподходящая страна тоже запоминается
-        let blocked = [item("country", "fail", "RU — Claude, ChatGPT и Google там не работают.")];
+        let blocked = [check("country", Status::Fail, "RU — там не работают.", Some("RU"))];
         assert_eq!(country_and_ip(&blocked), (Some("RU".into()), None));
-        let unknown = [item("conn", "fail", "Прокси не ответил вовремя"), item("country", "warn", "Не удалось узнать страну")];
+        let unknown = [check("conn", Status::Fail, "Прокси не ответил вовремя", None), check("country", Status::Warn, "Не удалось узнать страну", None)];
         assert_eq!(country_and_ip(&unknown), (None, None));
-    }
-
-    fn check(name: &str, status: &str, text: &str) -> CheckItem {
-        CheckItem { id: "x".into(), name: name.into(), status: status.into(), text: text.into(), ms: None }
     }
 
     #[test]
     fn check_from_tray_reports_first_two_lines_or_all_failures() {
-        let ok = [check("Связь", "ok", "Внешний IP: 1.1.1.1"), check("Страна IP", "warn", "Не удалось узнать страну"), check("claude.ai", "ok", "отвечает")];
+        let ok = [check("Связь", Status::Ok, "Внешний IP: 1.1.1.1", None), check("Страна IP", Status::Warn, "Не удалось узнать страну", None), check("claude.ai", Status::Ok, "отвечает", None)];
         assert_eq!(check_summary(&ok), ("Прокси работает", "Внешний IP: 1.1.1.1 · Не удалось узнать страну".to_string()));
-        let bad = [check("Связь", "ok", "да"), check("Страна IP", "fail", "RU"), check("claude.ai", "fail", "нет")];
+        let bad = [check("Связь", Status::Ok, "да", None), check("Страна IP", Status::Fail, "RU", None), check("claude.ai", Status::Fail, "нет", None)];
         assert_eq!(check_summary(&bad), ("С прокси что-то не так", "Страна IP: RU\nclaude.ai: нет".to_string()));
         assert_eq!(check_summary(&[]), ("Прокси работает", String::new()));
     }

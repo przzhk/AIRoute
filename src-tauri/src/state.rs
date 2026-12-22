@@ -2,12 +2,13 @@
 
 use crate::queue::SettingsQueue;
 use airoute_core::config::Config;
+pub(crate) use airoute_core::lock;
 use airoute_core::relay::Relay;
 use airoute_core::singbox::{Ports, SingBox};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
@@ -25,11 +26,6 @@ static APPLY: Mutex<()> = Mutex::new(());
 static REVISION: AtomicU64 = AtomicU64::new(1);
 /// С какого момента прокси для программ включён (мс с 1970), 0 — выключен.
 static ON_SINCE: AtomicI64 = AtomicI64::new(0);
-
-/// Замок, который переживает панику в другом потоке: одна ошибка не должна останавливать всю программу.
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 pub(crate) fn apply_guard() -> MutexGuard<'static, ()> {
     lock(&APPLY)
