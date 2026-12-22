@@ -253,6 +253,15 @@ impl Config {
     pub fn any_feature(&self) -> bool {
         self.system_pac || self.claude_code || self.codex_cli || self.antigravity || self.env_vars
     }
+
+    /// Выключает все способы подключения. Память о том, что было включено до паузы, не трогает.
+    pub fn disable_integrations(&mut self) {
+        self.system_pac = false;
+        self.claude_code = false;
+        self.codex_cli = false;
+        self.antigravity = false;
+        self.env_vars = false;
+    }
 }
 
 impl Config {

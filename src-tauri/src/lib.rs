@@ -194,12 +194,13 @@ fn state_json(app: &AppHandle, c: &Config) -> Value {
     };
     let on = routing_active(relay_alive, pac, c.proxies.len());
     track_on(on);
+    let running = platform::running_apps();
     let apps: Vec<AppView> = APPS
         .iter()
         .map(|a| {
             let (g, preset) = app_group(a.id);
             let enabled = if preset { *c.presets.get(g).unwrap_or(&false) } else { *c.groups.get(g).unwrap_or(&false) };
-            AppView { id: a.id, name: a.name, running: platform::app_running(a.id), routed: on && enabled }
+            AppView { id: a.id, name: a.name, running: running.contains(a.id), routed: on && enabled }
         })
         .collect();
     let proxies: Vec<ProxyView> = c
@@ -392,11 +393,7 @@ fn remove_proxy(app: AppHandle, id: String) -> Result<Value, String> {
         if c.proxies.is_empty() {
             // без прокси интеграции не нужны: выключаем, система вернётся как была
             c.paused_integrations = None;
-            c.system_pac = false;
-            c.claude_code = false;
-            c.codex_cli = false;
-            c.antigravity = false;
-            c.env_vars = false;
+            c.disable_integrations();
         }
         Ok(())
     })?;
@@ -587,11 +584,7 @@ fn track_on(on: bool) {
 fn turn_off(app: AppHandle) -> Result<Value, String> {
     commit(&app, |c| {
         c.paused_integrations = None;
-        c.system_pac = false;
-        c.claude_code = false;
-        c.codex_cli = false;
-        c.antigravity = false;
-        c.env_vars = false;
+        c.disable_integrations();
         Ok(())
     })
 }

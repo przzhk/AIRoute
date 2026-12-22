@@ -90,6 +90,9 @@ mod stub {
     pub fn app_running(_id: &str) -> bool {
         false
     }
+    pub fn running_apps() -> std::collections::HashSet<&'static str> {
+        Default::default()
+    }
     pub fn wait_own_copies(_wait: std::time::Duration) -> bool {
         true
     }

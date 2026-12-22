@@ -95,6 +95,11 @@ impl Relay {
         c.cfg.clone().unwrap_or_default()
     }
 
+    /// Есть ли что использовать: сохранён хотя бы один прокси.
+    pub fn has_proxies(&self) -> bool {
+        !self.config().proxies.is_empty()
+    }
+
     fn logf(&self, s: String) {
         (self.log)(s)
     }

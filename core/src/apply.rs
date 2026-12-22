@@ -11,11 +11,7 @@ use crate::{integrations as i, platform};
 pub fn effective(c: &Config, relay_ready: bool) -> Config {
     let mut e = c.clone();
     if !relay_ready || c.proxies.is_empty() {
-        e.system_pac = false;
-        e.claude_code = false;
-        e.codex_cli = false;
-        e.antigravity = false;
-        e.env_vars = false;
+        e.disable_integrations();
     }
     e
 }
@@ -44,25 +40,6 @@ pub fn apply_all(c: &Config, relay_ready: bool) -> Vec<String> {
     add("Переменные окружения", i::set_env_vars(e.env_vars, port));
     msgs.extend(note);
     msgs
-}
-
-/// Выключает все интеграции в настройках (прокси остаются) и возвращает систему как было.
-pub fn turn_off_everything() -> Result<(Config, Vec<String>), String> {
-    let (c, _) = Config::update(|c| {
-        c.paused_integrations = None;
-        c.system_pac = false;
-        c.claude_code = false;
-        c.codex_cli = false;
-        c.antigravity = false;
-        c.env_vars = false;
-        Ok(())
-    })?;
-    let mut m = apply_all(&c, false);
-    match platform::restore_network(c.relay_port) {
-        Ok(s) => m.push(s),
-        Err(e) => m.push(format!("Автонастройка Windows: {e}")),
-    }
-    Ok((c, m))
 }
 
 /// Снимает системные правки на время, пока программа закрыта (настройки при этом помнятся).

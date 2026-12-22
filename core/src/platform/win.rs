@@ -391,7 +391,8 @@ struct Proc {
     path: String,
 }
 
-fn find_procs(exe: &str) -> Vec<Proc> {
+/// Один снимок всех процессов: номер и имя файла.
+fn snapshot() -> Vec<(u32, String)> {
     let mut out = vec![];
     unsafe {
         let snap = CreateToolhelp32Snapshot(2, 0);
@@ -402,25 +403,33 @@ fn find_procs(exe: &str) -> Vec<Proc> {
         e.size = std::mem::size_of::<ProcessEntry32W>() as u32;
         let mut ok = Process32FirstW(snap, &mut e);
         while ok != 0 {
-            let name = from_wide(e.exe.as_ptr());
-            if name.eq_ignore_ascii_case(exe) {
-                let mut path = String::new();
-                let h = OpenProcess(0x1000, 0, e.pid);
-                if h != 0 {
-                    let mut buf = vec![0u16; 1024];
-                    let mut n = buf.len() as u32;
-                    if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0 {
-                        path = String::from_utf16_lossy(&buf[..n as usize]);
-                    }
-                    CloseHandle(h);
-                }
-                out.push(Proc { pid: e.pid, path });
-            }
+            out.push((e.pid, from_wide(e.exe.as_ptr())));
             ok = Process32NextW(snap, &mut e);
         }
         CloseHandle(snap);
     }
     out
+}
+
+/// Полный путь к exe процесса; пусто, если Windows не разрешает его узнать.
+fn image_path(pid: u32) -> String {
+    let mut path = String::new();
+    unsafe {
+        let h = OpenProcess(0x1000, 0, pid);
+        if h != 0 {
+            let mut buf = vec![0u16; 1024];
+            let mut n = buf.len() as u32;
+            if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0 {
+                path = String::from_utf16_lossy(&buf[..n as usize]);
+            }
+            CloseHandle(h);
+        }
+    }
+    path
+}
+
+fn find_procs(exe: &str) -> Vec<Proc> {
+    snapshot().into_iter().filter(|(_, name)| name.eq_ignore_ascii_case(exe)).map(|(pid, _)| Proc { pid, path: image_path(pid) }).collect()
 }
 
 fn kill(ps: &[Proc]) {
@@ -465,7 +474,14 @@ fn procs_of(app: &super::KnownApp) -> Vec<Proc> {
 }
 
 pub fn app_running(id: &str) -> bool {
-    APPS.iter().find(|a| a.id == id).is_some_and(|a| !procs_of(a).is_empty())
+    running_apps().contains(id)
+}
+
+/// Какие из известных программ сейчас запущены.
+pub fn running_apps() -> std::collections::HashSet<&'static str> {
+    let snap = snapshot();
+    let runs = |exe: &str| snap.iter().any(|(_, name)| name.eq_ignore_ascii_case(exe));
+    APPS.iter().filter(|a| a.exes.iter().any(|e| runs(e))).map(|a| a.id).collect()
 }
 
 pub fn restart_app(id: &str) -> Result<String, String> {

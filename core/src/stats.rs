@@ -33,12 +33,14 @@ pub struct Stats {
     pub active: AtomicU64,
     pub total_up: AtomicU64,
     pub total_down: AtomicU64,
+    revision: AtomicU64,
 }
 
 pub struct OpenGuard<'a>(&'a Stats);
 impl Drop for OpenGuard<'_> {
     fn drop(&mut self) {
         self.0.active.fetch_sub(1, Ordering::Relaxed);
+        self.0.changed();
     }
 }
 
@@ -70,8 +72,18 @@ pub fn site_of(target: &str) -> String {
 }
 
 impl Stats {
+    /// Растёт при каждом изменении счётчиков: по нему видно, нужен ли новый снимок.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
     pub fn open(&self) -> OpenGuard<'_> {
         self.active.fetch_add(1, Ordering::Relaxed);
+        self.changed();
         OpenGuard(self)
     }
 
@@ -100,6 +112,8 @@ impl Stats {
             error,
         });
         l.truncate(300);
+        drop(l);
+        self.changed();
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -119,5 +133,6 @@ impl Stats {
         self.log.lock().unwrap().clear();
         self.total_up.store(0, Ordering::Relaxed);
         self.total_down.store(0, Ordering::Relaxed);
+        self.changed();
     }
 }
