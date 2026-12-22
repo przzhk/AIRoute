@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn candidate_paths_order() {
-        let app = KnownApp { id: "x", name: "X", exes: &["Xx.exe", "Old.exe"], stub: r"C:\stub\Xx.exe", start_name: "Xx", appx: &[] };
+        let app = KnownApp { id: "x", name: "X", exes: &["Xx.exe", "Old.exe"], cli_namesake: false, stub: r"C:\stub\Xx.exe", start_name: "Xx", appx: &[] };
         let list = vec![
             entry("xx Editor", Some(r"C:\i\icon.exe,0"), Some(r"C:\loc\")),
             entry("Not Xx", Some("no"), Some("no")),

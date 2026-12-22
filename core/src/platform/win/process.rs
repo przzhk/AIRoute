@@ -3,6 +3,7 @@
 use super::super::{KnownApp, APPS};
 use super::util::from_wide;
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use windows::core::{Owned, PWSTR};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
@@ -35,14 +36,24 @@ impl Snapshot {
         self.0.iter().filter(move |(_, name)| name.eq_ignore_ascii_case(exe)).map(|&(pid, _)| pid)
     }
 
+    fn processes<'a>(&'a self, app: &'a KnownApp) -> impl Iterator<Item = u32> + 'a {
+        app.exes.iter().flat_map(|exe| self.named(exe)).filter(|&pid| !app.cli_namesake || is_desktop(&image_path(pid)))
+    }
+
     /// Все процессы программы, под любым из её имён.
     pub(super) fn of(&self, app: &KnownApp) -> Vec<u32> {
-        app.exes.iter().flat_map(|exe| self.named(exe)).collect()
+        self.processes(app).collect()
     }
 
     pub(super) fn runs(&self, app: &KnownApp) -> bool {
-        app.exes.iter().any(|exe| self.named(exe).next().is_some())
+        self.processes(app).next().is_some()
     }
+}
+
+/// Программа с окном собрана на Electron: рядом с exe лежит resources\app.asar. У Claude Code это один файл,
+/// где бы он ни стоял. Если путь узнать нельзя, процесс не считаем программой и не закрываем.
+fn is_desktop(exe: &str) -> bool {
+    Path::new(exe).parent().is_some_and(|dir| dir.join(r"resources\app.asar").is_file())
 }
 
 /// Полный путь к exe процесса; пусто, если Windows не разрешает его узнать.
@@ -101,5 +112,44 @@ pub fn wait_own_copies(wait: Duration) -> bool {
             return false;
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    /// Имя, которого нет ни у одной настоящей программы: тест не должен увидеть работающие Claude и Claude Code.
+    const EXE: &str = "airoute-test-claude.exe";
+
+    /// Копия ping.exe под именем программы: просто живёт, пока её не закроют.
+    fn run_copy(dir: &Path) -> Child {
+        std::fs::create_dir_all(dir).unwrap();
+        let exe = dir.join(EXE);
+        std::fs::copy(r"C:\Windows\System32\PING.EXE", &exe).unwrap();
+        Command::new(exe).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    /// Было: «Перезапустить» у Claude закрывало и Claude Code, у них один и тот же claude.exe.
+    #[test]
+    fn command_line_namesake_is_not_the_desktop_program() {
+        let d = tempfile::tempdir().unwrap();
+        let app = KnownApp { exes: &[EXE], ..APPS[0] };
+        let mut cli = run_copy(&d.path().join("cli"));
+        let only_cli = (Snapshot::take().of(&app), Snapshot::take().runs(&app));
+        std::fs::create_dir_all(d.path().join("app/resources")).unwrap();
+        std::fs::write(d.path().join("app/resources/app.asar"), b"").unwrap();
+        let mut desktop = run_copy(&d.path().join("app"));
+        let both = Snapshot::take().of(&app);
+        kill(&both);
+        let cli_alive = cli.try_wait().unwrap().is_none();
+        for child in [&mut cli, &mut desktop] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(only_cli, (vec![], false), "открыт только Claude Code: программа не запущена");
+        assert_eq!(both, [desktop.id()]);
+        assert!(cli_alive, "Claude Code закрыт вместе с программой");
     }
 }

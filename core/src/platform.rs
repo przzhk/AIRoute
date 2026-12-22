@@ -15,21 +15,23 @@ pub struct KnownApp {
     pub name: &'static str,
     /// Имена процессов: первое основное, остальные для старых и переименованных версий.
     pub exes: &'static [&'static str],
+    /// Так же называется программа для командной строки: отличаем по файлам рядом с exe.
+    pub cli_namesake: bool,
     pub stub: &'static str,
     pub start_name: &'static str,
     /// Части имени пакета Microsoft Store, где лежит логотип (по порядку).
     pub appx: &'static [&'static str],
 }
 
-/// Имена процессов общие с одноимёнными CLI: claude.exe — это и Claude Code, Codex.exe — и Codex CLI.
-/// Поэтому открытый в терминале CLI считается запущенной программой, а «перезапустить» закрывает и его. Так было всегда.
+/// claude.exe — это и Claude, и Claude Code, их различает cli_namesake. Codex.exe — и старая программа Codex,
+/// и Codex CLI: он по-прежнему считается запущенной программой ChatGPT, и «перезапустить» закрывает и его.
 pub const APPS: &[KnownApp] = &[
-    KnownApp { id: "claude", name: "Claude", exes: &["claude.exe"], stub: r"%LOCALAPPDATA%\AnthropicClaude\claude.exe", start_name: "Claude", appx: &["Claude"] },
+    KnownApp { id: "claude", name: "Claude", exes: &["claude.exe"], cli_namesake: true, stub: r"%LOCALAPPDATA%\AnthropicClaude\claude.exe", start_name: "Claude", appx: &["Claude"] },
     // С июля 2026 ChatGPT и Codex — одно приложение «ChatGPT» (пакет OpenAI.Codex, процесс ChatGPT.exe).
     // Старая отдельная версия называется «ChatGPT Classic» (пакет OpenAI.ChatGPT-Desktop).
-    KnownApp { id: "chatgpt", name: "ChatGPT", exes: &["ChatGPT.exe", "ChatGPT Classic.exe", "Codex.exe"], stub: "", start_name: "ChatGPT", appx: &["OpenAI.Codex", "OpenAI.ChatGPT"] },
-    KnownApp { id: "antigravity", name: "Antigravity", exes: &["Antigravity.exe"], stub: r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe", start_name: "Antigravity", appx: &["Antigravity"] },
-    KnownApp { id: "cursor", name: "Cursor", exes: &["Cursor.exe"], stub: r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe", start_name: "Cursor", appx: &["Cursor"] },
+    KnownApp { id: "chatgpt", name: "ChatGPT", exes: &["ChatGPT.exe", "ChatGPT Classic.exe", "Codex.exe"], cli_namesake: false, stub: "", start_name: "ChatGPT", appx: &["OpenAI.Codex", "OpenAI.ChatGPT"] },
+    KnownApp { id: "antigravity", name: "Antigravity", exes: &["Antigravity.exe"], cli_namesake: false, stub: r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe", start_name: "Antigravity", appx: &["Antigravity"] },
+    KnownApp { id: "cursor", name: "Cursor", exes: &["Cursor.exe"], cli_namesake: false, stub: r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe", start_name: "Cursor", appx: &["Cursor"] },
 ];
 
 /// Переменные окружения пользователя как хранилище для учёта настроек.
