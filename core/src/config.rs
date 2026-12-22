@@ -157,7 +157,7 @@ impl Config {
     }
 
     pub fn load() -> Result<Config, String> {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&LOCK);
         match std::fs::read(config_path()) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e.to_string()),
@@ -188,7 +188,7 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&LOCK);
         let mut disk = self.clone();
         for e in disk.proxies.iter_mut() {
             e.proxy.pass = crate::platform::try_protect(&e.proxy.pass)?;
@@ -201,7 +201,7 @@ impl Config {
     /// меняет её и сохраняет, не отпуская блокировку. Параллельные изменения не теряются.
     /// Внутри `f` нельзя делать сетевые запросы и долгие операции.
     pub fn update<T>(f: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<(Config, T), String> {
-        let _g = UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&UPDATE);
         let mut c = Config::load()?;
         let before = c.clone();
         c.ensure_token();

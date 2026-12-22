@@ -132,7 +132,7 @@ impl Ledger {
 
     /// Есть ли запись о параметре.
     pub fn has(&self, s: &dyn Store, key: &str) -> Result<bool, String> {
-        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&BOOK_LOCK);
         Ok(self.read()?.entries.contains_key(&full_key(s, key)))
     }
 
@@ -145,7 +145,7 @@ impl Ledger {
 
     fn apply_protected(&self, s: &dyn Store, key: &str, want: &str, legacy_ours: bool,
                        protect: fn(&str) -> Result<String, String>) -> Result<(), String> {
-        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&BOOK_LOCK);
         let fk = full_key(s, key);
         let mut book = self.read()?;
         let cur = s.get(key)?;
@@ -192,7 +192,7 @@ impl Ledger {
     /// Снимает значение AIRoute: возвращает исходное, если текущее всё ещё поставлено AIRoute.
     /// Запись из учёта удаляется только после успешного восстановления.
     pub fn release(&self, s: &dyn Store, key: &str) -> Result<Released, String> {
-        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&BOOK_LOCK);
         let fk = full_key(s, key);
         let mut book = self.read()?;
         let Some(e) = book.entries.get(&fk).cloned() else { return Ok(Released::NotOurs) };
@@ -220,7 +220,7 @@ impl Ledger {
 
     /// Исходное значение из учёта (для показа и проверок).
     pub fn original(&self, s: &dyn Store, key: &str) -> Result<Option<Option<String>>, String> {
-        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&BOOK_LOCK);
         let book = self.read()?;
         match book.entries.get(&full_key(s, key)) {
             None => Ok(None),
@@ -233,7 +233,7 @@ impl Ledger {
 
     /// Ставит запись об исходном значении, не меняя систему (перенос из старых версий).
     pub fn adopt(&self, s: &dyn Store, key: &str, original: Option<&str>, applied: &str) -> Result<(), String> {
-        let _g = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&BOOK_LOCK);
         let fk = full_key(s, key);
         let mut book = self.read()?;
         if book.entries.contains_key(&fk) {

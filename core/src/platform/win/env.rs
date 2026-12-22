@@ -128,7 +128,7 @@ impl Notifier {
     }
 
     fn lock(&self) -> MutexGuard<'_, Pending> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        crate::lock(&self.state)
     }
 
     fn changed(&'static self) {

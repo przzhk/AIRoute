@@ -206,7 +206,7 @@ pub fn set_system_pac(on: bool, port: u16, body: &str) -> Result<(), String> {
         return l.release(&PacStore, "pac").map(|_| ());
     }
     let cur = query_per_conn().ok_or("не удалось прочитать настройки прокси Windows")?;
-    let mut announced = ANNOUNCED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut announced = crate::lock(&ANNOUNCED);
     let version = next_version(announced.as_ref(), &cur.url, port, body, chrono::Utc::now().timestamp_millis());
     let want = PerConn { flags: PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_PROXY_URL, server: cur.server, bypass: cur.bypass, url: versioned_url(port, version) };
     l.apply(&PacStore, "pac", &json(&want)?, false)?;
