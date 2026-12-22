@@ -1,8 +1,8 @@
 import { uiReady } from "./boot";
 import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";
-import App from "./App";
-import Mini from "./Mini";
+import App from "./windows/App";
+import Mini from "./windows/Mini";
 import "./styles.css";
 
 const isMini = location.hash === "#mini";

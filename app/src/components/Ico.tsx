@@ -1,0 +1,17 @@
+import type { ReactNode } from "react";
+
+export const I = {
+    home: <path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z" />,
+    proxy: <><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5S9.6 5.8 12 3.5z" /></>,
+    apps: <><rect x="4" y="4" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" /><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" /></>,
+    traffic: <><path d="M8 4v16M8 4 4.5 7.5M8 4l3.5 3.5M16 20V4M16 20l-3.5-3.5M16 20l3.5-3.5" /></>,
+    settings: <><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></>,
+    gauge: <><path d="M4.5 16a8 8 0 1 1 15 0" /><path d="m12 13 3.5-4" /></>,
+    refresh: <path d="M20 11a8 8 0 0 0-14.7-4.3M4 5v4h4M4 13a8 8 0 0 0 14.7 4.3M20 19v-4h-4" />,
+    up: <path d="m6 15 6-6 6 6" />, down: <path d="m6 9 6 6 6-6" />, x: <path d="m6 6 12 12M18 6 6 18" />,
+    pen: <><path d="M14.5 4.5 19.5 9.5 9 20H4v-5z" /><path d="m12 7 5 5" /></>,
+    alert: <><path d="M12 4 21 19.5H3z" /><path d="M12 10v4M12 16.8h.01" /></>,
+    check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
+};
+
+export const Ico = ({ d, className }: { d: ReactNode; className?: string }) => <svg viewBox="0 0 24 24" className={`ico ${className ?? ""}`} aria-hidden="true">{d}</svg>;
