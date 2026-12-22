@@ -298,15 +298,15 @@ fn e_relay_not_ready_changes_nothing() {
     let msgs = apply_all(&c, false);
     assert!(msgs.iter().any(|m| m.contains("релей")), "{msgs:?}");
     assert_eq!(std::fs::read_to_string(&cp).unwrap(), r#"{"env":{"HTTPS_PROXY":"http://127.0.0.1:7890"}}"#);
-    assert!(!airoute_core::platform::system_pac_state());
+    assert!(!airoute_core::platform::pac_active(18765));
     assert_eq!(airoute_core::platform::get_user_env_opt("HTTPS_PROXY").unwrap(), None);
     // релей готов — применяется, потом релей упал — всё снимается
     let msgs = apply_all(&c, true);
     assert!(msgs.is_empty(), "{msgs:?}");
-    assert!(airoute_core::platform::system_pac_state());
+    assert!(airoute_core::platform::pac_active(18765));
     assert!(std::fs::read_to_string(&cp).unwrap().contains("18765"));
     apply_all(&c, false);
-    assert!(!airoute_core::platform::system_pac_state());
+    assert!(!airoute_core::platform::pac_active(18765));
     assert_eq!(airoute_core::platform::get_user_env_opt("HTTPS_PROXY").unwrap(), None);
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cp).unwrap()).unwrap();
     assert_eq!(v["env"]["HTTPS_PROXY"], "http://127.0.0.1:7890");
