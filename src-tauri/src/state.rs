@@ -7,7 +7,7 @@ use airoute_core::relay::Relay;
 use airoute_core::singbox::{Ports, SingBox};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
@@ -56,6 +56,8 @@ pub(crate) struct AppState {
     pub(crate) country: Mutex<String>,
     pub(crate) ip: Mutex<String>,
     pub(crate) settings: SettingsQueue,
+    /// Работа остановлена ради установки обновления, а не потому, что программу закрывают.
+    pub(crate) stopped_for_update: AtomicBool,
 }
 
 impl AppState {
@@ -69,6 +71,7 @@ impl AppState {
             country: Mutex::new(String::new()),
             ip: Mutex::new(String::new()),
             settings: SettingsQueue::start(),
+            stopped_for_update: AtomicBool::new(false),
         }
     }
 
@@ -83,6 +86,18 @@ impl AppState {
     /// Программа уже закрывается: настройки не трогаем и ни о чём не сообщаем.
     pub(crate) fn stopped(&self) -> bool {
         self.relay_state() == RelayState::Stopped
+    }
+
+    /// Обновление не установилось: релей снова можно запускать. false — программа не останавливалась или её закрывает
+    /// пользователь.
+    pub(crate) fn resume_after_update(&self) -> bool {
+        let ours = self.stopped_for_update.swap(false, Ordering::SeqCst);
+        let mut state = lock(&self.relay_state);
+        let resume = ours && *state == RelayState::Stopped;
+        if resume {
+            *state = RelayState::Starting;
+        }
+        resume
     }
 
     pub(crate) fn listener_running(&self) -> bool {
@@ -109,5 +124,32 @@ pub(crate) fn load() -> Result<Config, String> {
 pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
     if load().map(|c| c.notify).unwrap_or(true) {
         let _ = app.notification().builder().title(title).body(body).show();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Было: установщик не запустился, а программа так и оставалась открытой, но остановленной.
+    #[test]
+    fn failed_update_brings_the_stopped_program_back() {
+        let st = AppState::new(None);
+        st.set_relay_state(RelayState::Stopped);
+        st.stopped_for_update.store(true, Ordering::SeqCst);
+        assert!(st.resume_after_update());
+        assert_eq!(st.relay_state(), RelayState::Starting);
+    }
+
+    /// Ошибка загрузки до остановки и выход пользователя во время загрузки ничего не запускают заново.
+    #[test]
+    fn failed_update_does_not_revive_a_program_that_is_closing() {
+        let st = AppState::new(None);
+        st.set_relay_state(RelayState::Ready(1));
+        assert!(!st.resume_after_update());
+        assert_eq!(st.relay_state(), RelayState::Ready(1));
+        st.set_relay_state(RelayState::Stopped);
+        assert!(!st.resume_after_update());
+        assert!(st.stopped());
     }
 }

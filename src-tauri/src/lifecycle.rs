@@ -1,13 +1,15 @@
 //! Закрытие программы и удаление: настройки Windows и программ возвращаются на место.
 
 use crate::diag::{log_line, startup_log};
-use crate::relay_host::stop_listener;
+use crate::relay_host::{bring_up, stop_listener};
 use crate::state::{apply_guard, load, AppState, RelayState};
 use airoute_core::apply::suspend;
 use airoute_core::config::Config;
 use airoute_core::platform;
 use airoute_core::relay::request_quit;
-use std::time::Duration;
+use std::net::TcpListener;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, RunEvent};
 
 /// Программа закрывается: пора вернуть настройки. При выходе из Windows и выключении компьютера приходит только Exit.
@@ -15,12 +17,12 @@ pub(crate) fn closes(event: &RunEvent) -> bool {
     matches!(event, RunEvent::Exit | RunEvent::ExitRequested { code: Some(_), .. })
 }
 
-/// Остановить релей, вернуть настройки и остановить sing-box. Повторный вызов ничего не делает.
-pub(crate) fn shutdown(app: &AppHandle) {
+/// Остановить релей, вернуть настройки и остановить sing-box. Повторный вызов ничего не делает: ответ false.
+pub(crate) fn shutdown(app: &AppHandle) -> bool {
     let _guard = apply_guard();
     let st = app.state::<AppState>();
     if st.stopped() {
-        return;
+        return false;
     }
     st.set_relay_state(RelayState::Stopped);
     stop_listener(app);
@@ -32,6 +34,38 @@ pub(crate) fn shutdown(app: &AppHandle) {
         log_line(&format!("при закрытии: {m}"));
     }
     st.singbox.stop_all();
+    true
+}
+
+/// Последний шаг перед запуском установщика обновления: после него программа сразу завершается.
+/// Окна и значок не удаляются, как в штатной очистке Tauri: если установщик не запустится, они понадобятся.
+pub(crate) fn stop_for_update(app: &AppHandle) {
+    let stopped = shutdown(app);
+    app.state::<AppState>().stopped_for_update.store(stopped, Ordering::SeqCst);
+    // иначе у завершённой программы значок остался бы в трее, пока на него не наведут мышь
+    show_tray(app, false);
+}
+
+/// Установщик не запустился: программа работает дальше, как до попытки обновиться.
+pub(crate) fn resume_after_update(app: &AppHandle) {
+    if !app.state::<AppState>().resume_after_update() {
+        return;
+    }
+    log_line("обновление не установилось, программа продолжает работу");
+    show_tray(app, true);
+    let port = load().map(|c| c.relay_port).unwrap_or_default();
+    // прежний слушатель мог ещё не отпустить порт, а сменится порт — сменятся и настройки программ
+    let started = Instant::now();
+    while port > 0 && TcpListener::bind(("127.0.0.1", port)).is_err() && started.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    bring_up(app, port);
+}
+
+fn show_tray(app: &AppHandle, visible: bool) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_visible(visible);
+    }
 }
 
 /// Режим --uninstall: деинсталлятор вызывает его перед удалением файлов. Закрывает работающую копию

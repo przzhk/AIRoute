@@ -22,22 +22,27 @@ pub(crate) fn find_singbox() -> Option<PathBuf> {
 pub(crate) fn start_in_background(app: AppHandle, preferred: u16) {
     std::thread::spawn(move || {
         startup_log("этап 2: релей, sing-box и системные настройки");
-        match start_relay(&app, preferred) {
-            Ok(port) => {
-                startup_log(&format!("релей 127.0.0.1:{port} готов"));
-                reconcile(&app);
-            }
-            Err(e) => {
-                startup_log(&format!("релей не запустился: {e}"));
-                // снимаем всё, что AIRoute мог оставить, чтобы система не смотрела на мёртвый порт
-                reconcile(&app);
-                // «Запуск отменён» при выходе из программы — не сбой, сообщать о нём нечего
-                if !app.state::<AppState>().stopped() {
-                    notify(&app, "AIRoute: прокси не работает", &format!("Не запустился локальный релей: {e}. Проверьте настройки сети."));
-                }
+        bring_up(&app, preferred);
+    });
+}
+
+/// Поднимает релей и приводит систему в соответствие с настройками. Ждёт сеть: не в главном и не в рабочем потоке tokio.
+pub(crate) fn bring_up(app: &AppHandle, preferred: u16) {
+    match start_relay(app, preferred) {
+        Ok(port) => {
+            startup_log(&format!("релей 127.0.0.1:{port} готов"));
+            reconcile(app);
+        }
+        Err(e) => {
+            startup_log(&format!("релей не запустился: {e}"));
+            // снимаем всё, что AIRoute мог оставить, чтобы система не смотрела на мёртвый порт
+            reconcile(app);
+            // «Запуск отменён» при выходе из программы — не сбой, сообщать о нём нечего
+            if !app.state::<AppState>().stopped() {
+                notify(app, "AIRoute: прокси не работает", &format!("Не запустился локальный релей: {e}. Проверьте настройки сети."));
             }
         }
-    });
+    }
 }
 
 /// Запускает релей и ждёт, пока он ответит на /health. Только после этого он считается готовым.

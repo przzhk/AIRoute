@@ -1,7 +1,7 @@
 //! Обновления: где искать, что ответить окну и установка.
 
 use crate::diag::log_line;
-use crate::lifecycle::shutdown;
+use crate::lifecycle::{resume_after_update, stop_for_update};
 use crate::pipeline::{commit, Applied};
 use crate::queue::in_settings;
 use crate::state::load;
@@ -53,14 +53,10 @@ fn parse_update_url(raw: &str) -> Result<Option<url::Url>, String> {
 
 async fn check_once(app: &AppHandle, url: &url::Url, proxy: Option<url::Url>) -> Result<Option<Update>, SourceError> {
     // Не останавливаем релей до скачивания, проверки подписи и распаковки.
-    // Замена hook требует сохранить штатную очистку Tauri.
     let owner = app.clone();
     let mut b = app
         .updater_builder()
-        .on_before_exit(move || {
-            shutdown(&owner);
-            owner.cleanup_before_exit();
-        })
+        .on_before_exit(move || stop_for_update(&owner))
         .endpoints(vec![url.clone()])?;
     if let Some(p) = proxy {
         b = b.proxy(p);
@@ -213,7 +209,12 @@ pub(crate) async fn install_update(app: AppHandle) -> Result<(), String> {
 
 async fn download_and_restart(app: &AppHandle) -> Result<(), String> {
     let u = find_update(app).await?.update.ok_or("Обновлений нет")?;
-    u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    if let Err(e) = u.download_and_install(|_, _| {}, || {}).await {
+        log_line(&format!("обновление: {e}"));
+        let owner = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || resume_after_update(&owner)).await;
+        return Err(e.to_string());
+    }
     app.restart();
 }
 
