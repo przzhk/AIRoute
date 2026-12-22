@@ -16,7 +16,24 @@ pub struct Proxy {
     pub pass: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Http,
+    Https,
+    Socks5,
+    Vless,
+}
+
 impl Proxy {
+    /// Вид прокси. Незнакомая схема из старого config.json работает как обычный HTTP.
+    pub fn kind(&self) -> Kind {
+        match self.scheme.as_str() {
+            "https" => Kind::Https,
+            "socks5" => Kind::Socks5,
+            "vless" => Kind::Vless,
+            _ => Kind::Http,
+        }
+    }
     pub fn addr(&self) -> String {
         if self.host.contains(':') {
             format!("[{}]:{}", self.host, self.port)
@@ -26,7 +43,7 @@ impl Proxy {
     }
     /// Не хватает секрета (после импорта файла без паролей): нужно ввести заново.
     pub fn incomplete(&self) -> bool {
-        if self.scheme == "vless" {
+        if self.kind() == Kind::Vless {
             self.pass.is_empty() || self.user.is_empty()
         } else {
             !self.user.is_empty() && self.pass.is_empty()
@@ -36,14 +53,14 @@ impl Proxy {
     pub fn without_secrets(&self) -> Proxy {
         let mut p = self.clone();
         p.pass.clear();
-        if p.scheme == "vless" {
+        if p.kind() == Kind::Vless {
             p.user.clear();
         }
         p
     }
     /// Адрес без пароля, для показа.
     pub fn display(&self) -> String {
-        if self.scheme == "vless" {
+        if self.kind() == Kind::Vless {
             return format!("vless://{}", self.addr());
         }
         let mut s = format!("{}://", self.scheme);
@@ -52,20 +69,6 @@ impl Proxy {
             s.push_str(":•••@");
         }
         s + &self.addr()
-    }
-    /// Адрес с логином и паролем (для HTTP-клиента).
-    pub fn url(&self) -> String {
-        if self.user.is_empty() {
-            format!("{}://{}", self.scheme, self.addr())
-        } else {
-            format!(
-                "{}://{}:{}@{}",
-                self.scheme,
-                url::form_urlencoded::byte_serialize(self.user.as_bytes()).collect::<String>(),
-                url::form_urlencoded::byte_serialize(self.pass.as_bytes()).collect::<String>(),
-                self.addr()
-            )
-        }
     }
     pub fn basic_auth(&self) -> String {
         format!(
@@ -99,11 +102,10 @@ fn split_host_port(s: &str) -> (&str, &str) {
     }
 }
 
-fn unescape(s: &str) -> String {
-    url::form_urlencoded::parse(format!("x={}", s.replace('+', "%2B")).as_bytes())
-        .next()
-        .map(|(_, v)| v.into_owned())
-        .unwrap_or_else(|| s.to_string())
+/// %XX в логине, пароле и имени. «+» и «&» здесь обычные символы, а не разметка формы.
+pub(crate) fn percent_decode(s: &str) -> String {
+    let form = format!("x={}", s.replace('+', "%2B").replace('&', "%26"));
+    url::form_urlencoded::parse(form.as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_default()
 }
 
 /// Понимает: host:port, host:port:user:pass, user:pass:host:port,
@@ -143,8 +145,8 @@ pub fn parse_proxy(raw: &str) -> Result<Proxy, String> {
             return Err("не разобрал, где адрес, а где логин с паролем".into());
         };
         let (u, pw) = user_part.split_once(':').unwrap_or((user_part, ""));
-        p.user = unescape(u);
-        p.pass = unescape(pw);
+        p.user = percent_decode(u);
+        p.pass = percent_decode(pw);
         let (h, port) = split_host_port(host_part);
         return finish(p, h, port);
     }

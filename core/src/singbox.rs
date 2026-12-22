@@ -5,11 +5,15 @@
 //! Запуск идёт в отдельном потоке и не держит окно.
 
 use crate::config::{app_dir, ProxyEntry};
+use crate::lock;
+use crate::proxy::Kind;
+use crate::vless::Vless;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,14 +40,13 @@ struct Inner {
     bin: Option<PathBuf>,
     dir: PathBuf,
     runs: Mutex<HashMap<String, Run>>,
-    gen: Mutex<u64>,
+    gen: AtomicU64,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     log: Mutex<Option<LogFn>>,
     pick_port: Mutex<Box<dyn FnMut() -> Result<u16, String> + Send>>,
 }
 
 pub struct SingBox {
-    pub bin: Option<PathBuf>,
     inner: Arc<Inner>,
 }
 
@@ -71,14 +74,13 @@ impl SingBox {
 
     pub fn with_dir(bin: Option<PathBuf>, dir: PathBuf) -> Self {
         SingBox {
-            bin: bin.clone(),
             inner: Arc::new(Inner {
                 bin,
                 dir,
                 runs: Default::default(),
-                gen: Mutex::new(0),
+                gen: Default::default(),
                 workers: Default::default(),
-                log: Mutex::new(None),
+                log: Default::default(),
                 pick_port: Mutex::new(Box::new(free_port)),
             }),
         }
@@ -86,21 +88,17 @@ impl SingBox {
 
     /// Куда писать сообщения о запуске (журнал программы).
     pub fn set_log(&self, f: LogFn) {
-        *self.inner.log.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+        *lock(&self.inner.log) = Some(f);
     }
 
     /// Для тестов: как выбирать порт.
     pub fn set_port_picker(&self, f: impl FnMut() -> Result<u16, String> + Send + 'static) {
-        *self.inner.pick_port.lock().unwrap_or_else(|e| e.into_inner()) = Box::new(f);
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.inner.dir
+        *lock(&self.inner.pick_port) = Box::new(f);
     }
 
     /// Удаляет свои файлы, оставшиеся после аварийного завершения. Чужие файлы не трогает.
     pub fn cleanup_stale(&self) {
-        let runs = self.inner.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let runs = lock(&self.inner.runs);
         let Ok(rd) = std::fs::read_dir(&self.inner.dir) else { return };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
@@ -132,76 +130,49 @@ impl SingBox {
     /// Запускает sing-box для всех vless-прокси и останавливает лишние.
     /// Возвращает ошибки, известные сразу; ошибки запуска пишутся в журнал.
     pub fn sync(&self, entries: &[ProxyEntry], ports: &Ports) -> Vec<String> {
+        let wanted: HashMap<&str, &ProxyEntry> = entries.iter().filter(|e| e.proxy.kind() == Kind::Vless).map(|e| (e.id.as_str(), e)).collect();
+        let mut runs = lock(&self.inner.runs);
+        stop_obsolete(&mut runs, &wanted, ports);
+        // порядок ошибок — как в списке прокси
         let mut errs = vec![];
-        let wanted: HashMap<&str, &ProxyEntry> = entries.iter().filter(|e| e.proxy.scheme == "vless").map(|e| (e.id.as_str(), e)).collect();
-        let mut runs = self.inner.runs.lock().unwrap_or_else(|e| e.into_inner());
-        let ids: Vec<String> = runs.keys().cloned().collect();
-        for id in ids {
-            let keep = wanted.get(id.as_str()).is_some_and(|e| runs.get(&id).is_some_and(|r| r.link == e.proxy.pass));
-            let dead = runs.get_mut(&id).is_some_and(|r| r.child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some()));
-            if !keep || dead {
-                if let Some(r) = runs.remove(&id) {
-                    r.ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                    stop_child(r.child);
-                }
-                ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        for e in entries.iter().filter(|e| wanted.get(e.id.as_str()).is_some_and(|w| std::ptr::eq(*w, *e))) {
+            match runs.get_mut(&e.id) {
+                Some(run) => hand_over(run, &e.id, ports),
+                None => errs.extend(self.launch(&mut runs, e, ports).err()),
             }
-        }
-        for (id, e) in wanted {
-            if let Some(r) = runs.get_mut(id) {
-                if !Arc::ptr_eq(&r.ports, ports) {
-                    r.ports.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-                    r.ports = ports.clone();
-                }
-                if let Some(port) = r.port {
-                    ports.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), port);
-                }
-                continue;
-            }
-            if !safe_id(id) {
-                errs.push(format!("{}: неподходящий идентификатор прокси", e.name));
-                continue;
-            }
-            if e.proxy.pass.is_empty() {
-                errs.push(format!("{}: нет ссылки vless — добавьте прокси заново", e.name));
-                continue;
-            }
-            if self.inner.bin.is_none() {
-                errs.push("sing-box не найден рядом с программой".into());
-                continue;
-            }
-            let v = match crate::vless::parse_vless(&e.proxy.pass) {
-                Ok(v) => v,
-                Err(err) => {
-                    errs.push(format!("{}: {err}", e.name));
-                    continue;
-                }
-            };
-            let gen = {
-                let mut g = self.inner.gen.lock().unwrap_or_else(|e| e.into_inner());
-                *g += 1;
-                *g
-            };
-            runs.insert(id.to_string(), Run { child: None, port: None, ports: ports.clone(), link: e.proxy.pass.clone(), gen });
-            let inner = self.inner.clone();
-
-            let id = id.to_string();
-            let name = e.name.clone();
-            let mut workers = self.inner.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.retain(|w| !w.is_finished());
-            workers.push(std::thread::spawn(move || start(inner, id, name, v, gen)));
         }
         errs
+    }
+
+    /// Заводит запись о запуске и поток, который доведёт его до готовности.
+    fn launch(&self, runs: &mut HashMap<String, Run>, e: &ProxyEntry, ports: &Ports) -> Result<(), String> {
+        if !safe_id(&e.id) {
+            return Err(format!("{}: неподходящий идентификатор прокси", e.name));
+        }
+        if e.proxy.pass.is_empty() {
+            return Err(format!("{}: нет ссылки vless — добавьте прокси заново", e.name));
+        }
+        if self.inner.bin.is_none() {
+            return Err("sing-box не найден рядом с программой".into());
+        }
+        let v = crate::vless::parse_vless(&e.proxy.pass).map_err(|err| format!("{}: {err}", e.name))?;
+        let gen = self.inner.gen.fetch_add(1, Ordering::Relaxed) + 1;
+        runs.insert(e.id.clone(), Run { child: None, port: None, ports: ports.clone(), link: e.proxy.pass.clone(), gen });
+        let (inner, id, name) = (self.inner.clone(), e.id.clone(), e.name.clone());
+        let mut workers = lock(&self.inner.workers);
+        workers.retain(|w| !w.is_finished());
+        workers.push(std::thread::spawn(move || start(inner, id, name, v, gen)));
+        Ok(())
     }
 
     /// Ждёт, пока прокси с этим id будет готов (для тестов и проверки).
     pub fn wait_ready(&self, id: &str, ports: &Ports, timeout: Duration) -> Option<u16> {
         let t = Instant::now();
         while t.elapsed() < timeout {
-            if let Some(p) = ports.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+            if let Some(p) = lock(ports).get(id) {
                 return Some(*p);
             }
-            if !self.inner.runs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id) {
+            if !lock(&self.inner.runs).contains_key(id) {
                 return None;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -211,13 +182,13 @@ impl SingBox {
 
     /// Сколько процессов sing-box сейчас запущено или запускается.
     pub fn running(&self) -> usize {
-        self.inner.runs.lock().unwrap_or_else(|e| e.into_inner()).len()
+        lock(&self.inner.runs).len()
     }
 
     pub fn stop_all(&self) {
         let (drained, workers) = {
-            let mut runs = self.inner.runs.lock().unwrap_or_else(|e| e.into_inner());
-            let workers = std::mem::take(&mut *self.inner.workers.lock().unwrap_or_else(|e| e.into_inner()));
+            let mut runs = lock(&self.inner.runs);
+            let workers = std::mem::take(&mut *lock(&self.inner.workers));
             (runs.drain().collect::<Vec<_>>(), workers)
         };
         for worker in workers {
@@ -226,10 +197,40 @@ impl SingBox {
             }
         }
         for (id, r) in drained {
-            r.ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            lock(&r.ports).remove(&id);
             stop_child(r.child);
         }
         self.cleanup_stale();
+    }
+}
+
+/// Останавливает процессы удалённых и изменённых прокси и убирает записи о тех, что завершились сами.
+fn stop_obsolete(runs: &mut HashMap<String, Run>, wanted: &HashMap<&str, &ProxyEntry>, ports: &Ports) {
+    let obsolete: Vec<String> = runs
+        .iter_mut()
+        .filter_map(|(id, r)| {
+            let keep = wanted.get(id.as_str()).is_some_and(|e| r.link == e.proxy.pass);
+            let dead = r.child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some());
+            (!keep || dead).then(|| id.clone())
+        })
+        .collect();
+    for id in obsolete {
+        if let Some(r) = runs.remove(&id) {
+            lock(&r.ports).remove(&id);
+            stop_child(r.child);
+        }
+        lock(ports).remove(&id);
+    }
+}
+
+/// Процесс уже есть: переносит его порт в карту нового релея.
+fn hand_over(run: &mut Run, id: &str, ports: &Ports) {
+    if !Arc::ptr_eq(&run.ports, ports) {
+        lock(&run.ports).remove(id);
+        run.ports = ports.clone();
+    }
+    if let Some(port) = run.port {
+        lock(ports).insert(id.to_string(), port);
     }
 }
 
@@ -247,7 +248,7 @@ fn stop_child(c: Option<Child>) {
 }
 
 fn log(inner: &Inner, s: String) {
-    if let Some(f) = inner.log.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some(f) = lock(&inner.log).as_ref() {
         f(s);
     }
 }
@@ -304,35 +305,18 @@ fn socks_ready(port: u16) -> bool {
 
 enum Outcome {
     Ready(Child, u16),
-    /// Процесс завершился сам: (текст журнала, похоже на занятый порт).
-    Exited(String, bool),
+    /// Процесс завершился сам; при занятом порте стоит взять другой.
+    Exited { reason: String, port_busy: bool },
     Failed(String),
 }
 
-fn start(inner: Arc<Inner>, id: String, name: String, v: crate::vless::Vless, gen: u64) {
+fn start(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64) {
     let mut last = String::new();
     for attempt in 0..ATTEMPTS {
         match try_start(&inner, &id, gen, &v) {
-            Outcome::Ready(child, port) => {
-                let mut runs = inner.runs.lock().unwrap_or_else(|e| e.into_inner());
-                match runs.get_mut(&id) {
-                    Some(r) if r.gen == gen => {
-                        r.child = Some(child);
-                        r.port = Some(port);
-                        r.ports.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), port);
-                        drop(runs);
-                        log(&inner, format!("sing-box для «{name}» запущен на 127.0.0.1:{port}"));
-                    }
-                    _ => {
-                        // прокси удалили или изменили, пока шёл запуск
-                        drop(runs);
-                        stop_child(Some(child));
-                    }
-                }
-                return;
-            }
-            Outcome::Exited(text, port_busy) => {
-                last = text;
+            Outcome::Ready(child, port) => return publish(&inner, &id, &name, gen, child, port),
+            Outcome::Exited { reason, port_busy } => {
+                last = reason;
                 if !port_busy {
                     break;
                 }
@@ -345,28 +329,49 @@ fn start(inner: Arc<Inner>, id: String, name: String, v: crate::vless::Vless, ge
         }
     }
     log(&inner, format!("sing-box для «{name}» не запустился: {last}"));
-    let mut runs = inner.runs.lock().unwrap_or_else(|e| e.into_inner());
+    let mut runs = lock(&inner.runs);
     if runs.get(&id).is_some_and(|r| r.gen == gen) {
         runs.remove(&id);
     }
-
 }
 
-fn try_start(inner: &Inner, id: &str, gen: u64, v: &crate::vless::Vless) -> Outcome {
+/// Записывает готовый процесс и его порт. Если прокси за это время удалили или изменили, процесс останавливается.
+fn publish(inner: &Inner, id: &str, name: &str, gen: u64, child: Child, port: u16) {
+    let mut runs = lock(&inner.runs);
+    let Some(r) = runs.get_mut(id).filter(|r| r.gen == gen) else {
+        drop(runs);
+        return stop_child(Some(child));
+    };
+    r.child = Some(child);
+    r.port = Some(port);
+    lock(&r.ports).insert(id.to_string(), port);
+    drop(runs);
+    log(inner, format!("sing-box для «{name}» запущен на 127.0.0.1:{port}"));
+}
+
+fn try_start(inner: &Inner, id: &str, gen: u64, v: &Vless) -> Outcome {
     let Some(bin) = &inner.bin else { return Outcome::Failed("sing-box не найден рядом с программой".into()) };
-    let port = match (inner.pick_port.lock().unwrap_or_else(|e| e.into_inner()))() {
+    let port = match (lock(&inner.pick_port))() {
         Ok(p) => p,
         Err(e) => return Outcome::Failed(e),
     };
-    let current = || inner.runs.lock().unwrap_or_else(|e| e.into_inner()).get(id).is_some_and(|r| r.gen == gen);
-    if !current() { return Outcome::Failed("запуск отменён".into()) }
-    if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
-        return Outcome::Exited("порт занят".into(), true);
+    let current = || lock(&inner.runs).get(id).is_some_and(|r| r.gen == gen);
+    if !current() {
+        return Outcome::Failed("запуск отменён".into());
     }
-    let body = match serde_json::to_vec(&v.singbox_config(port)) {
-        Ok(b) => b,
-        Err(e) => return Outcome::Failed(e.to_string()),
+    if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+        return Outcome::Exited { reason: "порт занят".into(), port_busy: true };
+    }
+    let child = match spawn_singbox(bin, &v.singbox_config(port)) {
+        Ok(c) => c,
+        Err(e) => return Outcome::Failed(e),
     };
+    wait_socks(child, port, current)
+}
+
+/// Запускает sing-box и передаёт ему настройки через stdin.
+fn spawn_singbox(bin: &Path, config: &serde_json::Value) -> Result<Child, String> {
+    let body = serde_json::to_vec(config).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(bin);
     cmd.args(["run", "-c", "stdin"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -374,17 +379,16 @@ fn try_start(inner: &Inner, id: &str, gen: u64, v: &crate::vless::Vless) -> Outc
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-
-            return Outcome::Failed(format!("процесс не запустился: {e}"));
-        }
-    };
+    let mut child = cmd.spawn().map_err(|e| format!("процесс не запустился: {e}"))?;
     if !child.stdin.take().is_some_and(|mut input| input.write_all(&body).is_ok()) {
         stop_child(Some(child));
-        return Outcome::Failed("не удалось передать настройки sing-box".into());
+        return Err("не удалось передать настройки sing-box".into());
     }
+    Ok(child)
+}
+
+/// Ждёт, пока на порту ответит SOCKS именно этого процесса.
+fn wait_socks(mut child: Child, port: u16, current: impl Fn() -> bool) -> Outcome {
     let t = Instant::now();
     loop {
         if !current() {
@@ -392,15 +396,15 @@ fn try_start(inner: &Inner, id: &str, gen: u64, v: &crate::vless::Vless) -> Outc
             return Outcome::Failed("запуск отменён".into());
         }
         if let Ok(Some(st)) = child.try_wait() {
-            let busy = std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
-            break Outcome::Exited(format!("процесс завершился ({st})"), busy);
+            let port_busy = std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
+            return Outcome::Exited { reason: format!("процесс завершился ({st})"), port_busy };
         }
         if owns_listener(child.id(), port) && socks_ready(port) && matches!(child.try_wait(), Ok(None)) {
-            break Outcome::Ready(child, port);
+            return Outcome::Ready(child, port);
         }
         if t.elapsed() > READY_TIMEOUT {
             stop_child(Some(child));
-            break Outcome::Failed(format!("SOCKS на порту {port} не ответил за {} с", READY_TIMEOUT.as_secs()));
+            return Outcome::Failed(format!("SOCKS на порту {port} не ответил за {} с", READY_TIMEOUT.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(60));
     }
