@@ -1,6 +1,6 @@
 use airoute_core::config::{Config, ProxyEntry};
 use airoute_core::proxy::parse_proxy;
-use airoute_core::relay::{pick_port, relay_alive, request_quit, Relay};
+use airoute_core::relay::{relay_alive, request_quit, Relay};
 use base64::Engine;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -167,7 +167,9 @@ fn everything() {
     thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async move {
-            let (ln, port) = pick_port(0).await.unwrap();
+            // не pick_port: он начинает с 18765, а там может работать настоящий AIRoute
+            let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = ln.local_addr().unwrap().port();
             let mut r = Relay::new(port, Arc::new(|s| eprintln!("relay: {s}")));
             r.on_quit = Some(Arc::new(move || quit.send(()).unwrap()));
         r.on_switch = Some(Arc::new(move |id| sw.lock().unwrap().push(id)));

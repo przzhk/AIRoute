@@ -222,17 +222,10 @@ impl Config {
 
     /// Итоговый список адресов, которые идут через прокси.
     pub fn domains(&self) -> Vec<String> {
-        let mut set = BTreeSet::new();
-        for g in GROUPS {
-            if *self.groups.get(g.id).unwrap_or(&false) {
-                set.extend(g.domains.iter().map(|d| d.to_string()));
-            }
-        }
-        for g in PRESETS {
-            if *self.presets.get(g.id).unwrap_or(&false) {
-                set.extend(g.domains.iter().map(|d| d.to_string()));
-            }
-        }
+        let checked = |flags: &BTreeMap<String, bool>, g: &Group| flags.get(g.id) == Some(&true);
+        let groups = GROUPS.iter().filter(|g| checked(&self.groups, g));
+        let presets = PRESETS.iter().filter(|g| checked(&self.presets, g));
+        let mut set: BTreeSet<String> = groups.chain(presets).flat_map(|g| g.domains).map(|d| d.to_string()).collect();
         set.extend(self.extra_domains.iter().filter_map(|d| normalize_domain(d)));
         set.into_iter().collect()
     }
@@ -242,12 +235,12 @@ impl Config {
     }
 
     /// Порядок прокси для релея: активный, затем запасные (если включено).
-    pub fn upstream_order(&self) -> Vec<ProxyEntry> {
-        let mut v: Vec<ProxyEntry> = self.active_proxy().into_iter().cloned().collect();
+    pub fn upstream_order(&self) -> Vec<&ProxyEntry> {
+        let mut order: Vec<&ProxyEntry> = self.active_proxy().into_iter().collect();
         if self.failover {
-            v.extend(self.proxies.iter().filter(|e| e.id != self.active).cloned());
+            order.extend(self.proxies.iter().filter(|e| e.id != self.active));
         }
-        v
+        order
     }
 
     pub fn any_feature(&self) -> bool {
