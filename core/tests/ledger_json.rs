@@ -24,7 +24,7 @@ fn restore_keeps_number_and_object_values() {
     std::fs::write(&p, r#"{"http.proxy":8080,"http.proxySupport":{"a":[1,2]}}"#).unwrap();
     sync_antigravity(&s, &l, true, 18765).unwrap();
     sync_antigravity(&s, &l, false, 18765).unwrap();
-    assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\n  \"http.proxy\": 8080,\n  \"http.proxySupport\": {\n    \"a\": [\n      1,\n      2\n    ]\n  }\n}\n");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"http.proxy":8080,"http.proxySupport":{"a":[1,2]}}"#);
 }
 
 #[test]
@@ -89,4 +89,69 @@ fn key_order_after_restore() {
     sync_claude(&s, &l, false, 18765).unwrap();
     let after = std::fs::read_to_string(&p).unwrap();
     assert_eq!(after, "{\n  \"z\": 1,\n  \"y\": 2,\n  \"env\": {\n    \"A\": \"1\",\n    \"B\": \"2\"\n  },\n  \"x\": 3\n}\n");
+}
+
+/// Включает и выключает Antigravity на файле с таким содержимым: что в нём, пока AIRoute включён, и что после.
+fn antigravity_round_trip(body: &str) -> (String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "antigravity");
+    std::fs::write(&p, body).unwrap();
+    sync_antigravity(&s, &l, true, 18765).unwrap();
+    let on = std::fs::read_to_string(&p).unwrap();
+    let fields: serde_json::Value = serde_json::from_str(&strip_jsonc(on.trim_start_matches('\u{feff}'))).unwrap();
+    assert_eq!((&fields["http.proxy"], &fields["http.proxySupport"]), (&"http://127.0.0.1:18765".into(), &"override".into()), "{on}");
+    sync_antigravity(&s, &l, false, 18765).unwrap();
+    (on, std::fs::read_to_string(&p).unwrap())
+}
+
+/// Было: при записи терялись все комментарии и оформление файла.
+#[test]
+fn antigravity_comments_and_layout_survive() {
+    let body = "// мои настройки\n{\n    /* шрифт */\n    \"editor.fontSize\": 14, // крупнее\n    \"files.exclude\": { \"a}b\": true, /* , */ },\n\n    // конец\n}\n";
+    let (on, off) = antigravity_round_trip(body);
+    assert_eq!(on, body.replace("// конец\n}", "// конец\n    \"http.proxy\": \"http://127.0.0.1:18765\",\n    \"http.proxySupport\": \"override\",\n}"));
+    assert_eq!(off, body);
+}
+
+/// Своё значение пользователя меняется на месте и возвращается; остальной файл прежний до байта.
+#[test]
+fn antigravity_file_is_restored_byte_for_byte() {
+    for body in [
+        "{\r\n\t\"http.proxy\": \"http://corp:1\", // рабочий\r\n\t\"b\": [1, 2]\r\n}",
+        r#"{"a":1}"#,
+        r#"{ "a": 1, "b": 2, }"#,
+        "\u{feff}{\n  \"a\": 1 // последний\n}\n",
+        r#"{"http\u002eproxy":"x","z":"\\\"//{"}"#,
+        "{\n  \"http.proxySupport\": \"on\", \"a\": 1\n}\n/* хвост */",
+    ] {
+        assert_eq!(antigravity_round_trip(body).1, body);
+    }
+}
+
+/// Чужие правки, сделанные, пока AIRoute включён, остаются при возврате.
+#[test]
+fn antigravity_edits_made_meanwhile_are_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "antigravity");
+    std::fs::write(&p, "{\n  \"a\": 1\n}\n").unwrap();
+    sync_antigravity(&s, &l, true, 18765).unwrap();
+    let edited = std::fs::read_to_string(&p).unwrap().replace("\"override\"\n", "\"override\",\n  // новое\n  \"b\": 2\n");
+    std::fs::write(&p, edited).unwrap();
+    sync_antigravity(&s, &l, false, 18765).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\n  \"a\": 1,\n  // новое\n  \"b\": 2\n}\n");
+}
+
+/// Комментарий перед своим полем не должен закомментировать соседнее.
+#[test]
+fn removing_a_field_never_moves_its_neighbour_into_a_comment() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "antigravity");
+    sync_antigravity(&s, &l, true, 18765).unwrap();
+    std::fs::write(&p, "{ // прокси\n  \"http.proxy\": \"http://127.0.0.1:18765\", \"b\": 2, \"http.proxySupport\": \"override\" }").unwrap();
+    sync_antigravity(&s, &l, false, 18765).unwrap();
+    let left: serde_json::Value = serde_json::from_str(&strip_jsonc(&std::fs::read_to_string(&p).unwrap())).unwrap();
+    assert_eq!(left, serde_json::json!({"b": 2}));
 }

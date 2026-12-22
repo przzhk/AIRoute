@@ -84,13 +84,20 @@ pub fn strip_jsonc(src: &str) -> String {
     String::from_utf8_lossy(&res).into_owned()
 }
 
-fn read_obj(path: &Path, jsonc: bool) -> Result<Map<String, Value>, String> {
-    let s = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(e) => return Err(e.to_string()),
-    };
-    let s = s.trim_start_matches('\u{feff}');
+/// Содержимое файла; пусто, если его нет.
+fn read_text(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        other => other.map_err(|e| e.to_string()),
+    }
+}
+
+fn is_blank(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}').trim().is_empty()
+}
+
+fn parse_obj(path: &Path, text: &str, jsonc: bool) -> Result<Map<String, Value>, String> {
+    let s = text.trim_start_matches('\u{feff}');
     if s.trim().is_empty() {
         return Ok(Map::new());
     }
@@ -107,12 +114,14 @@ fn holds(path: &Path, body: &[u8]) -> bool {
     std::fs::read(path).is_ok_and(|old| old == body)
 }
 
-fn write_obj(path: &Path, m: &Map<String, Value>) -> Result<(), String> {
-    let body = serde_json::to_string_pretty(m).map_err(|e| e.to_string())? + "\n";
-    if holds(path, body.as_bytes()) {
-        return Ok(());
-    }
-    crate::owned::write_atomic(path, body.as_bytes())
+fn pretty(m: &Map<String, Value>) -> Result<String, String> {
+    Ok(serde_json::to_string_pretty(m).map_err(|e| e.to_string())? + "\n")
+}
+
+/// Текст с изменённым полем верхнего уровня и прежними комментариями и оформлением. m — каким должен стать объект.
+fn edited(path: &Path, text: &str, key: &str, v: Option<&str>, m: &Map<String, Value>) -> Result<String, String> {
+    let new = crate::jsonc::set_field(text, key, v).filter(|new| parse_obj(path, new, true).as_ref() == Ok(m));
+    new.ok_or_else(|| format!("не удалось изменить {key} в {} — поправьте файл вручную", path.display()))
 }
 
 /// Одно поле в JSON-файле настроек (на верхнем уровне или внутри объекта `parent`).
@@ -130,7 +139,7 @@ impl Store for JsonFieldStore {
         self.ns.clone()
     }
     fn get(&self, key: &str) -> Result<Option<String>, String> {
-        let m = read_obj(&self.path, self.jsonc)?;
+        let m = parse_obj(&self.path, &read_text(&self.path)?, self.jsonc)?;
         let obj = match &self.parent {
             Some(p) => match m.get(p) {
                 Some(Value::Object(o)) => o.clone(),
@@ -141,7 +150,8 @@ impl Store for JsonFieldStore {
         Ok(obj.get(key).map(|v| v.to_string()))
     }
     fn set(&self, key: &str, v: Option<&str>) -> Result<(), String> {
-        let mut m = read_obj(&self.path, self.jsonc)?;
+        let text = read_text(&self.path)?;
+        let mut m = parse_obj(&self.path, &text, self.jsonc)?;
         let val = match v {
             Some(t) => Some(serde_json::from_str::<Value>(t).map_err(|e| format!("неверное значение для {key}: {e}"))?),
             None => None,
@@ -175,7 +185,11 @@ impl Store for JsonFieldStore {
         // иначе settings.json двух программ делят одно имя и вторая копия не делается.
         let prefix = if self.ns == "claude" { String::new() } else { format!("{}-", self.ns) };
         backup_once(&self.path, &self.backup_dir, &prefix)?;
-        write_obj(&self.path, &m)
+        let body = if self.jsonc && self.parent.is_none() && !is_blank(&text) { edited(&self.path, &text, key, v, &m)? } else { pretty(&m)? };
+        if holds(&self.path, body.as_bytes()) {
+            return Ok(());
+        }
+        crate::owned::write_atomic(&self.path, body.as_bytes())
     }
     fn owns(&self, _key: &str, cur: Option<&str>, applied: &str) -> bool {
         let Some(cur) = cur else { return false };

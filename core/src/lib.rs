@@ -2,6 +2,7 @@ pub mod apply;
 pub mod check;
 pub mod config;
 pub mod integrations;
+mod jsonc;
 pub mod owned;
 pub mod platform;
 pub mod proxy;
