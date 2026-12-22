@@ -8,7 +8,12 @@ use airoute_core::config::Config;
 use airoute_core::platform;
 use airoute_core::relay::request_quit;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, RunEvent};
+
+/// Программа закрывается: пора вернуть настройки. При выходе из Windows и выключении компьютера приходит только Exit.
+pub(crate) fn closes(event: &RunEvent) -> bool {
+    matches!(event, RunEvent::Exit | RunEvent::ExitRequested { code: Some(_), .. })
+}
 
 /// Остановить релей, вернуть настройки и остановить sing-box. Повторный вызов ничего не делает.
 pub(crate) fn shutdown(app: &AppHandle) {
@@ -43,5 +48,18 @@ pub fn release_system() {
     // после штатного закрытия возвращать уже нечего, а после аварийного это сделает только этот вызов
     for m in suspend(&c) {
         startup_log(&format!("при удалении: {m}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Было: при выходе из Windows и выключении компьютера настройки не возвращались. Тогда ExitRequested не приходит:
+    /// на WM_ENDSESSION окно отвечает только событием Exit, и процесс сразу завершается.
+    #[test]
+    fn windows_session_end_restores_the_settings() {
+        assert!(closes(&RunEvent::Exit));
+        assert!(!closes(&RunEvent::Ready) && !closes(&RunEvent::Resumed) && !closes(&RunEvent::MainEventsCleared));
     }
 }

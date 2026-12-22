@@ -85,14 +85,12 @@ pub fn run() {
             return;
         }
     };
-    app.run(|app, ev| {
-        if let tauri::RunEvent::ExitRequested { api, code, .. } = ev {
-            if code.is_none() {
-                api.prevent_exit(); // окно закрыли — остаёмся в трее
-            } else {
-                lifecycle::shutdown(app);
-            }
+    app.run(|app, ev| match ev {
+        tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(), // окно закрыли — остаёмся в трее
+        ev if lifecycle::closes(&ev) => {
+            lifecycle::shutdown(app);
         }
+        _ => {}
     });
 }
 
