@@ -362,29 +362,10 @@ fn failover_success_saves_active_and_calls_on_switch_once() {
     eventually("обе записи", || r.stats.snapshot().log.len() == 2);
 }
 
-/// Документирует C3 (не исправляется здесь): пока sing-box не запущен, релей уходит на запасной и сохраняет это.
-#[test]
-fn vless_without_a_ready_port_falls_back_and_switches() {
-    let _home = home();
-    let link = "vless://bf000d23-0752-40b4-affe-68f7707a9661@127.0.0.1:1?type=tcp&security=none#v";
-    save(vec![entry("v", link), plain("good", echo_upstream())]);
-    let r = relay();
-    assert_eq!(r.connect("x.test:1").1, OK_200);
-    assert_eq!(Config::load().unwrap().active, "good");
-    assert!(r.logs.lock().unwrap().contains(&"Прокси v: VLESS ещё не запущен (sing-box не стартовал), пробую запасной".to_string()));
-}
-
 #[test]
 fn vless_goes_through_the_local_socks_port_without_a_password() {
     let _home = home();
-    let socks = server(|mut c| {
-        assert_eq!(read_exactly(&mut c, 3), [5, 1, 0]);
-        c.write_all(&[5, 0]).unwrap();
-        let head = read_exactly(&mut c, 5);
-        read_exactly(&mut c, head[4] as usize + 2);
-        c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
-        echo(c);
-    });
+    let socks = socks_upstream();
     let link = "vless://bf000d23-0752-40b4-affe-68f7707a9661@vpn.example.com:443?security=tls#v";
     save(vec![entry("v", link)]);
     let r = relay();

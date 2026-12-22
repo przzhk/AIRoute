@@ -11,10 +11,11 @@ pub use upstream::{open_tunnel, Stream, RELAY_UA};
 
 use crate::config::{config_path, Config, ProxyEntry};
 use crate::lock;
+use crate::proxy::Kind;
 use crate::singbox::{LogFn, Ports};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::net::TcpListener;
 use upstream::TunnelError;
 
@@ -71,7 +72,11 @@ impl Relay {
         let mut last = TunnelError::from("Прокси ещё не сохранён");
         for (i, e) in order.iter().enumerate() {
             let wait = if i == 0 { PRIMARY_WAIT } else { BACKUP_WAIT };
-            match upstream::open(&e.proxy, &self.vless_ports, &e.id, target, wait).await {
+            let started = Instant::now();
+            if e.proxy.kind() == Kind::Vless {
+                self.vless_started(&e.id, wait).await;
+            }
+            match upstream::open(&e.proxy, &self.vless_ports, &e.id, target, wait.saturating_sub(started.elapsed())).await {
                 Ok(s) => {
                     if i > 0 {
                         self.switch_active(&order[0].id, &e.id).await;
@@ -87,6 +92,14 @@ impl Relay {
             }
         }
         Err(last)
+    }
+
+    /// Ждёт, пока sing-box этого прокси запустится или откажет. Запуск — не сбой: переходить из-за него на запасной нельзя.
+    async fn vless_started(&self, id: &str, wait: Duration) {
+        let started = Instant::now();
+        while self.vless_ports.starting(id) && started.elapsed() < wait {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// Сохранение и on_switch идут мимо рабочих потоков tokio: там DPAPI, запись на диск и настройки Windows.

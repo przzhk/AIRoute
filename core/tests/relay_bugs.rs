@@ -163,9 +163,9 @@ fn socks5_lengths_over_255_are_refused_with_a_text() {
 #[test]
 fn a_poisoned_lock_does_not_break_later_connections() {
     let _home = home();
-    let link = "vless://bf000d23-0752-40b4-affe-68f7707a9661@127.0.0.1:1?type=tcp&security=none#v";
-    save(vec![entry("v", link)]);
+    save(vec![entry("v", VLESS)]);
     let r = relay();
+    r.vless_ports.mark_failed("v");
     let ports = r.vless_ports.clone();
     let _ = std::thread::spawn(move || {
         let _g = ports.lock().unwrap();
@@ -173,4 +173,37 @@ fn a_poisoned_lock_does_not_break_later_connections() {
     })
     .join();
     assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("VLESS ещё не запущен (sing-box не стартовал)"));
+}
+
+const VLESS: &str = "vless://bf000d23-0752-40b4-affe-68f7707a9661@127.0.0.1:1?type=tcp&security=none#v";
+
+/// Было: пока sing-box ещё запускался, релей уходил на запасной прокси и сохранял этот выбор.
+#[test]
+fn starting_vless_is_waited_for_instead_of_switching_to_a_backup() {
+    let _home = home();
+    save(vec![entry("v", VLESS), plain("backup", echo_upstream())]);
+    let r = relay();
+    let (ports, socks) = (r.vless_ports.clone(), socks_upstream());
+    let started = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        ports.lock().unwrap().insert("v".into(), socks);
+    });
+    assert_eq!(r.connect("x.test:1").1, OK_200);
+    started.join().unwrap();
+    assert_eq!(Config::load().unwrap().active, "v", "выбор пользователя не меняется");
+    assert!(r.switched.lock().unwrap().is_empty());
+}
+
+/// Ждать стоит только запуска: если sing-box отказал, запасной прокси нужен сразу, и выбор сохраняется, как раньше.
+#[test]
+fn vless_that_failed_to_start_is_replaced_by_a_backup_at_once() {
+    let _home = home();
+    save(vec![entry("v", VLESS), plain("backup", echo_upstream())]);
+    let r = relay();
+    r.vless_ports.mark_failed("v");
+    let t = std::time::Instant::now();
+    assert_eq!(r.connect("x.test:1").1, OK_200);
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert_eq!(Config::load().unwrap().active, "backup");
+    assert!(r.logs.lock().unwrap().contains(&"Прокси v: VLESS ещё не запущен (sing-box не стартовал), пробую запасной".to_string()));
 }

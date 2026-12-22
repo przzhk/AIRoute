@@ -8,7 +8,7 @@ use crate::config::{app_dir, ProxyEntry};
 use crate::lock;
 use crate::proxy::Kind;
 use crate::vless::Vless;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,33 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub type Ports = Arc<Mutex<HashMap<String, u16>>>;
+/// Порты готовых прокси vless (id -> порт) и отметки о тех, что не запустились.
+/// Если прокси нет ни там, ни там, его sing-box ещё запускается.
+#[derive(Default)]
+pub struct VlessPorts {
+    ready: Mutex<HashMap<String, u16>>,
+    failed: Mutex<HashSet<String>>,
+}
+
+pub type Ports = Arc<VlessPorts>;
+
+impl std::ops::Deref for VlessPorts {
+    type Target = Mutex<HashMap<String, u16>>;
+    fn deref(&self) -> &Self::Target {
+        &self.ready
+    }
+}
+
+impl VlessPorts {
+    pub fn mark_failed(&self, id: &str) {
+        lock(&self.failed).insert(id.to_string());
+    }
+
+    pub(crate) fn starting(&self, id: &str) -> bool {
+        !lock(&self.ready).contains_key(id) && !lock(&self.failed).contains(id)
+    }
+}
+
 pub type LogFn = Arc<dyn Fn(String) + Send + Sync>;
 
 /// Сколько раз пробовать новый порт, если запуск не удался.
@@ -138,7 +164,12 @@ impl SingBox {
         for e in entries.iter().filter(|e| wanted.get(e.id.as_str()).is_some_and(|w| std::ptr::eq(*w, *e))) {
             match runs.get_mut(&e.id) {
                 Some(run) => hand_over(run, &e.id, ports),
-                None => errs.extend(self.launch(&mut runs, e, ports).err()),
+                None => {
+                    if let Err(err) = self.launch(&mut runs, e, ports) {
+                        ports.mark_failed(&e.id);
+                        errs.push(err);
+                    }
+                }
             }
         }
         errs
@@ -156,6 +187,7 @@ impl SingBox {
             return Err("sing-box не найден рядом с программой".into());
         }
         let v = crate::vless::parse_vless(&e.proxy.pass).map_err(|err| format!("{}: {err}", e.name))?;
+        lock(&ports.failed).remove(&e.id);
         let gen = self.inner.gen.fetch_add(1, Ordering::Relaxed) + 1;
         runs.insert(e.id.clone(), Run { child: None, port: None, ports: ports.clone(), link: e.proxy.pass.clone(), gen });
         let (inner, id, name) = (self.inner.clone(), e.id.clone(), e.name.clone());
@@ -331,7 +363,9 @@ fn start(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64) {
     log(&inner, format!("sing-box для «{name}» не запустился: {last}"));
     let mut runs = lock(&inner.runs);
     if runs.get(&id).is_some_and(|r| r.gen == gen) {
-        runs.remove(&id);
+        if let Some(r) = runs.remove(&id) {
+            r.ports.mark_failed(&id);
+        }
     }
 }
 

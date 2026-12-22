@@ -116,6 +116,18 @@ pub fn echo_upstream() -> u16 {
     })
 }
 
+/// Локальный SOCKS без пароля, как у sing-box: принимает любой адрес и возвращает всё присланное.
+pub fn socks_upstream() -> u16 {
+    server(|mut c| {
+        assert_eq!(read_exactly(&mut c, 3), [5, 1, 0]);
+        c.write_all(&[5, 0]).unwrap();
+        let head = read_exactly(&mut c, 5);
+        read_exactly(&mut c, head[4] as usize + 2);
+        c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+        echo(c);
+    })
+}
+
 /// HTTP-прокси, который на любой CONNECT отвечает этими байтами и закрывает соединение.
 pub fn replying_upstream(reply: &'static str) -> u16 {
     server(move |mut c| {

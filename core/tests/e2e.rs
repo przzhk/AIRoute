@@ -297,7 +297,7 @@ fn vless_singbox() {
     let link = format!("vless://{uuid}@127.0.0.1:{srv_port}?type=tcp&security=none#test");
     let entry = ProxyEntry { id: "0a0b0c0d0e0f".into(), name: "VLESS".into(), proxy: parse_proxy(&link).unwrap() };
     let sb = airoute_core::singbox::SingBox::with_dir(Some(bin.into()), dir.path().join("sb"));
-    let ports: Arc<std::sync::Mutex<std::collections::HashMap<String, u16>>> = Default::default();
+    let ports: airoute_core::singbox::Ports = Default::default();
     // свой каталог настроек, чтобы не мешать другим тестам: sing-box пишет в app_dir
     let errs = sb.sync(std::slice::from_ref(&entry), &ports);
     assert!(errs.is_empty(), "{errs:?}");
