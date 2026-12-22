@@ -34,9 +34,11 @@ export function PowerSwitch({ on, onToggle, height = 84 }: { on: boolean; onTogg
       const s = sim.current;
       const target = s.drag ?? (shown ? 1 : 0);
       if (reduced) {
+        const press = s.pressed ? 1 : 0;
+        const changed = s.pos.x !== target || s.press.x !== press;
         s.pos = { x: target, v: 0 };
-        s.press = { x: s.pressed ? 1 : 0, v: 0 };
-        return false;
+        s.press = { x: press, v: 0 };
+        return changed; // без плавности, но ручка всё равно идёт за мышью
       }
       const travelling = s.drag === null && Math.abs(s.pos.x - target) > 0.08;
       const a = s.drag !== null ? stepSpring(s.pos, target, 40, 1, dt) : stepSpring(s.pos, target, 15, 0.7, dt);
