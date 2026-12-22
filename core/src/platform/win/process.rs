@@ -50,8 +50,8 @@ impl Snapshot {
     }
 }
 
-/// Программа с окном собрана на Electron: рядом с exe лежит resources\app.asar. У Claude Code это один файл,
-/// где бы он ни стоял. Если путь узнать нельзя, процесс не считаем программой и не закрываем.
+/// Программа с окном собрана на Electron: рядом с exe лежит resources\app.asar. У Claude Code и Codex CLI его нет,
+/// где бы они ни стояли. Если путь узнать нельзя, процесс не считаем программой и не закрываем.
 fn is_desktop(exe: &str) -> bool {
     Path::new(exe).parent().is_some_and(|dir| dir.join(r"resources\app.asar").is_file())
 }
@@ -124,9 +124,9 @@ mod tests {
     const EXE: &str = "airoute-test-claude.exe";
 
     /// Копия ping.exe под именем программы: просто живёт, пока её не закроют.
-    fn run_copy(dir: &Path) -> Child {
+    fn run_copy(dir: &Path, name: &str) -> Child {
         std::fs::create_dir_all(dir).unwrap();
-        let exe = dir.join(EXE);
+        let exe = dir.join(name);
         std::fs::copy(r"C:\Windows\System32\PING.EXE", &exe).unwrap();
         Command::new(exe).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap()
     }
@@ -136,11 +136,11 @@ mod tests {
     fn command_line_namesake_is_not_the_desktop_program() {
         let d = tempfile::tempdir().unwrap();
         let app = KnownApp { exes: &[EXE], ..APPS[0] };
-        let mut cli = run_copy(&d.path().join("cli"));
+        let mut cli = run_copy(&d.path().join("cli"), EXE);
         let only_cli = (Snapshot::take().of(&app), Snapshot::take().runs(&app));
         std::fs::create_dir_all(d.path().join("app/resources")).unwrap();
         std::fs::write(d.path().join("app/resources/app.asar"), b"").unwrap();
-        let mut desktop = run_copy(&d.path().join("app"));
+        let mut desktop = run_copy(&d.path().join("app"), EXE);
         let both = Snapshot::take().of(&app);
         kill(&both);
         let cli_alive = cli.try_wait().unwrap().is_none();
@@ -151,5 +151,30 @@ mod tests {
         assert_eq!(only_cli, (vec![], false), "открыт только Claude Code: программа не запущена");
         assert_eq!(both, [desktop.id()]);
         assert!(cli_alive, "Claude Code закрыт вместе с программой");
+    }
+
+    /// Было: «Перезапустить» у ChatGPT закрывало и Codex CLI, он называется так же, как старая программа Codex.
+    #[test]
+    fn codex_cli_is_not_chatgpt() {
+        const CHATGPT: &str = "airoute-test-chatgpt.exe";
+        const CODEX: &str = "airoute-test-codex.exe";
+        let d = tempfile::tempdir().unwrap();
+        let app = KnownApp { exes: &[CHATGPT, CODEX], ..*APPS.iter().find(|a| a.id == "chatgpt").unwrap() };
+        let mut cli = run_copy(&d.path().join("cli"), CODEX);
+        let only_cli = Snapshot::take().runs(&app);
+        std::fs::create_dir_all(d.path().join("app/resources")).unwrap();
+        std::fs::write(d.path().join("app/resources/app.asar"), b"").unwrap();
+        let mut chatgpt = run_copy(&d.path().join("app"), CHATGPT);
+        let mut old_codex = run_copy(&d.path().join("app"), CODEX);
+        let found = Snapshot::take().of(&app);
+        kill(&found);
+        let cli_alive = cli.try_wait().unwrap().is_none();
+        for child in [&mut cli, &mut chatgpt, &mut old_codex] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(!only_cli, "открыт только Codex CLI: ChatGPT не запущен");
+        assert_eq!(found, [chatgpt.id(), old_codex.id()], "ChatGPT и старая программа Codex находятся");
+        assert!(cli_alive, "Codex CLI закрыт вместе с ChatGPT");
     }
 }
