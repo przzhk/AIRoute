@@ -1,7 +1,10 @@
 //! Журналы и защита от молчаливых падений.
 
-use airoute_core::config;
-use std::io::Write;
+use airoute_core::owned::write_atomic;
+use airoute_core::{config, lock};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::Mutex;
 
 /// Где лежит журнал запуска: показывается в окнах с ошибками.
 pub(crate) fn startup_log_path() -> String {
@@ -10,13 +13,51 @@ pub(crate) fn startup_log_path() -> String {
 
 /// Журнал запуска: пишется с первых строк main, ещё до окна и настроек.
 pub fn startup_log(s: &str) {
+    write_startup(s, append);
+}
+
+fn write_startup(s: &str, write: fn(&Path, &str) -> std::io::Result<()>) {
     let line = format!("{} [{}] {s}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"), std::process::id());
     for p in [config::app_dir().join("startup.log"), std::env::temp_dir().join("AIRoute-startup.log")] {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-            let _ = f.write_all(line.as_bytes());
+        if write(&p, &line).is_ok() {
             break;
         }
     }
+}
+
+/// Журнал больше этого обрезается до последних JOURNAL_KEEP байт.
+const JOURNAL_LIMIT: u64 = 1024 * 1024;
+const JOURNAL_KEEP: u64 = JOURNAL_LIMIT / 2;
+
+/// Дописывает строку в журнал и не даёт ему расти без конца.
+fn append(path: &Path, line: &str) -> std::io::Result<()> {
+    // пока один поток обрезает файл, строки других потерялись бы
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _guard = lock(&WRITING);
+    append_only(path, line)?;
+    if std::fs::metadata(path)?.len() > JOURNAL_LIMIT {
+        let _ = keep_tail(path);
+    }
+    Ok(())
+}
+
+fn append_only(path: &Path, line: &str) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let _ = f.write_all(line.as_bytes());
+    Ok(())
+}
+
+/// Оставляет в журнале последние целые строки.
+fn keep_tail(path: &Path) -> Result<(), String> {
+    let mut tail = vec![];
+    let mut read = || {
+        let mut f = std::fs::File::open(path)?;
+        f.seek(SeekFrom::End(-(JOURNAL_KEEP as i64)))?;
+        f.read_to_end(&mut tail)
+    };
+    read().map_err(|e| e.to_string())?;
+    let first = tail.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+    write_atomic(path, &tail[first..])
 }
 
 /// Окно с ошибкой Windows (работает даже без окна программы и без WebView2).
@@ -48,7 +89,8 @@ unsafe extern "system" fn on_crash(info: *const *const u32) -> i32 {
         0xC000_0135 => "не найдена DLL",
         _ => "сбой",
     };
-    startup_log(&format!("АВАРИЯ: {what}, код 0x{code:08X}"));
+    // без замка: авария могла случиться, пока его держит этот же поток
+    write_startup(&format!("АВАРИЯ: {what}, код 0x{code:08X}"), append_only);
     error_box(
         "AIRoute аварийно закрылся",
         &format!("{what} (код 0x{code:08X}).\n\nЖурнал: {}", startup_log_path()),
@@ -90,12 +132,33 @@ pub fn install_crash_guard() {
 /// Строка в оба журнала: startup.log и service.log.
 pub(crate) fn log_line(s: &str) {
     startup_log(s);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(config::log_path()) {
-        let _ = writeln!(f, "{} {s}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
-    }
+    let _ = append(&config::log_path(), &format!("{} {s}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
 }
 
 /// Приёмник сообщений для релея и sing-box.
 pub(crate) fn log_message(s: String) {
     log_line(&s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Было: startup.log и service.log росли без ограничения.
+    #[test]
+    fn journal_stays_small_and_keeps_the_latest_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("startup.log");
+        // журнал, выросший у прежних версий
+        std::fs::write(&p, "старая строка\n".repeat(200_000)).unwrap();
+        for i in 0..5000 {
+            append(&p, &format!("строка {i} {}\n", "x".repeat(400))).unwrap();
+            assert!(std::fs::metadata(&p).unwrap().len() <= 1024 * 1024 + 500, "строка {i}");
+        }
+        let text = std::fs::read_to_string(&p).unwrap();
+        let numbers: Vec<usize> = text.lines().map(|l| l.split(' ').nth(1).unwrap().parse().unwrap()).collect();
+        assert_eq!(*numbers.last().unwrap(), 4999);
+        assert!(numbers.len() > 1000, "остаётся достаточно строк для разбора: {}", numbers.len());
+        assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "строки целые и подряд");
+    }
 }
