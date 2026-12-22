@@ -1,0 +1,6 @@
+//! Команды, которые вызывает окно (app/src/api.ts). Те, что меняют настройки, идут через поток настроек.
+
+pub(crate) mod apps;
+pub(crate) mod diag;
+pub(crate) mod proxies;
+pub(crate) mod settings;

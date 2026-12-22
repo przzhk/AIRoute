@@ -17,7 +17,6 @@
     "dialog:allow-open",
     "dialog:allow-save",
     "dialog:allow-confirm",
-    "dialog:allow-message",
-    "process:allow-restart"
+    "dialog:allow-message"
   ]
 }
