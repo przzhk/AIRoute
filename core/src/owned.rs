@@ -45,6 +45,18 @@ struct Entry {
 }
 
 impl Entry {
+    /// В системе уже стоит `want`, и запись это знает: менять нечего ни там, ни в учёте.
+    fn settled(&self, cur: Option<&str>, want: &str) -> Result<bool, String> {
+        if self.previous.is_some() || cur != Some(want) || unprotect_checked(&self.applied)? != want {
+            return Ok(false);
+        }
+        // нечитаемое исходное значение — ошибка сейчас, а не только при выключении
+        if let Some(original) = &self.original {
+            unprotect_checked(original)?;
+        }
+        Ok(true)
+    }
+
     fn matching(&self, s: &dyn Store, key: &str, cur: Option<&str>) -> Result<Option<String>, String> {
         for encrypted in self.previous.iter().chain(std::iter::once(&self.applied)) {
             let value = unprotect_checked(encrypted)?;
@@ -137,6 +149,12 @@ impl Ledger {
         let fk = full_key(s, key);
         let mut book = self.read()?;
         let cur = s.get(key)?;
+        // новое шифрование дало бы тот же смысл другими байтами — файл не переписываем
+        if let Some(e) = book.entries.get(&fk) {
+            if e.settled(cur.as_deref(), want)? {
+                return Ok(());
+            }
+        }
         let mut original = if legacy_ours { None } else { cur.clone() };
         let mut previous = None;
         if let Some(e) = book.entries.get(&fk) {
