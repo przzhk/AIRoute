@@ -28,7 +28,7 @@ pub(crate) struct AppView {
     routed: bool,
 }
 
-/// Всё состояние окна. Ключи и типы читает app/src/api.ts.
+/// Всё состояние окна. Ключи и типы читает app/src/ipc/types.ts.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StateView {
@@ -271,7 +271,7 @@ mod tests {
         c
     }
 
-    /// Окно читает именно эти ключи и типы (app/src/api.ts).
+    /// Окно читает именно эти ключи и типы (app/src/ipc/types.ts).
     #[test]
     fn state_json_is_exactly_what_the_ui_reads() {
         let c = sample();

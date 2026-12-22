@@ -4,7 +4,7 @@ use airoute_core::config::{self, Config};
 use serde_json::Value;
 use std::str::FromStr;
 
-/// Имя настройки из set_option (app/src/api.ts).
+/// Имя настройки из set_option (app/src/ipc/api.ts).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum OptionName {
     Power,
