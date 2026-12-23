@@ -79,21 +79,24 @@ pub fn host_of(target: &str) -> &str {
     target.rsplit_once(':').map(|x| x.0).unwrap_or(target).trim_matches(|c| c == '[' || c == ']')
 }
 
-/// Файл автонастройки: адреса из списка идут в релей, запрещённые — только в релей (он откажет), остальное напрямую.
+/// Файл автонастройки: адреса из правил идут только в релей (запрещённые он отклонит), остальное напрямую.
+/// Запасного DIRECT нет нарочно: не достучавшись до релея, браузер молча открыл бы сайт с настоящего IP,
+/// а Chromium ещё и минуты обходил бы релей для всех адресов из списка.
 /// Его читают и старые движки JScript (WinHTTP, WinINet), поэтому только ES3. Одинаковые настройки дают
 /// одинаковый текст: по нему решается, заставлять ли Windows перечитывать файл.
 pub fn build_pac(rules: &Rules, port: u16) -> String {
-    let table = rules.shared.iter().map(|(host, route)| format!("{}:{}", js_string(host), u8::from(*route == Route::Proxy)));
+    // объект здесь — множество адресов: в ES3 другого нет
+    let table = rules.shared.keys().map(|host| format!("{}:1", js_string(host)));
     let table = table.collect::<Vec<_>>().join(", ");
     format!(
-        r#"// AIRoute: адреса программ из списка идут в релей, остальное напрямую. Если релей не отвечает, тоже напрямую.
-// Телеметрия и реклама (0 в таблице) идут только в релей, а он их отклоняет.
+        r#"// AIRoute: адреса из списка идут только в релей (телеметрию и рекламу он отклоняет), остальное напрямую.
+// Если релей не отвечает, адреса из списка не открываются: напрямую сервис увидел бы настоящий IP.
 var R = {{{table}}};
 function FindProxyForURL(url, host) {{
   var h = host.toLowerCase();
   if (h.charAt(h.length - 1) === ".") h = h.substring(0, h.length - 1);
   for (;;) {{
-    if (R.hasOwnProperty(h)) return R[h] ? "PROXY 127.0.0.1:{port}; DIRECT" : "PROXY 127.0.0.1:{port}";
+    if (R.hasOwnProperty(h)) return "PROXY 127.0.0.1:{port}";
     var i = h.indexOf(".");
     if (i < 0) return "DIRECT";
     h = h.substring(i + 1);
@@ -153,14 +156,14 @@ mod tests {
     #[test]
     fn pac_output_is_byte_exact() {
         let r = Rules::build(&[&ONE], &["b.example".into(), "пример.рф".into()]);
-        let want = r#"// AIRoute: адреса программ из списка идут в релей, остальное напрямую. Если релей не отвечает, тоже напрямую.
-// Телеметрия и реклама (0 в таблице) идут только в релей, а он их отклоняет.
-var R = {"a.example":1, "b.example":1, "bad.a.example":0, "quiet.example":1, "same.example":1, "\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444":1};
+        let want = r#"// AIRoute: адреса из списка идут только в релей (телеметрию и рекламу он отклоняет), остальное напрямую.
+// Если релей не отвечает, адреса из списка не открываются: напрямую сервис увидел бы настоящий IP.
+var R = {"a.example":1, "b.example":1, "bad.a.example":1, "quiet.example":1, "same.example":1, "\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444":1};
 function FindProxyForURL(url, host) {
   var h = host.toLowerCase();
   if (h.charAt(h.length - 1) === ".") h = h.substring(0, h.length - 1);
   for (;;) {
-    if (R.hasOwnProperty(h)) return R[h] ? "PROXY 127.0.0.1:18800; DIRECT" : "PROXY 127.0.0.1:18800";
+    if (R.hasOwnProperty(h)) return "PROXY 127.0.0.1:18800";
     var i = h.indexOf(".");
     if (i < 0) return "DIRECT";
     h = h.substring(i + 1);

@@ -433,7 +433,7 @@ fn telemetry_and_ads_are_refused_without_touching_the_proxy() {
     assert!(s.log.iter().all(|row| row.error.as_deref() == Some(BLOCKED) && row.via.is_empty() && row.up == 0));
     assert_eq!((s.log[0].host.as_str(), s.log.last().unwrap().host.as_str()), ("a.claude.ai:80", "a.claude.ai.:80"));
     let pac = r.request(b"GET /proxy.pac HTTP/1.1\r\n\r\n");
-    assert!(pac.contains(r#""a.claude.ai":0"#) && !pac.contains("http-intake"), "{pac}");
+    assert!(pac.contains(r#""a.claude.ai":1"#) && !pac.contains("http-intake"), "{pac}");
 
     // соседние адреса идут как раньше: из списка и не из него
     for target in ["claude.ai:443", "xa.claude.ai:443", "example.com:443"] {

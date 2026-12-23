@@ -12,9 +12,9 @@ pub struct Group {
     pub id: &'static str,
     pub name: &'static str,
     pub hint: &'static str,
-    /// Идут через прокси.
+    /// Идут только через прокси.
     pub domains: &'static [&'static str],
-    /// Телеметрия и реклама: отклоняются и в PAC, и в релее.
+    /// Телеметрия и реклама: браузер по PAC несёт их только в релей, а тот отклоняет.
     #[serde(skip)]
     pub blocked: &'static [&'static str],
     /// Отклоняются только релеем: туда же шлют своё и чужие программы, их PAC не трогает.

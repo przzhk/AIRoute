@@ -163,8 +163,8 @@ fn pac_in_windows_script_host_answers_like_the_rules() {
             .zip(&answers)
             .filter(|(host, answer)| {
                 let want = match rules.of(host) {
-                    Some(Route::Proxy) => "PROXY 127.0.0.1:18800; DIRECT",
-                    Some(Route::Block) => "PROXY 127.0.0.1:18800",
+                    // без запасного DIRECT и для прокси, и для запрета: отличает их только релей
+                    Some(Route::Proxy | Route::Block) => "PROXY 127.0.0.1:18800",
                     // в этих списках над запретами релея нет адресов из прокси, так что без них это «напрямую»
                     Some(Route::BlockInRelay) | None => "DIRECT",
                 };
@@ -172,6 +172,7 @@ fn pac_in_windows_script_host_answers_like_the_rules() {
             })
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(!build_pac(&rules, 18800).contains("; DIRECT"), "адрес из списка не должен открываться мимо релея");
     }
 }
 

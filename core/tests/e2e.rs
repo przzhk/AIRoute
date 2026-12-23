@@ -212,7 +212,7 @@ fn everything() {
 
     // 5. PAC и статистика
     let pac = get_plain(rport, "/proxy.pac");
-    assert!(pac.contains("\"claude.ai\"") && pac.contains(&format!("PROXY 127.0.0.1:{rport}; DIRECT")));
+    assert!(pac.contains("\"claude.ai\"") && pac.contains(&format!("PROXY 127.0.0.1:{rport}\"")));
     let snap = stats.snapshot();
     assert!(snap.log.len() >= 4, "{}", snap.log.len());
     assert!(snap.hosts.iter().any(|h| h.host == "127.0.0.1" && h.down > 0));

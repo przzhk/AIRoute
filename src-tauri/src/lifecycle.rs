@@ -17,7 +17,7 @@ pub(crate) fn closes(event: &RunEvent) -> bool {
     matches!(event, RunEvent::Exit | RunEvent::ExitRequested { code: Some(_), .. })
 }
 
-/// Остановить релей, вернуть настройки и остановить sing-box. Повторный вызов ничего не делает: ответ false.
+/// Вернуть настройки, остановить релей и sing-box. Повторный вызов ничего не делает: ответ false.
 pub(crate) fn shutdown(app: &AppHandle) -> bool {
     let _guard = apply_guard();
     let st = app.state::<AppState>();
@@ -25,14 +25,16 @@ pub(crate) fn shutdown(app: &AppHandle) -> bool {
         return false;
     }
     st.set_relay_state(RelayState::Stopped);
-    stop_listener(app);
     let c = load().unwrap_or_else(|e| {
         log_line(&format!("при закрытии настройки не прочитаны: {e}"));
         Config::default()
     });
+    // порядок важен: сначала Windows перестаёт указывать на релей, и только потом он закрывает порт. Запасного
+    // DIRECT в PAC нет, и при обратном порядке сайты из списка в этот промежуток показывали бы ошибку прокси
     for m in suspend(&c) {
         log_line(&format!("при закрытии: {m}"));
     }
+    stop_listener(app);
     st.singbox.stop_all();
     true
 }
