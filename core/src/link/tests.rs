@@ -230,6 +230,20 @@ fn released_programs_stay_free_until_the_link_is_back() {
 }
 
 #[test]
+fn release_also_frees_programs_waiting_for_the_second_answer() {
+    let mut r = Run::online(setup());
+    r.lose();
+    r.next();
+    r.alive(Ok(()));
+    r.geo(Verdict::Allowed("DE".into()));
+    assert_eq!((r.m.phase(), r.m.frozen()), (LinkPhase::Online, true));
+    r.feed(Input::Release);
+    assert_eq!((r.m.frozen(), r.m.released(), r.m.gate()), (false, false, GateState::Open));
+    r.lose();
+    assert!(r.m.frozen());
+}
+
+#[test]
 fn a_new_proxy_is_checked_and_old_answers_are_ignored() {
     let mut r = Run::online(setup());
     let old = r.m.epoch();

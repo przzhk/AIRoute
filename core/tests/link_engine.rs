@@ -193,6 +193,8 @@ struct Window {
     events: Mutex<Vec<LinkEvent>>,
     notices: Mutex<Vec<String>>,
     latencies: Mutex<Vec<Option<u64>>>,
+    /// Программы ИИ «закрыты»; по умолчанию они запущены.
+    closed: std::sync::atomic::AtomicBool,
 }
 
 impl Host for Window {
@@ -201,6 +203,9 @@ impl Host for Window {
     }
     fn switch(&self, from: &str, to: &str) -> bool {
         Config::update(|c| Ok(switch_target(c, from, to))).is_ok_and(|(_, done)| done)
+    }
+    fn programs_running(&self) -> bool {
+        !self.closed.load(Ordering::SeqCst)
     }
     fn revive(&self) {}
     fn publish(&self, view: View) {
@@ -441,6 +446,7 @@ fn measure_time_to_shut_the_gate() {
             w.link.retry();
             w.wait(LinkPhase::Online, SECS(30));
         }
+        eprintln!("{name}: {times:.2?}");
         times.sort_by(f64::total_cmp);
         println!("| {name} | {} | {:.2} | {:.2} | {:.2} |", times.len(), times[0], times[times.len() / 2], times[times.len() - 1]);
     };
@@ -468,9 +474,12 @@ fn measure_idle_cost() {
     let proxy = Proxy::start(Mode::Up("DE"));
     let w = start(&[&proxy], Timing::default());
     w.wait(LinkPhase::Online, SECS(20));
-    thread::sleep(SECS(5));
-    let (connections, spent) = (proxy.accepted.load(Ordering::SeqCst), cpu());
-    thread::sleep(SECS(300));
-    let connections = proxy.accepted.load(Ordering::SeqCst) - connections;
-    println!("за 5 минут: соединений с прокси {connections}, процессор {:?}", cpu() - spent);
+    for (title, closed) in [("программы запущены", false), ("программ нет", true)] {
+        w.window.closed.store(closed, Ordering::SeqCst);
+        thread::sleep(SECS(25));
+        let (connections, spent) = (proxy.accepted.load(Ordering::SeqCst), cpu());
+        thread::sleep(SECS(150));
+        let connections = proxy.accepted.load(Ordering::SeqCst) - connections;
+        println!("{title}: за 150 с соединений с прокси {connections}, процессор {:?}", cpu() - spent);
+    }
 }

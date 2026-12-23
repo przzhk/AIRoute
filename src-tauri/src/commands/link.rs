@@ -1,7 +1,9 @@
 //! Связь глазами окна: попробовать сейчас, разморозить, прочитать журнал.
 
 use crate::link_host::link;
-use crate::state::{lock, AppState};
+use crate::pipeline::Applied;
+use crate::state::{apply_guard, load, lock, AppState};
+use crate::view::publish_state;
 use airoute_core::link::LinkEvent;
 use tauri::{AppHandle, State};
 
@@ -15,9 +17,21 @@ pub(crate) fn retry_link(app: AppHandle) {
 
 /// «Разморозить»: программы работают, пока связь не восстановится хотя бы раз. Релей по-прежнему отказывает.
 #[tauri::command]
-pub(crate) async fn release_frozen(app: AppHandle) -> Result<(), String> {
-    let link = link(&app).ok_or("AIRoute ещё запускается")?;
-    tauri::async_runtime::spawn_blocking(move || link.release()).await.map_err(|e| e.to_string())
+pub(crate) async fn release_frozen(app: AppHandle) -> Result<Applied, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        release_now(&app)?;
+        let _guard = apply_guard();
+        let c = load()?;
+        Ok(Applied { state: publish_state(&app, &c), msgs: vec![] })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// То же делает пункт «Разморозить» в трее. Не для главного потока: разморозка может ждать сторожа.
+pub(crate) fn release_now(app: &AppHandle) -> Result<(), String> {
+    link(app).ok_or("AIRoute ещё запускается")?.release();
+    Ok(())
 }
 
 /// События с запуска программы, новые сверху.

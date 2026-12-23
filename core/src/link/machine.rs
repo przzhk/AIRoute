@@ -372,11 +372,12 @@ impl Machine {
                     self.check_now(now, &mut out);
                 }
             }
-            Input::Release => {
-                if self.phase != LinkPhase::Online && self.phase != LinkPhase::Off {
-                    self.released = true;
-                }
-            }
+            Input::Release => match self.phase {
+                LinkPhase::Off => {}
+                // связь уже открыта, замороженные ждут второго ответа: отпустить их, следующий обрыв заморозит снова
+                LinkPhase::Online => (self.danger, self.samples) = (Danger::None, 0),
+                _ => self.released = true,
+            },
             Input::Tick { activity } => {
                 self.activity = activity;
                 // программы появились: не ждать конца редкой паузы
