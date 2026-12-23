@@ -147,6 +147,16 @@ pub fn restart_app(id: &str) -> Result<String, String> {
     }
 }
 
+/// Закрывает программу так же, как перед перезапуском. Незапущенная — уже закрыта.
+pub fn close_app(id: &str) -> Result<(), String> {
+    let app = known_app(id)?;
+    kill(&Snapshot::take().of(app));
+    if Snapshot::take().runs(app) {
+        return Err(format!("Не удалось закрыть {}. Закройте её вручную.", app.name));
+    }
+    Ok(())
+}
+
 /// Открывает программу: её exe, если он найден, иначе через меню «Пуск».
 pub fn launch_app(id: &str) -> Result<String, String> {
     let app = known_app(id)?;

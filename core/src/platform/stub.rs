@@ -67,6 +67,9 @@ pub(crate) fn env_batch() -> EnvBatch {
     EnvBatch
 }
 pub(crate) fn flush_env_notify(_max: Duration) {}
+pub fn close_app(_id: &str) -> Result<(), String> {
+    Ok(())
+}
 pub fn restart_app(_id: &str) -> Result<String, String> {
     Ok("перезапуск есть только в Windows".into())
 }

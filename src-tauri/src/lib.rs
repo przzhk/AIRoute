@@ -73,6 +73,7 @@ pub fn run() {
             commands::diag::ui_ready,
             commands::diag::ui_error,
             commands::apps::restart_app,
+            commands::apps::close_apps,
             commands::apps::launch_app,
             commands::apps::get_app_icons,
             commands::apps::get_installed_apps,
