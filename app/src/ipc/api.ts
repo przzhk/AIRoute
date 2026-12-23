@@ -22,6 +22,8 @@ export const api = {
     restartApp: (id: string) => invoke<string>("restart_app", { id }),
     launchApp: (id: string) => invoke<string>("launch_app", { id }),
     turnOff: () => invoke<Result>("turn_off"),
+    /** Закрыть открытые программы перед выключением. Команды в программе пока нет: добавить вместе со слиянием. */
+    closeApps: (ids: string[]) => invoke<string>("close_apps", { ids }),
     openLog: () => invoke<void>("open_log"),
     openDir: () => invoke<void>("open_dir"),
     exportSettings: (path: string, withPasswords: boolean) => invoke<string>("export_settings", { path, withPasswords }),

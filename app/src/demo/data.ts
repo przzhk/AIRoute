@@ -35,12 +35,15 @@ export const events = (now: number): LinkEvent[] => [
 export const latency = (now: number): LatencyPoint[] =>
     Array.from({ length: 120 }, (_, i) => [now - (119 - i) * 5000, Math.round(84 + 11 * Math.sin(i / 3.1) + 7 * Math.sin(i / 1.7) + (i === 77 ? 70 : 0))]);
 
+// счётчики растут со временем у Claude и ChatGPT: по ним на схеме бегут капсулы
+const grown = (now: number, step: number) => (Math.floor(now / 1000) % 100_000) * step;
+
 export const stats = (now: number): Stats => ({
     active: 3, total_up: 4_200_000, total_down: 61_000_000,
     hosts: [
-        { host: "claude.ai", up: 2_100_000, down: 33_000_000, conns: 41, errors: 0 },
+        { host: "claude.ai", up: 2_100_000 + grown(now, 300), down: 33_000_000 + grown(now, 900), conns: 41, errors: 0 },
         { host: "api.anthropic.com", up: 1_400_000, down: 18_000_000, conns: 22, errors: 0 },
-        { host: "chatgpt.com", up: 700_000, down: 10_000_000, conns: 17, errors: 1 },
+        { host: "chatgpt.com", up: 700_000 + grown(now, 200), down: 10_000_000 + grown(now, 700), conns: 17, errors: 1 },
     ],
     log: [
         { ts: now - 3000, host: "claude.ai", via: "Нидерланды", up: 3200, down: 48_000, ms: 82, error: null },

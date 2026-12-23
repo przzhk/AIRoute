@@ -78,7 +78,8 @@ export function installDemo() {
         get_latency: () => latency(Date.now()),
         get_events: () => events(Date.now()),
         get_stats: () => stats(Date.now()),
-        get_app_icons: () => ({}),
+        // настоящих значков в обычном браузере нет; скрипт снимков может подложить свои в window.__icons
+        get_app_icons: () => (window as unknown as { __icons?: Record<string, string> }).__icons ?? {},
         get_installed_apps: () => start.installed,
         route_of: (a) => routeOf(a.address),
         run_checks: () => wait(900).then(() => checks(params.get("checks"))),
@@ -110,6 +111,12 @@ export function installDemo() {
         set_extra_domains: (a) => result({ extraDomains: a.text }, ["Список сохранён"]),
         turn_off: () => { power(false); return result(); },
         retry_link: () => { phase("checking"); wait(1200).then(() => phase("online")); },
+        close_apps: (a) => {
+            const ids = (a as { ids: string[] }).ids;
+            state = { ...state, apps: state.apps.map((x) => (ids.includes(x.id) ? { ...x, running: false } : x)) };
+            send();
+            return "Программы закрыты";
+        },
         release_frozen: () => result({ guard: { ...state.guard, released: true, frozen: [] } }),
         install_tool: (a) => install(a.tool),
         cancel_install: (a) => { installs.set(a.tool, true); },

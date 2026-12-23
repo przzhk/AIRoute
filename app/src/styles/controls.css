@@ -18,6 +18,7 @@
 .btn[aria-busy] .spin{position:absolute;left:50%;top:50%;margin:-7px 0 0 -7px}
 .btns{display:flex;align-items:center;gap:10px;margin-top:22px}
 .btns.end{justify-content:flex-end;margin-top:14px}
+.btns.wrap{flex-wrap:wrap}
 .link{color:var(--text);font-weight:600;text-decoration:underline;text-decoration-color:var(--line-2);text-underline-offset:3px;border-radius:4px;transition:text-decoration-color var(--t-quick) ease}
 .link:disabled{color:var(--faint);text-decoration:none}
 .link.quiet{color:var(--soft);text-decoration:none}
