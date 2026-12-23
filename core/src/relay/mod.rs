@@ -1,14 +1,17 @@
 //! Локальный релей: HTTP-прокси на 127.0.0.1 без пароля, который передаёт
 //! соединения вышестоящему прокси с логином и паролем и отдаёт /proxy.pac.
 
+mod gate;
 mod guard;
 mod local;
 mod server;
 mod streams;
 mod upstream;
 
+pub use gate::{Gate, GateState, Report, HOLD};
 pub use guard::stand_in;
 pub use local::{guard_serves, relay_alive, request_quit};
+pub(crate) use upstream::tls;
 pub use upstream::{open_tunnel, Stream, RELAY_UA};
 
 use crate::config::{config_path, Config, ProxyEntry};
@@ -62,6 +65,8 @@ pub struct Relay {
     pub stats: Arc<crate::stats::Stats>,
     /// Локальные порты sing-box для прокси vless: id -> порт.
     pub vless_ports: Ports,
+    /// Пускать ли соединения с сервисами ИИ. Без связи заслонка всегда открыта.
+    pub gate: Arc<Gate>,
 }
 
 impl Relay {
@@ -76,6 +81,7 @@ impl Relay {
             pac_only: false,
             stats: Default::default(),
             vless_ports: Default::default(),
+            gate: Default::default(),
         }
     }
 
@@ -98,7 +104,12 @@ impl Relay {
             match upstream::open(&e.proxy, &self.vless_ports, &e.id, target, wait.saturating_sub(started.elapsed())).await {
                 Ok(s) => {
                     if i > 0 {
+                        // страна запасного ещё не проверена: до проверки соединения с сервисами ИИ ждут
+                        if self.gate.guarded() {
+                            self.gate.set(GateState::Hold);
+                        }
                         self.switch_active(&order[0].id, &e.id).await;
+                        self.gate.report(Report::Switched);
                     }
                     return Ok((s, (*e).clone()));
                 }
@@ -109,6 +120,10 @@ impl Relay {
                     last = err;
                 }
             }
+        }
+        // без прокси проверять нечего
+        if !order.is_empty() {
+            self.gate.report(Report::Failure);
         }
         Err(last)
     }
@@ -171,12 +186,18 @@ impl Relay {
 }
 
 /// Решает, можно ли переключиться на запасной прокси, и переключает в переданной копии настроек.
+/// Выбранный человеком прокси запоминается, чтобы программа вернулась на него, когда он оживёт.
 pub fn switch_target(c: &mut Config, was: &str, id: &str) -> bool {
     let current = c.active_proxy().map(|e| e.id.clone()).unwrap_or_default();
     if current != was || current == id || !c.proxies.iter().any(|e| e.id == id) {
         return false;
     }
     c.active = id.to_string();
+    if c.home_proxy.is_empty() {
+        c.home_proxy = current;
+    } else if c.home_proxy == id {
+        c.home_proxy.clear();
+    }
     true
 }
 

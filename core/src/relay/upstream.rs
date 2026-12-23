@@ -110,6 +110,13 @@ fn tls_config() -> Arc<ClientConfig> {
         .clone()
 }
 
+/// TLS поверх открытого туннеля: так связь спрашивает службы о стране.
+pub(crate) async fn tls(stream: Box<dyn Stream>, host: &str) -> Result<Box<dyn Stream>, String> {
+    let name = ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
+    let tls = tokio_rustls::TlsConnector::from(tls_config()).connect(name, stream).await;
+    Ok(Box::new(tls.map_err(|e| e.to_string())?))
+}
+
 /// Соединение до вышестоящего прокси (с TLS, если он https://).
 async fn dial(p: &Proxy) -> Result<Box<dyn Stream>, TunnelError> {
     let unreachable = |e: std::io::Error| TunnelError::Other(format!("нет связи с прокси {}: {e}", p.addr()));

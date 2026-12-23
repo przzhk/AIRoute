@@ -1,0 +1,717 @@
+//! Состояния связи. Здесь только решения: на входе то, что случилось, и текущее время, на выходе — что спросить,
+//! что записать и что сказать человеку; заслонка и заморозка следуют из состояния. Ни сети, ни часов, ни Windows.
+
+use super::country::{is_blocked, Verdict};
+use super::{backoff, EventKind, LinkPhase, LinkView};
+use crate::relay::GateState;
+use std::collections::HashMap;
+
+/// Все сроки, мс.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    /// Проверка живости, пока всё хорошо.
+    pub live: i64,
+    /// Проверка страны, пока программы ходят к сервисам ИИ, и пока не ходят. Бюджет — около 20 МБ в месяц.
+    pub geo_active: i64,
+    pub geo_idle: i64,
+    /// Повтор, когда службы не назвали страну.
+    pub geo_unknown: i64,
+    /// Пауза после смены сети и после сна: сеть должна успеть подняться.
+    pub settle: i64,
+    /// Проверка выбранного прокси, пока работает запасной, и сколько он должен отвечать без перебоев.
+    pub home: i64,
+    pub home_steady: i64,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing { live: 3_000, geo_active: 120_000, geo_idle: 600_000, geo_unknown: 30_000, settle: 500, home: 30_000, home_steady: 60_000 }
+    }
+}
+
+/// Что выбрано в настройках.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Setup {
+    /// Главный выключатель включён и есть прокси.
+    pub enabled: bool,
+    pub protect: bool,
+    pub freeze: bool,
+    /// Отличает один прокси от другого: id и адрес.
+    pub proxy: String,
+    pub name: String,
+    /// Есть запасные, и переход на них разрешён.
+    pub backups: bool,
+    /// Название выбранного прокси, пока работает запасной.
+    pub home: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    Setup(Setup),
+    /// None — релей работает, Some — почему нет.
+    Relay(Option<String>),
+    /// Итог проверки живости (после второй, независимой пробы).
+    Alive { epoch: u64, result: Result<(), String> },
+    /// Первая проба не ответила: идёт вторая, новые соединения пока подождут.
+    Doubt { epoch: u64 },
+    /// Итог опроса о стране. `full` — спрашивали всех.
+    Geo { epoch: u64, full: bool, verdict: Verdict },
+    /// Настоящее соединение через прокси не открылось.
+    Suspicion,
+    /// Релей сам перешёл на запасной или это сделала связь; название нового.
+    Switched(String),
+    /// Ни один запасной не подошёл.
+    NoBackup { epoch: u64 },
+    /// Как ответил выбранный прокси, пока работает запасной.
+    Home { epoch: u64, ok: bool },
+    Network { up: bool },
+    Suspend,
+    Resume,
+    Retry,
+    /// Проверить сейчас (ручная проверка и автопроверка).
+    Recheck,
+    Release,
+    /// Подошло время. `active` — через релей недавно ходили к сервисам ИИ.
+    Tick { active: bool },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Do {
+    Live { epoch: u64 },
+    /// `full` — спросить всех; `again` — переспрос после разногласий.
+    Geo { epoch: u64, full: bool, again: bool },
+    /// Найти рабочий запасной и перейти на него.
+    Backups { epoch: u64 },
+    CheckHome { epoch: u64 },
+    ReturnHome,
+    Event(EventKind, String),
+    Notify(String, String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    Lost,
+    Blocked,
+}
+
+/// С какой по счёту неудачной попытки говорить человеку: секундный перебой этого не стоит, а после сна сети
+/// нужно время.
+const TELL_AT: u32 = 2;
+/// Сколько верить, что компьютер засыпает, если он всё ещё работает и о пробуждении не сообщили.
+const ASLEEP_AT_MOST: i64 = 60_000;
+const TELL_AT_AFTER_WAKE: u32 = 4;
+
+#[derive(Default)]
+pub struct Machine {
+    timing: Timing,
+    setup: Setup,
+    phase: LinkPhase,
+    since: i64,
+    reason: String,
+    attempt: u32,
+    next_try_at: Option<i64>,
+    /// Растёт, когда прежние ответы больше не годятся: другой прокси, другая сеть, сон.
+    epoch: u64,
+    relay_down: Option<String>,
+    offline: bool,
+    suspended: bool,
+    /// Идёт первая проверка после сна: программы остаются замороженными до её конца.
+    woke: bool,
+    released: bool,
+    frozen: bool,
+    doubt: bool,
+    alive: bool,
+    /// Службы промолчали, а жив ли прокси, ещё не известно.
+    silent: bool,
+    again: bool,
+    live_busy: bool,
+    geo_busy: bool,
+    backups_busy: bool,
+    home_busy: bool,
+    next_live: Option<i64>,
+    last_geo: i64,
+    geo_at: Option<i64>,
+    next_home: i64,
+    home_streak: u32,
+    home_first: i64,
+    last_suspicion: i64,
+    active: bool,
+    /// Страна выхода сейчас; пусто — не известна.
+    country: String,
+    /// Последняя подтверждённая страна каждого прокси.
+    confirmed: HashMap<String, String>,
+    told: Option<Told>,
+    /// Связь падала: при восстановлении это стоит записать.
+    broken: bool,
+    jitter: u64,
+}
+
+impl Machine {
+    /// `seed` — для разброса пауз между попытками; 0 — без разброса.
+    pub fn new(timing: Timing, now: i64, seed: u64) -> Self {
+        Machine { timing, since: now, jitter: seed, ..Default::default() }
+    }
+
+    pub fn phase(&self) -> LinkPhase {
+        self.phase
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn country(&self) -> &str {
+        &self.country
+    }
+
+    pub fn released(&self) -> bool {
+        self.released
+    }
+
+    pub fn view(&self) -> LinkView {
+        LinkView {
+            phase: self.phase,
+            since: self.since,
+            reason: self.reason.clone(),
+            attempt: self.attempt,
+            next_try_at: self.next_try_at,
+            on_backup: self.phase != LinkPhase::Off && self.setup.home.is_some(),
+        }
+    }
+
+    fn guarding(&self) -> bool {
+        self.setup.enabled && self.setup.protect
+    }
+
+    /// Пускать ли соединения с сервисами ИИ.
+    pub fn gate(&self) -> GateState {
+        use LinkPhase::*;
+        if !self.guarding() {
+            return GateState::Open;
+        }
+        if self.suspended {
+            return GateState::Shut;
+        }
+        match self.phase {
+            Off => GateState::Open,
+            Starting | Checking => GateState::Hold,
+            Online if self.doubt => GateState::Hold,
+            Online => GateState::Open,
+            Reconnecting | Offline | Blocked => GateState::Shut,
+        }
+    }
+
+    /// Должны ли программы быть заморожены.
+    pub fn frozen(&self) -> bool {
+        self.frozen
+    }
+
+    fn settle_frozen(&mut self) {
+        use LinkPhase::*;
+        let allowed = self.guarding() && self.setup.freeze && !self.released;
+        self.frozen = allowed
+            && match self.phase {
+                Reconnecting | Offline | Blocked => true,
+                // пока проверяем, всё остаётся как было; после сна — замороженным
+                Checking => self.woke || self.frozen,
+                Off | Starting | Online => false,
+            };
+    }
+
+    /// Можно ли сейчас что-то спрашивать.
+    fn able(&self) -> bool {
+        self.phase != LinkPhase::Off && !self.suspended && self.relay_down.is_none()
+    }
+
+    /// Когда звать `Tick`, если раньше ничего не случится.
+    pub fn deadline(&self) -> Option<i64> {
+        use LinkPhase::*;
+        // о пробуждении могут не известить: раз код выполняется, компьютер не спит
+        if self.suspended && self.phase != Off {
+            return Some(self.since + ASLEEP_AT_MOST);
+        }
+        if !self.able() {
+            return None;
+        }
+        let waiting = |busy: bool, at: Option<i64>| at.filter(|_| !busy);
+        let times = match self.phase {
+            Online => [
+                waiting(self.live_busy, self.next_live),
+                waiting(self.geo_busy, Some(self.geo_due())),
+                waiting(self.home_busy || self.setup.home.is_none(), Some(self.next_home)),
+            ],
+            Starting | Checking => [waiting(self.live_busy, self.next_live), waiting(self.geo_busy, self.geo_at), None],
+            Reconnecting | Offline | Blocked => [waiting(self.live_busy || self.geo_busy, self.next_try_at), None, None],
+            Off => [None; 3],
+        };
+        times.into_iter().flatten().min()
+    }
+
+    fn geo_due(&self) -> i64 {
+        if let Some(at) = self.geo_at {
+            return at;
+        }
+        self.last_geo + if self.active { self.timing.geo_active } else { self.timing.geo_idle }
+    }
+
+    pub fn step(&mut self, now: i64, input: Input) -> Vec<Do> {
+        let mut out = vec![];
+        match input {
+            Input::Setup(setup) => self.setup_changed(now, setup, &mut out),
+            Input::Relay(down) => self.relay(now, down, &mut out),
+            Input::Alive { epoch, result } if epoch == self.epoch => {
+                self.live_busy = false;
+                self.alive_result(now, result, &mut out);
+            }
+            Input::Doubt { epoch } if epoch == self.epoch => self.doubt = self.phase == LinkPhase::Online,
+            Input::Geo { epoch, full, verdict } if epoch == self.epoch => {
+                self.geo_busy = false;
+                self.geo_result(now, full, verdict, &mut out);
+            }
+            // поиск запасного один: его конец важен, даже если прокси или сеть уже другие
+            Input::NoBackup { .. } => self.backups_busy = false,
+            Input::Home { epoch, ok } if epoch == self.epoch => {
+                self.home_busy = false;
+                self.home_result(now, ok, &mut out);
+            }
+            // ответы прежнего прокси или прежней сети
+            Input::Alive { .. } | Input::Doubt { .. } | Input::Geo { .. } | Input::Home { .. } => {}
+            Input::Suspicion => {
+                if self.phase == LinkPhase::Online && self.able() && now - self.last_suspicion >= 1_000 {
+                    self.last_suspicion = now;
+                    self.live(&mut out);
+                }
+            }
+            Input::Switched(name) => {
+                // это уведомление заменяет «не отвечает» и последующее «снова работает»
+                self.told = None;
+                if self.setup.enabled {
+                    out.push(Do::Event(EventKind::Switched, format!("Переключился на запасной прокси «{name}»")));
+                    out.push(Do::Notify("Переключился на запасной прокси".into(), format!("Теперь работает «{name}».")));
+                }
+            }
+            Input::Network { up } => self.network(now, up, &mut out),
+            Input::Suspend => self.suspend(now),
+            Input::Resume => self.resume(now, &mut out),
+            Input::Retry => {
+                if self.able() {
+                    self.attempt = 0;
+                    self.check_now(now, &mut out);
+                }
+            }
+            Input::Recheck => {
+                if self.able() {
+                    self.check_now(now, &mut out);
+                }
+            }
+            Input::Release => {
+                if self.phase != LinkPhase::Online && self.phase != LinkPhase::Off {
+                    self.released = true;
+                }
+            }
+            Input::Tick { active } => {
+                self.active = active;
+                self.due(now, &mut out);
+            }
+        }
+        self.settle_frozen();
+        out
+    }
+
+    fn enter(&mut self, now: i64, phase: LinkPhase, reason: impl Into<String>) {
+        if self.phase != phase {
+            self.phase = phase;
+            self.since = now;
+        }
+        self.reason = reason.into();
+        if !matches!(phase, LinkPhase::Reconnecting | LinkPhase::Offline | LinkPhase::Blocked) {
+            self.next_try_at = None;
+        }
+    }
+
+    /// Прежние ответы и начатые проверки больше не считаются.
+    fn forget(&mut self) {
+        self.epoch += 1;
+        self.live_busy = false;
+        self.geo_busy = false;
+        self.backups_busy = false;
+        self.home_busy = false;
+        self.alive = false;
+        self.silent = false;
+        self.again = false;
+        self.doubt = false;
+        self.next_live = None;
+        self.geo_at = None;
+        self.home_streak = 0;
+    }
+
+    fn live(&mut self, out: &mut Vec<Do>) {
+        if !self.live_busy {
+            self.live_busy = true;
+            self.next_live = None;
+            out.push(Do::Live { epoch: self.epoch });
+        }
+    }
+
+    fn geo(&mut self, full: bool, out: &mut Vec<Do>) {
+        if !self.geo_busy {
+            self.geo_busy = true;
+            self.geo_at = None;
+            out.push(Do::Geo { epoch: self.epoch, full, again: self.again });
+        }
+    }
+
+    fn check_now(&mut self, now: i64, out: &mut Vec<Do>) {
+        if self.next_try_at.is_some() {
+            self.next_try_at = Some(now);
+        }
+        self.live(out);
+        // пока прокси молчит, о стране спрашивать нечего
+        if !matches!(self.phase, LinkPhase::Reconnecting | LinkPhase::Offline) {
+            self.geo(true, out);
+        }
+    }
+
+    /// Начать проверку заново: сразу или через `delay`.
+    fn verify(&mut self, now: i64, reason: &str, delay: i64, out: &mut Vec<Do>) {
+        self.forget();
+        let phase = if matches!(self.phase, LinkPhase::Off | LinkPhase::Starting) { LinkPhase::Starting } else { LinkPhase::Checking };
+        self.enter(now, phase, reason);
+        if delay > 0 {
+            self.next_live = Some(now + delay);
+            self.geo_at = Some(now + delay);
+        } else if self.able() {
+            self.live(out);
+            self.geo(true, out);
+        }
+    }
+
+    fn setup_changed(&mut self, now: i64, setup: Setup, out: &mut Vec<Do>) {
+        let was = std::mem::replace(&mut self.setup, setup);
+        if !self.setup.enabled {
+            if self.phase != LinkPhase::Off {
+                self.forget();
+                self.enter(now, LinkPhase::Off, "");
+                self.attempt = 0;
+                self.country.clear();
+                (self.woke, self.released, self.broken, self.told) = (false, false, false, None);
+            }
+        } else if self.phase == LinkPhase::Off {
+            self.attempt = 0;
+            self.verify(now, "", 0, out);
+        } else if was.proxy != self.setup.proxy {
+            self.attempt = 0;
+            self.country.clear();
+            self.verify(now, "Проверяю другой прокси", 0, out);
+        }
+    }
+
+    fn relay(&mut self, now: i64, down: Option<String>, out: &mut Vec<Do>) {
+        let was_down = self.relay_down.is_some();
+        self.relay_down = down;
+        if self.phase == LinkPhase::Off {
+            return;
+        }
+        if let Some(why) = self.relay_down.clone() {
+            self.forget();
+            self.enter(now, LinkPhase::Starting, format!("Локальный релей не работает, запускаю заново: {why}"));
+        } else if was_down {
+            self.verify(now, "", 0, out);
+        }
+    }
+
+    fn alive_result(&mut self, now: i64, result: Result<(), String>, out: &mut Vec<Do>) {
+        use LinkPhase::*;
+        self.doubt = false;
+        match result {
+            Ok(()) => {
+                self.alive = true;
+                match self.phase {
+                    Online => self.next_live = Some(now + self.timing.live),
+                    Reconnecting | Offline => {
+                        self.enter(now, Checking, "Прокси отвечает, проверяю страну");
+                        self.geo(true, out);
+                    }
+                    Checking | Starting => {
+                        if self.silent {
+                            self.unknown(now, out);
+                        } else {
+                            self.geo(true, out);
+                        }
+                    }
+                    Blocked | Off => {}
+                }
+            }
+            Err(why) => self.lost(now, &why, out),
+        }
+    }
+
+    /// Прокси не отвечает.
+    fn lost(&mut self, now: i64, why: &str, out: &mut Vec<Do>) {
+        if matches!(self.phase, LinkPhase::Off) {
+            return;
+        }
+        let fresh = !matches!(self.phase, LinkPhase::Reconnecting | LinkPhase::Offline);
+        // ответы, заказанные до обрыва (страна, выбранный прокси), больше не годятся
+        self.epoch += 1;
+        (self.geo_busy, self.home_busy, self.again) = (false, false, false);
+        self.geo_at = None;
+        self.attempt += 1;
+        self.alive = false;
+        self.silent = false;
+        let phase = if self.offline { LinkPhase::Offline } else { LinkPhase::Reconnecting };
+        let reason = if self.offline { "Нет сети".to_string() } else { format!("Прокси не отвечает: {why}") };
+        self.enter(now, phase, reason.clone());
+        self.next_try_at = Some(now + self.pause(self.attempt));
+        if fresh {
+            self.broken = true;
+            out.push(Do::Event(EventKind::Lost, reason));
+        }
+        let tell_at = if self.woke { TELL_AT_AFTER_WAKE } else { TELL_AT };
+        if self.attempt >= tell_at {
+            self.tell_lost(out);
+        }
+        self.try_backups(out);
+    }
+
+    fn tell_lost(&mut self, out: &mut Vec<Do>) {
+        if self.told == Some(Told::Lost) {
+            return;
+        }
+        self.told = Some(Told::Lost);
+        let title = if self.offline { "Нет сети" } else { "Прокси не отвечает" };
+        let body = if self.setup.protect { "Сервисы ИИ закрыты, пока связь не вернётся." } else { "AIRoute пробует подключиться снова." };
+        out.push(Do::Notify(title.into(), body.into()));
+    }
+
+    fn try_backups(&mut self, out: &mut Vec<Do>) {
+        if self.setup.backups && !self.offline && !self.backups_busy {
+            self.backups_busy = true;
+            out.push(Do::Backups { epoch: self.epoch });
+        }
+    }
+
+    fn pause(&mut self, attempt: u32) -> i64 {
+        let base = backoff(attempt).as_millis() as i64;
+        if self.jitter == 0 {
+            return base;
+        }
+        // xorshift: разброс ±10 %, чтобы попытки не шли строем
+        self.jitter ^= self.jitter << 13;
+        self.jitter ^= self.jitter >> 7;
+        self.jitter ^= self.jitter << 17;
+        base * (900 + (self.jitter % 201) as i64) / 1000
+    }
+
+    fn geo_result(&mut self, now: i64, full: bool, verdict: Verdict, out: &mut Vec<Do>) {
+        if self.phase == LinkPhase::Off {
+            return;
+        }
+        self.last_geo = now;
+        match verdict {
+            // пока закрыто, спрашивают дёшево; открывать по одному ответу нельзя: пусть подтвердят все
+            Verdict::Allowed(_) if !full && self.phase == LinkPhase::Blocked => self.geo(true, out),
+            Verdict::Allowed(country) => {
+                self.again = false;
+                self.allowed(now, country, out);
+            }
+            Verdict::Blocked(country) => {
+                self.again = false;
+                self.blocked(now, country, out);
+            }
+            Verdict::Unsettled => {
+                self.again = true;
+                if self.phase == LinkPhase::Online {
+                    self.enter(now, LinkPhase::Checking, "Службы называют разные страны, спрашиваю ещё раз");
+                }
+                self.geo(true, out);
+            }
+            // дешёвый вопрос остался без ответа: спросить всех
+            Verdict::Silent if !full => self.geo(true, out),
+            Verdict::Silent if self.phase == LinkPhase::Blocked => self.blocked(now, self.country.clone(), out),
+            Verdict::Silent => {
+                self.silent = true;
+                if self.phase == LinkPhase::Online || self.alive {
+                    self.unknown(now, out);
+                }
+            }
+        }
+    }
+
+    /// Службы молчат, а прокси открывает туннели: верим последней подтверждённой стране этого прокси.
+    fn unknown(&mut self, now: i64, out: &mut Vec<Do>) {
+        self.silent = false;
+        match self.confirmed.get(&self.setup.proxy).cloned() {
+            Some(country) if is_blocked(&country) => self.blocked(now, country, out),
+            Some(country) => self.allowed(now, country, out),
+            None => {
+                self.country.clear();
+                self.online(now, "Прокси работает, но службы не назвали страну выхода".into(), out);
+                self.geo_at = Some(now + self.timing.geo_unknown);
+            }
+        }
+    }
+
+    fn allowed(&mut self, now: i64, country: String, out: &mut Vec<Do>) {
+        let before = std::mem::replace(&mut self.country, country.clone());
+        self.confirmed.insert(self.setup.proxy.clone(), country.clone());
+        if self.phase == LinkPhase::Online && !before.is_empty() && before != country {
+            out.push(Do::Notify("Сменилась страна прокси".into(), format!("Было {before}, стало {country}.")));
+        }
+        self.online(now, String::new(), out);
+    }
+
+    fn online(&mut self, now: i64, warning: String, out: &mut Vec<Do>) {
+        let entered = self.phase != LinkPhase::Online;
+        self.enter(now, LinkPhase::Online, warning);
+        self.alive = true;
+        if !entered {
+            return;
+        }
+        self.attempt = 0;
+        (self.woke, self.released, self.doubt) = (false, false, false);
+        self.next_live = Some(now + self.timing.live);
+        self.next_home = now;
+        if std::mem::take(&mut self.broken) {
+            let place = if self.country.is_empty() { String::new() } else { format!(", страна {}", self.country) };
+            out.push(Do::Event(EventKind::Back, format!("Связь восстановлена{place}")));
+        }
+        if self.told.take().is_some() {
+            let body = if self.country.is_empty() { "Связь восстановлена.".to_string() } else { format!("Страна IP: {}", self.country) };
+            out.push(Do::Notify("Прокси снова работает".into(), body));
+        }
+    }
+
+    fn blocked(&mut self, now: i64, country: String, out: &mut Vec<Do>) {
+        let fresh = self.phase != LinkPhase::Blocked;
+        self.confirmed.insert(self.setup.proxy.clone(), country.clone());
+        self.country = country.clone();
+        self.doubt = false;
+        self.woke = false;
+        self.attempt += 1;
+        let reason = format!("Прокси выходит в стране {country}: Claude, ChatGPT и Google там не работают");
+        self.enter(now, LinkPhase::Blocked, reason.clone());
+        self.next_try_at = Some(now + self.pause(self.attempt));
+        if fresh {
+            self.broken = true;
+            out.push(Do::Event(EventKind::Blocked, reason));
+        }
+        if self.told != Some(Told::Blocked) {
+            self.told = Some(Told::Blocked);
+            let tail = if self.setup.protect { " Сервисы ИИ закрыты." } else { "" };
+            out.push(Do::Notify("Страна прокси не подходит".into(), format!("{country}: Claude, ChatGPT и Google там не работают.{tail}")));
+        }
+        // запасной в неподходящей стране опрашивается всеми службами: чем дольше не везёт, тем реже его искать
+        if self.attempt <= 6 || self.attempt.is_multiple_of(10) {
+            self.try_backups(out);
+        }
+    }
+
+    fn home_result(&mut self, now: i64, ok: bool, out: &mut Vec<Do>) {
+        self.next_home = now + self.timing.home;
+        if !ok {
+            self.home_streak = 0;
+            return;
+        }
+        if self.home_streak == 0 {
+            self.home_first = now;
+        }
+        self.home_streak += 1;
+        if let Some(name) = self.setup.home.clone() {
+            if self.home_streak >= 3 && now - self.home_first >= self.timing.home_steady {
+                self.home_streak = 0;
+                out.push(Do::Event(EventKind::Returned, format!("Вернулся на прокси «{name}»")));
+                out.push(Do::ReturnHome);
+            }
+        }
+    }
+
+    fn network(&mut self, now: i64, up: bool, out: &mut Vec<Do>) {
+        self.offline = !up;
+        if self.phase == LinkPhase::Off || self.suspended {
+            return;
+        }
+        // Windows присылает несколько извещений подряд: запись в журнале одна
+        if up && self.phase != LinkPhase::Checking {
+            out.push(Do::Event(EventKind::Network, "Сменилась сеть, проверяю связь".into()));
+        }
+        self.attempt = 0;
+        // прокси в своей сети может отвечать и без пути наружу: решает проверка, без него она не займёт и мига
+        let (reason, delay) = if up { ("Сменилась сеть, проверяю связь", self.timing.settle) } else { ("Нет пути в сеть, проверяю связь", 0) };
+        self.verify(now, reason, delay, out);
+    }
+
+    fn suspend(&mut self, now: i64) {
+        self.suspended = true;
+        if self.phase == LinkPhase::Off {
+            return;
+        }
+        self.forget();
+        self.woke = true;
+        self.enter(now, LinkPhase::Checking, "Компьютер засыпает");
+        self.since = now;
+    }
+
+    fn resume(&mut self, now: i64, out: &mut Vec<Do>) {
+        // об одном пробуждении могли известить дважды (часы и Windows)
+        if !self.suspended && self.woke {
+            return;
+        }
+        self.suspended = false;
+        if self.phase == LinkPhase::Off {
+            return;
+        }
+        // о сне могли не известить: всё равно сначала проверка, потом программы
+        self.woke = true;
+        self.attempt = 0;
+        out.push(Do::Event(EventKind::Wake, "Компьютер проснулся, проверяю связь".into()));
+        self.verify(now, "Компьютер проснулся, проверяю связь", self.timing.settle, out);
+    }
+
+    fn due(&mut self, now: i64, out: &mut Vec<Do>) {
+        use LinkPhase::*;
+        if self.suspended && self.phase != Off && now >= self.since + ASLEEP_AT_MOST {
+            self.resume(now, out);
+        }
+        if !self.able() {
+            return;
+        }
+        let due = |at: Option<i64>| at.is_some_and(|at| now >= at);
+        match self.phase {
+            Online => {
+                if due(self.next_live) {
+                    self.live(out);
+                }
+                if now >= self.geo_due() {
+                    // редкий дешёвый вопрос службе на адресе сервиса ИИ; после молчания — всем
+                    let full = self.geo_at.is_some();
+                    self.geo(full, out);
+                }
+                if self.setup.home.is_some() && now >= self.next_home && !self.home_busy {
+                    self.home_busy = true;
+                    out.push(Do::CheckHome { epoch: self.epoch });
+                }
+            }
+            Starting | Checking => {
+                if due(self.next_live) {
+                    self.live(out);
+                }
+                if due(self.geo_at) {
+                    self.geo(true, out);
+                }
+            }
+            Reconnecting | Offline => {
+                if due(self.next_try_at) && !self.live_busy {
+                    self.live(out);
+                }
+            }
+            Blocked => {
+                if due(self.next_try_at) && !self.geo_busy {
+                    self.live(out);
+                    self.geo(false, out);
+                }
+            }
+            Off => {}
+        }
+    }
+}

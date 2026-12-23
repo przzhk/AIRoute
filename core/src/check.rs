@@ -74,8 +74,14 @@ const PROBES: [Probe; 4] = [
 
 /// HTTP-клиент, который ходит через наш релей (а значит через активный прокси с запасными).
 pub fn client_via_relay(port: u16, timeout: Duration) -> reqwest::Client {
+    let mut proxy = reqwest::Proxy::all(relay_url(port)).unwrap();
+    // по токену релей узнаёт проверки самой программы и пропускает их, даже когда сервисы ИИ для всех закрыты
+    let token = Config::load().map(|c| c.token).unwrap_or_default();
+    if !token.is_empty() {
+        proxy = proxy.basic_auth("airoute", &token);
+    }
     reqwest::Client::builder()
-        .proxy(reqwest::Proxy::all(relay_url(port)).unwrap())
+        .proxy(proxy)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("Mozilla/5.0 (AIRoute)")
         .timeout(timeout)

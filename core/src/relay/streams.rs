@@ -1,6 +1,7 @@
 //! Пересылка байтов между клиентом и прокси.
 
 use super::upstream::Stream;
+use std::future::Future;
 use std::io::Result;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -23,13 +24,19 @@ fn next_size(size: usize, got: usize) -> usize {
     }
 }
 
-/// Гоняет байты в обе стороны, пока обе не закончатся или одна не оборвётся. Возвращает, сколько отдал
-/// клиент и сколько получил: считается и то, что прошло до обрыва.
-pub(super) async fn copy_both(client: &mut TcpStream, up: Box<dyn Stream>) -> (u64, u64) {
+/// Гоняет байты в обе стороны, пока обе не закончатся, одна не оборвётся или не наступит `stop`. Возвращает, сколько
+/// отдал клиент и сколько получил: считается и то, что прошло до обрыва.
+pub(super) async fn copy_both(client: &mut TcpStream, up: Box<dyn Stream>, stop: impl Future<Output = ()>) -> (u64, u64) {
     let (mut from_client, mut to_client) = client.split();
     let (mut from_up, mut to_up) = tokio::io::split(up);
     let (mut sent, mut received) = (0, 0);
-    let _ = tokio::try_join!(copy(&mut from_client, &mut to_up, &mut sent), copy(&mut from_up, &mut to_client, &mut received));
+    let both = async {
+        let _ = tokio::try_join!(copy(&mut from_client, &mut to_up, &mut sent), copy(&mut from_up, &mut to_client, &mut received));
+    };
+    tokio::select! {
+        _ = both => {}
+        _ = stop => {}
+    }
     (sent, received)
 }
 
@@ -136,7 +143,7 @@ mod tests {
         let mut client = TcpStream::connect(ln.local_addr().unwrap()).await.unwrap();
         let (mut side, _) = ln.accept().await.unwrap();
         let (near, mut site) = tokio::io::duplex(1024);
-        let relay = tokio::spawn(async move { copy_both(&mut side, Box::new(near)).await });
+        let relay = tokio::spawn(async move { copy_both(&mut side, Box::new(near), std::future::pending()).await });
         client.write_all(b"question").await.unwrap();
         client.shutdown().await.unwrap();
         let mut question = Vec::new();

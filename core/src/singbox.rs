@@ -5,6 +5,7 @@
 //! Запуск идёт в отдельном потоке и не держит окно.
 
 use crate::config::{app_dir, ProxyEntry};
+use crate::link::backoff;
 use crate::lock;
 use crate::proxy::Kind;
 use crate::vless::Vless;
@@ -50,6 +51,8 @@ pub type LogFn = Arc<dyn Fn(String) + Send + Sync>;
 const ATTEMPTS: usize = 3;
 /// Сколько ждать готовности SOCKS после запуска.
 const READY_TIMEOUT: Duration = Duration::from_secs(8);
+/// Проработавший дольше считается здоровым: пауза перед следующим запуском снова самая короткая.
+const STEADY: Duration = Duration::from_secs(60);
 
 struct Run {
     /// None — процесс ещё запускается.
@@ -60,6 +63,8 @@ struct Run {
     link: String,
     /// Номер запуска: устаревший поток запуска не запишет свой результат.
     gen: u64,
+    /// Сколько раз подряд процесс падал вскоре после запуска: от этого зависит пауза перед новым.
+    crashes: u32,
 }
 
 struct Inner {
@@ -69,6 +74,7 @@ struct Inner {
     gen: AtomicU64,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     log: Mutex<Option<LogFn>>,
+    on_exit: Mutex<Option<LogFn>>,
     pick_port: Mutex<Box<dyn FnMut() -> Result<u16, String> + Send>>,
 }
 
@@ -107,6 +113,7 @@ impl SingBox {
                 gen: Default::default(),
                 workers: Default::default(),
                 log: Default::default(),
+                on_exit: Default::default(),
                 pick_port: Mutex::new(Box::new(free_port)),
             }),
         }
@@ -115,6 +122,11 @@ impl SingBox {
     /// Куда писать сообщения о запуске (журнал программы).
     pub fn set_log(&self, f: LogFn) {
         *lock(&self.inner.log) = Some(f);
+    }
+
+    /// Вызывается с id прокси, когда его sing-box завершился сам. Новый запустится и без этого.
+    pub fn set_on_exit(&self, f: LogFn) {
+        *lock(&self.inner.on_exit) = Some(f);
     }
 
     /// Для тестов: как выбирать порт.
@@ -189,7 +201,7 @@ impl SingBox {
         let v = crate::vless::parse_vless(&e.proxy.pass).map_err(|err| format!("{}: {err}", e.name))?;
         lock(&ports.failed).remove(&e.id);
         let gen = self.inner.gen.fetch_add(1, Ordering::Relaxed) + 1;
-        runs.insert(e.id.clone(), Run { child: None, port: None, ports: ports.clone(), link: e.proxy.pass.clone(), gen });
+        runs.insert(e.id.clone(), Run { child: None, port: None, ports: ports.clone(), link: e.proxy.pass.clone(), gen, crashes: 0 });
         let (inner, id, name) = (self.inner.clone(), e.id.clone(), e.name.clone());
         let mut workers = lock(&self.inner.workers);
         workers.retain(|w| !w.is_finished());
@@ -342,11 +354,78 @@ enum Outcome {
     Failed(String),
 }
 
+/// Описатель процесса для ожидания: сам Child остаётся в списке запусков, иначе его нельзя было бы остановить.
+#[cfg(windows)]
+type Handle = Option<std::os::windows::io::OwnedHandle>;
+#[cfg(not(windows))]
+type Handle = ();
+
+#[cfg(windows)]
+fn handle_of(child: &Child) -> Handle {
+    use std::os::windows::io::AsHandle;
+    child.as_handle().try_clone_to_owned().ok()
+}
+#[cfg(not(windows))]
+fn handle_of(_: &Child) -> Handle {}
+
+/// Ждёт конца процесса.
+fn wait_exit(inner: &Inner, id: &str, gen: u64, handle: Handle) {
+    #[cfg(windows)]
+    if let Some(handle) = handle {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
+        }
+        // SAFETY: описатель принадлежит этому потоку и жив до конца ожидания
+        unsafe { WaitForSingleObject(handle.as_raw_handle(), u32::MAX) };
+        return;
+    }
+    #[cfg(not(windows))]
+    let () = handle;
+    let running = || {
+        let mut runs = lock(&inner.runs);
+        let child = runs.get_mut(id).filter(|r| r.gen == gen).and_then(|r| r.child.as_mut());
+        child.is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    };
+    while running() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Следит за запущенным sing-box: если он завершился сам, убирает его порт и запускает заново с нарастающей паузой.
+fn supervise(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64, handle: Handle) {
+    let started = Instant::now();
+    wait_exit(&inner, &id, gen, handle);
+    let pause = {
+        let mut runs = lock(&inner.runs);
+        // остановленный нарочно уже вычеркнут из списка
+        let Some(run) = runs.get_mut(&id).filter(|r| r.gen == gen) else { return };
+        let Some(mut child) = run.child.take() else { return };
+        let _ = child.wait();
+        run.port = None;
+        lock(&run.ports).remove(&id);
+        run.crashes = if started.elapsed() > STEADY { 1 } else { run.crashes + 1 };
+        backoff(run.crashes)
+    };
+    log(&inner, format!("sing-box для «{name}» завершился, запускаю снова через {} с", pause.as_secs()));
+    let notify = lock(&inner.on_exit).clone();
+    if let Some(notify) = notify {
+        notify(id.clone());
+    }
+    std::thread::sleep(pause);
+    let runs = lock(&inner.runs);
+    if runs.get(&id).is_some_and(|r| r.gen == gen && r.child.is_none()) {
+        let again = inner.clone();
+        lock(&inner.workers).push(std::thread::spawn(move || start(again, id, name, v, gen)));
+    }
+}
+
 fn start(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64) {
     let mut last = String::new();
     for attempt in 0..ATTEMPTS {
         match try_start(&inner, &id, gen, &v) {
-            Outcome::Ready(child, port) => return publish(&inner, &id, &name, gen, child, port),
+            Outcome::Ready(child, port) => return publish(inner, id, name, v, gen, child, port),
             Outcome::Exited { reason, port_busy } => {
                 last = reason;
                 if !port_busy {
@@ -370,17 +449,19 @@ fn start(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64) {
 }
 
 /// Записывает готовый процесс и его порт. Если прокси за это время удалили или изменили, процесс останавливается.
-fn publish(inner: &Inner, id: &str, name: &str, gen: u64, child: Child, port: u16) {
+fn publish(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64, child: Child, port: u16) {
+    let handle = handle_of(&child);
     let mut runs = lock(&inner.runs);
-    let Some(r) = runs.get_mut(id).filter(|r| r.gen == gen) else {
+    let Some(r) = runs.get_mut(&id).filter(|r| r.gen == gen) else {
         drop(runs);
         return stop_child(Some(child));
     };
     r.child = Some(child);
     r.port = Some(port);
-    lock(&r.ports).insert(id.to_string(), port);
+    lock(&r.ports).insert(id.clone(), port);
     drop(runs);
-    log(inner, format!("sing-box для «{name}» запущен на 127.0.0.1:{port}"));
+    log(&inner, format!("sing-box для «{name}» запущен на 127.0.0.1:{port}"));
+    std::thread::spawn(move || supervise(inner, id, name, v, gen, handle));
 }
 
 fn try_start(inner: &Inner, id: &str, gen: u64, v: &Vless) -> Outcome {

@@ -1,6 +1,30 @@
 //! Что программа знает о связи через прокси. Эти же данные показывают окно и трей (app/src/ipc/types.ts).
 
+//!
+//! `machine` решает, что делать (без времени и сети), `engine` это исполняет: спрашивает прокси и службы, переключает
+//! заслонку релея, замораживает программы. `country` разбирает ответы о стране.
+
+pub mod country;
+pub mod engine;
+mod machine;
+mod probe;
+#[cfg(test)]
+mod tests;
+
+pub use machine::{Do, Input, Machine, Setup, Timing};
+pub use probe::{Source, SourceKind, Targets};
+
 use serde::Serialize;
+use std::time::Duration;
+
+/// Паузы между попытками: после восьмой секунды всё реже, дальше каждые полминуты без конца.
+const RETRY_SECONDS: [u64; 6] = [1, 2, 4, 8, 15, 30];
+
+/// Пауза перед попыткой с этим номером (с первой).
+pub fn backoff(attempt: u32) -> Duration {
+    let i = (attempt.max(1) - 1).min(RETRY_SECONDS.len() as u32 - 1);
+    Duration::from_secs(RETRY_SECONDS[i as usize])
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

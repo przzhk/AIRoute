@@ -1,0 +1,455 @@
+//! Состояния связи без сети и без ожидания: время двигает сам тест.
+
+use super::country::Verdict;
+use super::machine::{Do, Input, Machine, Setup, Timing};
+use super::{EventKind, LinkPhase};
+use crate::relay::GateState;
+
+fn setup() -> Setup {
+    Setup { enabled: true, protect: true, freeze: true, proxy: "a".into(), name: "A".into(), backups: false, home: None }
+}
+
+struct Run {
+    m: Machine,
+    now: i64,
+}
+
+impl Run {
+    fn new() -> Run {
+        Run { m: Machine::new(Timing::default(), 1_000, 0), now: 1_000 }
+    }
+
+    /// Включённая связь, страна уже подтверждена.
+    fn online(setup: Setup) -> Run {
+        let mut r = Run::new();
+        r.feed(Input::Setup(setup));
+        r.alive(Ok(()));
+        r.geo(Verdict::Allowed("DE".into()));
+        assert_eq!(r.m.phase(), LinkPhase::Online);
+        r
+    }
+
+    fn feed(&mut self, input: Input) -> Vec<Do> {
+        self.m.step(self.now, input)
+    }
+
+    fn alive(&mut self, result: Result<(), &str>) -> Vec<Do> {
+        let epoch = self.m.epoch();
+        self.feed(Input::Alive { epoch, result: result.map_err(Into::into) })
+    }
+
+    fn geo(&mut self, verdict: Verdict) -> Vec<Do> {
+        let epoch = self.m.epoch();
+        self.feed(Input::Geo { epoch, full: true, verdict })
+    }
+
+    /// Ждёт ближайшего срока и зовёт по нему.
+    fn next(&mut self) -> Vec<Do> {
+        let at = self.m.deadline().expect("есть срок");
+        self.now = self.now.max(at);
+        self.feed(Input::Tick { active: false })
+    }
+
+    fn lose(&mut self) -> Vec<Do> {
+        let asked = self.next();
+        assert!(asked.iter().any(|d| matches!(d, Do::Live { .. })), "{asked:?}");
+        self.alive(Err("нет связи"))
+    }
+
+    /// Пауза до следующей попытки, мс.
+    fn wait(&self) -> i64 {
+        self.m.view().next_try_at.unwrap() - self.now
+    }
+}
+
+fn notices(out: &[Do]) -> Vec<&str> {
+    out.iter().filter_map(|d| if let Do::Notify(title, _) = d { Some(title.as_str()) } else { None }).collect()
+}
+
+fn events(out: &[Do]) -> Vec<EventKind> {
+    out.iter().filter_map(|d| if let Do::Event(kind, _) = d { Some(*kind) } else { None }).collect()
+}
+
+#[test]
+fn switched_off_it_asks_nothing_and_holds_nothing() {
+    let mut r = Run::new();
+    assert!(r.feed(Input::Setup(Setup { enabled: false, ..setup() })).is_empty());
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.deadline()), (LinkPhase::Off, GateState::Open, false, None));
+    for input in [Input::Retry, Input::Recheck, Input::Suspicion, Input::Network { up: true }, Input::Tick { active: true }, Input::Resume] {
+        assert!(r.feed(input.clone()).is_empty(), "{input:?}");
+    }
+    assert_eq!(r.m.phase(), LinkPhase::Off);
+}
+
+#[test]
+fn start_holds_connections_until_the_country_is_known() {
+    let mut r = Run::new();
+    let asked = r.feed(Input::Setup(setup()));
+    assert!(matches!(asked[..], [Do::Live { .. }, Do::Geo { full: true, again: false, .. }]), "{asked:?}");
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Starting, GateState::Hold, false));
+    r.alive(Ok(()));
+    assert_eq!(r.m.gate(), GateState::Hold, "прокси жив, но страна ещё не известна");
+    let out = r.geo(Verdict::Allowed("DE".into()));
+    assert!(out.is_empty(), "обычный запуск — не новость: {out:?}");
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.country()), (LinkPhase::Online, GateState::Open, "DE"));
+    assert_eq!(r.m.deadline(), Some(r.now + 3_000));
+}
+
+#[test]
+fn loss_shuts_the_gate_freezes_and_retries_more_and_more_seldom() {
+    let mut r = Run::online(setup());
+    let out = r.lose();
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Reconnecting, GateState::Shut, true));
+    assert_eq!(events(&out), [EventKind::Lost]);
+    assert!(notices(&out).is_empty(), "секундный перебой человека не беспокоит");
+    let mut waits = vec![r.wait()];
+    let mut told = vec![];
+    for _ in 0..8 {
+        let out = r.lose();
+        told.extend(notices(&out).into_iter().map(String::from));
+        assert!(events(&out).is_empty(), "в журнале одна запись");
+        waits.push(r.wait());
+    }
+    assert_eq!(waits, [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000, 30_000]);
+    assert_eq!(told, ["Прокси не отвечает"]);
+    assert_eq!(r.m.view().attempt, 9);
+
+    // вернулся: сначала проверка страны, программы ещё заморожены
+    r.next();
+    let out = r.alive(Ok(()));
+    assert!(matches!(out[..], [Do::Geo { full: true, .. }]), "{out:?}");
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Checking, GateState::Hold, true));
+    let out = r.geo(Verdict::Allowed("DE".into()));
+    assert_eq!((events(&out), notices(&out)), (vec![EventKind::Back], vec!["Прокси снова работает"]));
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.view().attempt), (LinkPhase::Online, GateState::Open, false, 0));
+}
+
+#[test]
+fn pauses_scatter_within_ten_percent() {
+    let mut r = Run { m: Machine::new(Timing::default(), 0, 12345), now: 0 };
+    r.feed(Input::Setup(setup()));
+    let mut waits = vec![];
+    for _ in 0..30 {
+        r.alive(Err("нет связи"));
+        waits.push(r.wait());
+        r.next();
+    }
+    assert!(waits[10..].iter().all(|w| (27_000..=33_000).contains(w)), "{waits:?}");
+    assert!(waits[10..].windows(2).any(|w| w[0] != w[1]), "{waits:?}");
+}
+
+#[test]
+fn a_blocked_country_shuts_and_freezes_until_the_exit_changes() {
+    let mut r = Run::online(setup());
+    let out = r.geo(Verdict::Blocked("RU".into()));
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.country()), (LinkPhase::Blocked, GateState::Shut, true, "RU"));
+    assert_eq!((events(&out), notices(&out)), (vec![EventKind::Blocked], vec!["Страна прокси не подходит"]));
+    let asked = r.next();
+    assert!(asked.iter().any(|d| matches!(d, Do::Geo { full: false, .. })), "повторы дешёвые: {asked:?}");
+    r.alive(Ok(()));
+    let out = r.geo(Verdict::Blocked("RU".into()));
+    assert!(out.is_empty(), "одно изменение — одно уведомление: {out:?}");
+    assert_eq!(r.wait(), 2_000);
+    r.next();
+    // службы замолчали: запрещённая страна остаётся запрещённой
+    r.alive(Ok(()));
+    r.geo(Verdict::Silent);
+    assert_eq!(r.m.phase(), LinkPhase::Blocked);
+    r.next();
+    // один дешёвый ответ «можно» ещё ничего не открывает
+    let epoch = r.m.epoch();
+    let out = r.feed(Input::Geo { epoch, full: false, verdict: Verdict::Allowed("DE".into()) });
+    assert!(matches!(out[..], [Do::Geo { full: true, .. }]), "{out:?}");
+    assert_eq!(r.m.gate(), GateState::Shut);
+    let out = r.geo(Verdict::Allowed("DE".into()));
+    assert_eq!((events(&out), notices(&out)), (vec![EventKind::Back], vec!["Прокси снова работает"]));
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Online, GateState::Open, false));
+}
+
+#[test]
+fn without_protection_it_only_watches_and_recovers() {
+    let mut r = Run::online(Setup { protect: false, ..setup() });
+    r.lose();
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Reconnecting, GateState::Open, false));
+    let out = r.lose();
+    assert_eq!(notices(&out), ["Прокси не отвечает"]);
+    r.feed(Input::Suspend);
+    assert_eq!((r.m.gate(), r.m.frozen()), (GateState::Open, false));
+}
+
+#[test]
+fn without_freezing_the_gate_still_shuts() {
+    let mut r = Run::online(Setup { freeze: false, ..setup() });
+    r.lose();
+    assert_eq!((r.m.gate(), r.m.frozen()), (GateState::Shut, false));
+}
+
+#[test]
+fn released_programs_stay_free_until_the_link_is_back() {
+    let mut r = Run::online(setup());
+    r.lose();
+    r.feed(Input::Release);
+    assert_eq!((r.m.frozen(), r.m.released(), r.m.gate()), (false, true, GateState::Shut), "релей всё ещё отказывает");
+    r.lose();
+    assert!(!r.m.frozen());
+    r.next();
+    r.alive(Ok(()));
+    r.geo(Verdict::Allowed("DE".into()));
+    assert!(!r.m.released());
+    r.lose();
+    assert!(r.m.frozen(), "новый обрыв — снова заморозка");
+    // пока всё хорошо, кнопка ничего не откладывает на будущее
+    let mut r = Run::online(setup());
+    r.feed(Input::Release);
+    r.lose();
+    assert!(r.m.frozen());
+}
+
+#[test]
+fn a_new_proxy_is_checked_and_old_answers_are_ignored() {
+    let mut r = Run::online(setup());
+    let old = r.m.epoch();
+    let asked = r.feed(Input::Setup(Setup { proxy: "b".into(), ..setup() }));
+    assert_eq!(asked.len(), 2);
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.country()), (LinkPhase::Checking, GateState::Hold, false, ""));
+    r.feed(Input::Alive { epoch: old, result: Err("старый".into()) });
+    r.feed(Input::Geo { epoch: old, full: true, verdict: Verdict::Blocked("RU".into()) });
+    assert_eq!(r.m.phase(), LinkPhase::Checking);
+    r.geo(Verdict::Allowed("NL".into()));
+    assert_eq!((r.m.phase(), r.m.country()), (LinkPhase::Online, "NL"));
+}
+
+#[test]
+fn an_answer_ordered_before_the_loss_does_not_open_the_gate() {
+    let mut r = Run::online(setup());
+    let epoch = r.m.epoch();
+    r.feed(Input::Recheck);
+    r.alive(Err("нет связи"));
+    r.feed(Input::Geo { epoch, full: true, verdict: Verdict::Allowed("DE".into()) });
+    assert_eq!((r.m.phase(), r.m.gate()), (LinkPhase::Reconnecting, GateState::Shut));
+}
+
+#[test]
+fn silent_services_leave_the_last_confirmed_country() {
+    let mut r = Run::new();
+    r.feed(Input::Setup(setup()));
+    r.geo(Verdict::Silent);
+    assert_eq!(r.m.phase(), LinkPhase::Starting, "живость ещё не известна");
+    r.alive(Ok(()));
+    assert_eq!((r.m.phase(), r.m.country()), (LinkPhase::Online, ""));
+    assert!(r.m.view().reason.contains("не назвали страну"), "{}", r.m.view().reason);
+    // спросить ещё раз скоро, а не через десять минут
+    r.now += 30_000;
+    assert!(r.feed(Input::Tick { active: false }).iter().any(|d| matches!(d, Do::Geo { full: true, .. })));
+    r.geo(Verdict::Allowed("DE".into()));
+    assert_eq!((r.m.country(), r.m.view().reason.as_str()), ("DE", ""));
+    r.feed(Input::Network { up: true });
+    r.alive(Ok(()));
+    r.geo(Verdict::Silent);
+    assert_eq!((r.m.phase(), r.m.country()), (LinkPhase::Online, "DE"));
+}
+
+#[test]
+fn disagreeing_services_are_asked_again_with_connections_waiting() {
+    let mut r = Run::online(setup());
+    let out = r.geo(Verdict::Unsettled);
+    assert!(matches!(out[..], [Do::Geo { full: true, again: true, .. }]), "{out:?}");
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Checking, GateState::Hold, false));
+    r.geo(Verdict::Allowed("DE".into()));
+    assert_eq!(r.m.gate(), GateState::Open);
+}
+
+#[test]
+fn a_cheap_question_without_an_answer_asks_everyone() {
+    let mut r = Run::online(setup());
+    let epoch = r.m.epoch();
+    let out = r.feed(Input::Geo { epoch, full: false, verdict: Verdict::Silent });
+    assert!(matches!(out[..], [Do::Geo { full: true, .. }]), "{out:?}");
+    assert_eq!(r.m.gate(), GateState::Open);
+}
+
+#[test]
+fn the_country_is_asked_more_often_while_services_are_used() {
+    let mut r = Run::online(setup());
+    let asked_at = |r: &mut Run, active: bool| {
+        let from = r.now;
+        loop {
+            r.now += 1_000;
+            let out = r.feed(Input::Tick { active });
+            if out.iter().any(|d| matches!(d, Do::Geo { full: false, .. })) {
+                r.geo(Verdict::Allowed("DE".into()));
+                return r.now - from;
+            }
+            if out.iter().any(|d| matches!(d, Do::Live { .. })) {
+                r.alive(Ok(()));
+            }
+        }
+    };
+    assert_eq!(asked_at(&mut r, false), 600_000);
+    assert_eq!(asked_at(&mut r, true), 120_000);
+}
+
+#[test]
+fn a_change_of_country_is_told_once() {
+    let mut r = Run::online(setup());
+    let out = r.geo(Verdict::Allowed("NL".into()));
+    assert_eq!(notices(&out), ["Сменилась страна прокси"]);
+    assert!(r.geo(Verdict::Allowed("NL".into())).is_empty());
+}
+
+#[test]
+fn doubt_holds_new_connections_until_the_second_probe_answers() {
+    let mut r = Run::online(setup());
+    r.next();
+    let epoch = r.m.epoch();
+    r.feed(Input::Doubt { epoch });
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Online, GateState::Hold, false));
+    r.alive(Ok(()));
+    assert_eq!(r.m.gate(), GateState::Open);
+}
+
+#[test]
+fn a_failed_real_connection_is_checked_at_once_but_not_in_a_storm() {
+    let mut r = Run::online(setup());
+    assert!(matches!(r.feed(Input::Suspicion)[..], [Do::Live { .. }]));
+    assert!(r.feed(Input::Suspicion).is_empty(), "проверка уже идёт");
+    r.alive(Ok(()));
+    r.now += 500;
+    assert!(r.feed(Input::Suspicion).is_empty(), "не чаще раза в секунду");
+    r.now += 500;
+    assert_eq!(r.feed(Input::Suspicion).len(), 1);
+}
+
+#[test]
+fn sleep_freezes_before_and_thaws_only_after_the_check() {
+    let mut r = Run::online(setup());
+    r.feed(Input::Suspend);
+    assert_eq!((r.m.gate(), r.m.frozen(), r.m.deadline()), (GateState::Shut, true, Some(r.now + 60_000)));
+    r.now += 3_600_000;
+    let out = r.feed(Input::Resume);
+    assert_eq!(events(&out), [EventKind::Wake]);
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Checking, GateState::Hold, true));
+    // сети нужно время подняться
+    assert_eq!(r.m.deadline(), Some(r.now + 500));
+    assert_eq!(r.next().len(), 2);
+    r.alive(Ok(()));
+    let out = r.geo(Verdict::Allowed("DE".into()));
+    assert!(notices(&out).is_empty() && events(&out).is_empty(), "{out:?}");
+    assert_eq!((r.m.gate(), r.m.frozen()), (GateState::Open, false));
+}
+
+#[test]
+fn a_wake_nobody_announced_is_noticed_and_one_announced_twice_is_one() {
+    let mut r = Run::online(setup());
+    r.feed(Input::Suspend);
+    let out = r.next();
+    assert_eq!((events(&out), r.m.phase()), (vec![EventKind::Wake], LinkPhase::Checking));
+    assert!(r.feed(Input::Resume).is_empty());
+}
+
+#[test]
+fn after_sleep_the_network_gets_more_time_before_anyone_is_told() {
+    let mut r = Run::online(setup());
+    // о засыпании не известили (современный режим ожидания): заморозка в первый же миг
+    r.feed(Input::Resume);
+    assert!(r.m.frozen());
+    r.next();
+    let mut told = vec![];
+    r.alive(Err("сети ещё нет"));
+    for attempt in 2..=5 {
+        let out = r.lose();
+        told.extend(notices(&out).iter().map(|_| attempt));
+    }
+    assert_eq!(told, [4]);
+}
+
+#[test]
+fn no_network_is_offline_and_its_return_is_checked_at_once() {
+    let mut r = Run::online(setup());
+    assert_eq!(r.feed(Input::Network { up: false }).len(), 2, "проверка сразу, без паузы");
+    assert_eq!(r.m.gate(), GateState::Hold);
+    let out = r.alive(Err("сеть недоступна"));
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.view().reason.as_str()), (LinkPhase::Offline, GateState::Shut, true, "Нет сети"));
+    assert_eq!(events(&out), [EventKind::Lost]);
+    r.lose();
+    let out = r.feed(Input::Network { up: true });
+    assert_eq!(events(&out), [EventKind::Network]);
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.view().attempt), (LinkPhase::Checking, GateState::Hold, true, 0));
+    // несколько извещений подряд — одна запись
+    assert!(events(&r.feed(Input::Network { up: true })).is_empty());
+    assert_eq!(r.next().len(), 2);
+}
+
+#[test]
+fn retry_tries_now_and_starts_the_pauses_again() {
+    let mut r = Run::online(setup());
+    for _ in 0..5 {
+        r.lose();
+    }
+    r.now += 10;
+    let out = r.feed(Input::Retry);
+    assert!(matches!(out[..], [Do::Live { .. }]), "{out:?}");
+    assert_eq!(r.m.view().next_try_at, Some(r.now));
+    r.alive(Err("нет связи"));
+    assert_eq!((r.m.view().attempt, r.wait()), (1, 1_000));
+}
+
+#[test]
+fn a_dead_relay_is_starting_again_not_a_dead_proxy() {
+    let mut r = Run::online(setup());
+    r.feed(Input::Relay(Some("порт занят".into())));
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.deadline()), (LinkPhase::Starting, GateState::Hold, false, None));
+    assert!(r.m.view().reason.contains("порт занят"));
+    assert_eq!(r.feed(Input::Relay(None)).len(), 2);
+    assert_eq!(r.m.phase(), LinkPhase::Starting);
+}
+
+#[test]
+fn backups_are_looked_for_on_every_failure_one_at_a_time() {
+    let mut r = Run::online(Setup { backups: true, ..setup() });
+    let out = r.lose();
+    assert!(out.iter().any(|d| matches!(d, Do::Backups { .. })), "{out:?}");
+    assert!(!r.lose().iter().any(|d| matches!(d, Do::Backups { .. })), "прежний поиск ещё идёт");
+    let epoch = r.m.epoch();
+    r.feed(Input::NoBackup { epoch });
+    assert!(r.lose().iter().any(|d| matches!(d, Do::Backups { .. })));
+    let out = r.feed(Input::Switched("Запасной".into()));
+    assert_eq!((events(&out), notices(&out)), (vec![EventKind::Switched], vec!["Переключился на запасной прокси"]));
+    // человеку уже сказали, что работает запасной: «снова работает» было бы вторым уведомлением о том же
+    r.feed(Input::Setup(Setup { backups: true, proxy: "b".into(), ..setup() }));
+    r.alive(Ok(()));
+    let out = r.geo(Verdict::Allowed("NL".into()));
+    assert_eq!((events(&out), notices(&out)), (vec![EventKind::Back], vec![]));
+}
+
+#[test]
+fn the_chosen_proxy_is_taken_back_after_a_steady_minute() {
+    let mut r = Run::online(Setup { home: Some("Основной".into()), ..setup() });
+    assert!(r.m.view().on_backup);
+    let started = r.now;
+    // неудача на третьем вопросе начинает счёт заново
+    let answers = [true, true, false, true, true, true];
+    let mut asked = 0;
+    while asked < answers.len() {
+        for d in r.next() {
+            match d {
+                Do::Live { .. } => {
+                    r.alive(Ok(()));
+                }
+                Do::Geo { .. } => {
+                    r.geo(Verdict::Allowed("DE".into()));
+                }
+                Do::CheckHome { epoch } => {
+                    let out = r.feed(Input::Home { epoch, ok: answers[asked] });
+                    asked += 1;
+                    assert_eq!(out.contains(&Do::ReturnHome), asked == answers.len(), "вопрос {asked}");
+                    if asked == answers.len() {
+                        assert_eq!(events(&out), [EventKind::Returned]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(r.now - started, 150_000);
+}
