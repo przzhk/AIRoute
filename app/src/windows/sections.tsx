@@ -16,4 +16,5 @@ export const sectionIndex = (tab: Tab) => SECTIONS.findIndex((s) => s.id === tab
  * В сборке для программы import.meta.env.DEV ложно, и разбор выпадает.
  */
 export const demoParam = (name: string) => (import.meta.env.DEV ? new URLSearchParams(location.search).get(name) : null);
-export const firstTab = (): Tab => SECTIONS.find((s) => s.id === demoParam("view"))?.id ?? "home";
+/** Раздел из адреса страницы: с ним открывается окно, которое убирали из памяти. */
+export const firstTab = (): Tab => SECTIONS.find((s) => s.id === (demoParam("view") ?? location.hash.slice(1)))?.id ?? "home";

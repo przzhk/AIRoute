@@ -23,6 +23,8 @@ export function useSection(stage: RefObject<HTMLDivElement | null>, enabled: boo
         return () => removeEventListener("keydown", key);
     }, [enabled]);
 
+    useEffect(() => { history.replaceState(history.state, "", `#${tab}`); }, [tab]);
+
     const running = useRef<Animation>(undefined);
     useLayoutEffect(() => {
         running.current?.cancel();
