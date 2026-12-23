@@ -58,6 +58,7 @@ pub fn run() {
             commands::settings::open_dir,
             commands::settings::export_settings,
             commands::settings::import_settings,
+            commands::settings::route_of,
             commands::diag::run_checks,
             commands::diag::run_speed,
             commands::diag::get_stats,

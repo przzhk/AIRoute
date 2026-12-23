@@ -7,6 +7,7 @@ use crate::state::{apply_guard, load};
 use crate::view::{active_now, state_view, StateView};
 use airoute_core::config::{self, Config};
 use airoute_core::platform;
+use airoute_core::route::{self, RouteOf};
 use serde_json::Value;
 use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt as _;
@@ -66,6 +67,12 @@ pub(crate) async fn turn_off(app: AppHandle) -> Result<Applied, String> {
         })
     })
     .await
+}
+
+/// Куда пойдёт адрес: через прокси, отклонён или напрямую.
+#[tauri::command]
+pub(crate) async fn route_of(address: String) -> Result<RouteOf, String> {
+    tauri::async_runtime::spawn_blocking(move || route::route_of(&load()?, &address)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
