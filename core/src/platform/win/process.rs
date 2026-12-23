@@ -135,16 +135,23 @@ pub(super) fn image_of(process: HANDLE) -> String {
 }
 
 /// Завершает процессы и ждёт каждый до трёх секунд. Закрылись ли все, проверяет вызывающий новым снимком.
+/// Сначала завершаются все, потом ждём: замороженный под отладкой (Windows 10) исчезает, только когда сторож это
+/// заметит, и ждать по одному было бы долго. Размораживать перед этим не нужно.
 pub(super) fn kill(pids: &[u32]) {
-    for &pid in pids {
-        // SAFETY: описатель закрывает Owned
-        unsafe {
-            if let Ok(process) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) {
-                let process = Owned::new(process);
+    let ended: Vec<Owned<HANDLE>> = pids
+        .iter()
+        .filter_map(|&pid| {
+            // SAFETY: описатель закрывает Owned
+            unsafe {
+                let process = Owned::new(OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid).ok()?);
                 let _ = TerminateProcess(*process, 0);
-                WaitForSingleObject(*process, 3000);
+                Some(process)
             }
-        }
+        })
+        .collect();
+    for process in &ended {
+        // SAFETY: описатель открыт до конца вызова
+        unsafe { WaitForSingleObject(**process, 3000) };
     }
 }
 

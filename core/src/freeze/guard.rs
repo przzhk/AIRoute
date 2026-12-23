@@ -179,9 +179,10 @@ fn points_here(port: u16) -> bool {
 /// Трубы закрылись: программа выходит, упала, её сняли — или сама закрыла сторожа. `stay` — запускать заново нельзя:
 /// кончается сеанс Windows или идёт обновление.
 fn after(parent: Option<Watched>, image: &str, restart: &[String], bye: bool, stay: bool, standing_in: &AtomicBool) {
-    let ended = parent.as_ref().is_none_or(|p| p.ends_within(Duration::from_secs(5)));
+    // попрощавшуюся не ждём: она сама ждёт ухода сторожа
+    let ended = bye || parent.as_ref().is_none_or(|p| p.ends_within(Duration::from_secs(5)));
     // жива и не прощалась: сама закрыла трубы, подменять и перезапускать некого
-    if !ended && !bye {
+    if !ended {
         return;
     }
     let code = parent.as_ref().and_then(Watched::exit_code);

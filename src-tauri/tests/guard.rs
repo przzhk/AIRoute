@@ -109,6 +109,24 @@ fn a_killed_guard_thaws_everything_and_is_started_again() {
     assert!(!d.runs() && guard.pid().is_some_and(|p| p != first));
 }
 
+/// Перед обновлением программа ждёт ухода сторожа, чтобы его exe не мешал установщику.
+#[test]
+fn a_dismissed_guard_is_gone_while_the_program_stays() {
+    let folder = Folder::new();
+    let d = folder.dummy("app/a.exe");
+    let guard = client();
+    let freezer = freezer(&guard, &folder);
+    freezer.freeze();
+    let process = Watched::open(guard.pid().unwrap()).unwrap();
+    let started = Instant::now();
+    guard.dismiss();
+    assert!(process.ends_within(Duration::ZERO), "сторож ушёл до возврата: {:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_millis(900), "{:?}", started.elapsed());
+    assert!(d.runs() && freezer.thaw() == 0, "разморозка без сторожа его не запускает");
+    assert!(guard.pid().is_none());
+    assert_eq!(freezer.freeze().len(), 1, "после неудавшегося обновления всё работает снова");
+}
+
 /// Зависший сторож (здесь — сам замороженный) снимается по тайм-ауту, и всё, что он держал, оживает.
 #[test]
 fn a_hung_guard_is_ended() {

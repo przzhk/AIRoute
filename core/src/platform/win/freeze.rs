@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 use windows::core::{s, w, Owned, PCWSTR};
-use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{E_ACCESSDENIED, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Security::{
     EqualSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TokenUser, PSID, TOKEN_INFORMATION_CLASS,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
@@ -148,7 +148,8 @@ pub fn hold(pid: u32, created: i64, method: Method, check: impl FnOnce(&str, Opt
     }
     // SAFETY: описатели закрывает Owned
     unsafe {
-        let process = OpenProcess(method.rights(), false, pid).map_err(|_| Refusal::Gone)?;
+        // отказ в доступе — права выше наших: такие не замораживаются и заново не проверяются
+        let process = OpenProcess(method.rights(), false, pid).map_err(|e| if e.code() == E_ACCESSDENIED { Refusal::NotOurs } else { Refusal::Gone })?;
         let process = Owned::new(process);
         if creation_time(*process) != Some(created) {
             return Err(Refusal::Gone);
