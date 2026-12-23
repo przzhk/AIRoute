@@ -25,7 +25,7 @@
 .guard .events{flex:1;flex-wrap:wrap;overflow:hidden;min-height:30px;container-type:size}
 .guard .events li{width:100%}
 .events li{display:flex;gap:10px;padding:5px 0;border-top:1px solid var(--line);font-size:13px;line-height:1.4;min-width:0}
-.events time{flex:none;width:44px;color:var(--soft);font-variant-numeric:tabular-nums}
+.events time{flex:none;width:52px;white-space:nowrap;color:var(--soft);font-variant-numeric:tabular-nums}
 .guard .events span{min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 /* места мало: по строке на событие, зато помещается больше одного. Полный текст есть в подсказке и в журнале */
 @container (max-height:105px){

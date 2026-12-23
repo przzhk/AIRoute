@@ -3,8 +3,8 @@ import type { LinkEvent } from "../../ipc/types";
 const time = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" });
 
-/** Время события; у вчерашних и более ранних вместо него дата. */
-const when = (ts: number) => (new Date(ts).toDateString() === new Date().toDateString() ? time.format(ts) : day.format(ts));
+/** Время события; у тех, что старше суток, вместо него дата. */
+const when = (ts: number) => (Date.now() - ts < 24 * 3600_000 ? time.format(ts) : day.format(ts));
 
 export const EventList = ({ events }: { events: LinkEvent[] }) => (
     <ul className="events">
