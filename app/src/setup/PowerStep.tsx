@@ -4,7 +4,7 @@ import type { State } from "../ipc/types";
 import { listText } from "../lib/format";
 import { isRouted, ROUTE } from "../lib/routing";
 import { run } from "../lib/run";
-import { PowerSwitch } from "../power/PowerSwitch";
+import { PowerPill } from "../components/PowerPill";
 import { useChecks } from "../store/useChecks";
 import { RestartList, useRestarts } from "./RestartList";
 import { Screen } from "./Screen";
@@ -37,7 +37,7 @@ export function PowerStep({ st, back, fix, done }: { st: State; back: () => void
                 {broken && <button type="button" className="btn" onClick={fix}>Изменить прокси</button>}
                 <button className={`btn ${st.on ? "primary" : ""}`}>{st.on ? "Открыть AIRoute" : "Закончить без включения"}</button>
             </>}>
-            <div className="setup-power"><PowerSwitch on={st.on} onToggle={toggle} height={80} /></div>
+            <div className="setup-power"><PowerPill on={st.on} onToggle={toggle} size="l" /></div>
             {st.on && checking && <p className="hint wait" role="status"><span className="spin" />Обычно это занимает до 20 секунд</p>}
             {st.on && checks && <SetupChecks checks={checks} />}
             {st.on && checks && !broken && reopen.length > 0 && <RestartList apps={reopen} {...restarts} />}

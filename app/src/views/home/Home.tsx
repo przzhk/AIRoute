@@ -4,7 +4,7 @@ import { Sheet } from "../../components/Sheet";
 import type { State } from "../../ipc/types";
 import { isRouted, otherServices } from "../../lib/routing";
 import { useChecks } from "../../store/useChecks";
-import type { Tab } from "../../windows/Titlebar";
+import type { Tab } from "../../windows/sections";
 import { AppListPanel } from "./AppListPanel";
 import { ConnPanel } from "./ConnPanel";
 import { StatusPanel } from "./StatusPanel";

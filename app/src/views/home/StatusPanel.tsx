@@ -4,7 +4,7 @@ import type { State } from "../../ipc/types";
 import { listText } from "../../lib/format";
 import { isInstalled, isRouted, ROUTE } from "../../lib/routing";
 import { run } from "../../lib/run";
-import { PowerSwitch } from "../../power/PowerSwitch";
+import { PowerPill } from "../../components/PowerPill";
 import { useInstalled } from "../../store/native";
 
 /** Фраза под «Включено»: что именно сейчас идёт через прокси. */
@@ -26,7 +26,7 @@ export function StatusPanel({ st, services }: { st: State; services: number }) {
                 <p>{summary(st, routed, chosen)}</p>
                 {st.on && !!st.onSince && <Uptime since={st.onSince} />}
             </div>
-            <PowerSwitch on={st.on} onToggle={() => run(api.set("togglePower", null))} />
+            <PowerPill on={st.on} size="l" onToggle={() => run(api.set("togglePower", null))} />
         </section>
     );
 }

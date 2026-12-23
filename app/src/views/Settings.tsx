@@ -6,12 +6,12 @@ import { Seg } from "../components/Seg";
 import { api } from "../ipc/api";
 import type { State } from "../ipc/types";
 import { announce, installUpdate, run, setOption, toastError } from "../lib/run";
-import { publish } from "../store/appState";
+import { useUpdate } from "../store/update";
 
 const JSON_FILE = [{ name: "JSON", extensions: ["json"] }];
 
 /** Что показывает строка «Новые версии» после кнопки «Проверить». */
-type UpdateLook = { step: "idle" } | { step: "checking" } | { step: "done"; version: string | undefined; available: boolean; fallback: boolean };
+type UpdateLook = { step: "idle" } | { step: "checking" } | { step: "done"; version: string | undefined; available: boolean };
 
 function updateTitle(look: UpdateLook) {
     if (look.step === "idle") return "Новые версии";
@@ -19,20 +19,17 @@ function updateTitle(look: UpdateLook) {
     return look.available ? `Есть версия ${look.version}` : "У вас последняя версия";
 }
 
-function Updates({ saved }: { saved: string }) {
-    const [url, setUrl] = useState(saved);
+function Updates() {
+    const found = useUpdate().found;
     const [look, setLook] = useState<UpdateLook>({ step: "idle" });
-    const done = look.step === "done" ? look : null;
-    const busy = look.step === "checking";
+    // программа могла найти версию сама, ещё до открытия этой страницы
+    const shown: UpdateLook = look.step === "idle" && found ? { step: "done", version: found.version, available: true } : look;
 
-    const check = async (address: string) => {
+    const check = async () => {
         setLook({ step: "checking" });
         try {
-            // сначала сохранить адрес: проверка идёт по сохранённому
-            if (address !== saved) publish((await api.setUpdateUrl(address)).state);
-            setUrl(address);
             const r = await api.checkUpdate();
-            setLook({ step: "done", version: r.version, available: r.available, fallback: r.fallback });
+            setLook({ step: "done", version: r.version, available: r.available });
         } catch (e) {
             setLook({ step: "idle" });
             toastError(e);
@@ -41,16 +38,10 @@ function Updates({ saved }: { saved: string }) {
 
     return (
         <section className="panel rows">
-            <Row title={updateTitle(look)} desc={done?.fallback
-                ? "Ваш адрес обновлений не подошёл, поэтому проверили на GitHub"
-                : "AIRoute сама ищет их на GitHub при запуске и раз в 6 часов. Файлы без подписи автора не установятся"}>
-                {done?.fallback && <button className="btn" disabled={busy} onClick={() => check("")}>Убрать адрес</button>}
-                {done?.available && <button className="btn primary" onClick={() => installUpdate()}>Установить</button>}
-                <button className="btn" disabled={busy} onClick={() => check(url.trim())}>Проверить</button>
+            <Row title={updateTitle(shown)} desc="AIRoute берёт новые версии с GitHub. Файлы без подписи автора не установятся">
+                {shown.step === "done" && shown.available && <button className="btn primary" onClick={() => installUpdate()}>Установить</button>}
+                <button className="btn" disabled={look.step === "checking"} onClick={check}>Проверить</button>
             </Row>
-            <details className="row more"><summary>Другой источник обновлений</summary>
-                <input className="input mono" aria-label="Адрес обновлений" value={url} onChange={(e) => setUrl(e.target.value)}
-                    placeholder="Пусто: релизы AIRoute на GitHub" spellCheck={false} /></details>
         </section>
     );
 }
@@ -110,7 +101,7 @@ export default function Settings({ st, openSetup }: { st: State; openSetup: () =
             </section>
 
             <h2 className="sec">Обновления</h2>
-            <Updates saved={st.updateUrl} />
+            <Updates />
 
             <h2 className="sec">Перенос на другой компьютер</h2>
             <Transfer />

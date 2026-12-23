@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CheckItem, LatencyPoint, Options, Result, State, Stats, UpdateCheck } from "./types";
+import type { CheckItem, LatencyPoint, LinkEvent, Options, Result, Route, State, Stats, ToolId, UpdateCheck } from "./types";
 
 export const api = {
     state: () => invoke<State>("get_state"),
@@ -27,8 +27,16 @@ export const api = {
     exportSettings: (path: string, withPasswords: boolean) => invoke<string>("export_settings", { path, withPasswords }),
     importSettings: (path: string) => invoke<Result>("import_settings", { path }),
     checkUpdate: () => invoke<UpdateCheck>("check_update"),
-    setUpdateUrl: (url: string) => invoke<Result>("set_update_url", { url }),
     installUpdate: () => invoke<void>("install_update"),
     toggleMini: () => invoke<void>("toggle_mini"),
     showMain: () => invoke<void>("show_main"),
+    /** Поставить и подключить инструмент; отклоняется фразой для человека. Ход приходит событием install. */
+    installTool: (tool: ToolId) => invoke<void>("install_tool", { tool }),
+    cancelInstall: (tool: ToolId) => invoke<void>("cancel_install", { tool }),
+    /** Попробовать прокси сейчас, не дожидаясь nextTryAt. */
+    retryLink: () => invoke<void>("retry_link"),
+    releaseFrozen: () => invoke<Result>("release_frozen"),
+    /** Журнал защиты с запуска программы, новые сверху. */
+    events: () => invoke<LinkEvent[]>("get_events"),
+    routeOf: (address: string) => invoke<Route>("route_of", { address }),
 };
