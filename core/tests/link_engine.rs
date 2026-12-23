@@ -155,7 +155,7 @@ fn targets() -> Targets {
     Targets {
         live: [("live-a.example".into(), 443), ("live-b.example".into(), 443)],
         plain: [("plain-a.example".into(), 80, "/".into()), ("plain-b.example".into(), 80, "/".into())],
-        ai: vec![source("ai.test")],
+        ai: vec![source("ai.test"), source("ai2.test")],
         others: vec![source("one.test"), source("two.test")],
     }
 }
@@ -273,7 +273,7 @@ impl World {
 }
 
 fn quick() -> Timing {
-    Timing { live: 200, geo_active: 500, geo_idle: 500, settle: 50, home: 200, home_steady: 500, ..Timing::default() }
+    Timing { live: 200, geo_active: 500, geo_idle: 500, confirm: 200, settle: 50, home: 200, home_steady: 500, ..Timing::default() }
 }
 
 const SECS: fn(u64) -> Duration = Duration::from_secs;

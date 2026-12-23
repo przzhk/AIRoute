@@ -11,7 +11,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinSet;
 
 const AGENT: &str = "Mozilla/5.0 (AIRoute)";
-const ANSWER_LIMIT: u64 = 16 * 1024;
+/// Сколько читать: заголовки с запасом, а тела не больше 4 КБ — у служб оно в сотни байт, а ошибочный адрес может
+/// отдать страницу на сотни килобайт.
+const HEAD_LIMIT: usize = 16 * 1024;
+const BODY_LIMIT: usize = 4 * 1024;
 
 /// Как служба называет страну.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,7 +51,7 @@ pub struct Targets {
     pub plain: [(String, u16, String); 2],
     /// Службы на тех же адресах, что и сервисы ИИ: им виден тот же выход.
     pub ai: Vec<Source>,
-    /// Независимые службы.
+    /// Запасные и независимые службы: спрашиваются по одной и только когда сервисы ИИ не назвали страну.
     pub others: Vec<Source>,
 }
 
@@ -59,11 +62,11 @@ impl Default for Targets {
         Targets {
             live: [("api.anthropic.com".into(), 443), ("www.gstatic.com".into(), 443)],
             plain: [("www.gstatic.com".into(), 80, empty.into()), ("cp.cloudflare.com".into(), 80, empty.into())],
-            ai: vec![Source::https("claude.ai", "/cdn-cgi/trace", Trace), Source::https("chatgpt.com", "/cdn-cgi/trace", Trace)],
+            ai: vec![Source::https("api.anthropic.com", "/cdn-cgi/trace", Trace), Source::https("chatgpt.com", "/cdn-cgi/trace", Trace)],
             others: vec![
                 Source::https("www.cloudflare.com", "/cdn-cgi/trace", Trace),
                 Source::https("ipinfo.io", "/country", Text),
-                Source::https("api.country.is", "/", Json),
+                Source::https("ipwho.is", "/", Json),
             ],
         }
     }
@@ -168,7 +171,7 @@ async fn head_of(stream: &mut Box<dyn Stream>, request: &str) -> Result<String, 
     stream.flush().await.map_err(closed)?;
     let mut head = Vec::new();
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        if head.len() as u64 > ANSWER_LIMIT || stream.read_buf(&mut head).await.map_err(closed)? == 0 {
+        if head.len() > HEAD_LIMIT || stream.read_buf(&mut head).await.map_err(closed)? == 0 {
             return Err("Прокси не ответил".into());
         }
     }
@@ -186,17 +189,29 @@ async fn ask(way: Way, source: Source, ai: bool, timeout: Duration) -> Option<An
         let request = format!("GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {AGENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n", source.path, source.host);
         stream.write_all(request.as_bytes()).await.ok()?;
         stream.flush().await.ok()?;
-        let mut reply = Vec::new();
-        let mut limited = stream.take(ANSWER_LIMIT);
-        // сервер может оборвать TLS без прощания: прочитанное всё равно годится
-        let _ = limited.read_to_end(&mut reply).await;
-        parse(source.kind, &String::from_utf8_lossy(&reply), ai)
+        let reply = read_reply(&mut stream).await;
+        parse(source.kind, &String::from_utf8_lossy(&reply), ai, &source.host)
     };
     tokio::time::timeout(timeout, asked).await.ok().flatten()
 }
 
+/// Ответ до закрытия соединения, но не длиннее заголовков и `BODY_LIMIT` тела.
+async fn read_reply(stream: &mut Box<dyn Stream>) -> Vec<u8> {
+    let mut reply = Vec::with_capacity(4096);
+    let mut body_at = None;
+    while body_at.map_or(reply.len() < HEAD_LIMIT, |at| reply.len() < at + BODY_LIMIT) {
+        // сервер может оборвать TLS без прощания: прочитанное всё равно годится
+        match stream.read_buf(&mut reply).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => body_at = body_at.or_else(|| reply.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4)),
+        }
+    }
+    reply.truncate(body_at.map_or(HEAD_LIMIT, |at| at + BODY_LIMIT));
+    reply
+}
+
 /// Разбирает ответ службы целиком, с заголовками.
-fn parse(kind: SourceKind, reply: &str, ai: bool) -> Option<Answer> {
+fn parse(kind: SourceKind, reply: &str, ai: bool, from: &str) -> Option<Answer> {
     let (head, body) = reply.split_once("\r\n\r\n")?;
     if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
         return None;
@@ -209,10 +224,12 @@ fn parse(kind: SourceKind, reply: &str, ai: bool) -> Option<Answer> {
         SourceKind::Json => {
             let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
             let text = |key: &str| v[key].as_str().unwrap_or("").to_string();
-            (text("country"), text("ip"))
+            // у ipwho.is в «country» название, а код — в «country_code»
+            let code = if v["country_code"].is_string() { "country_code" } else { "country" };
+            (text(code), text("ip"))
         }
     };
-    Some(Answer { ai, country: code(&country)?, ip })
+    Some(Answer { ai, from: from.into(), country: code(&country)?, ip })
 }
 
 fn dechunk(mut body: &str) -> String {
@@ -226,8 +243,9 @@ fn dechunk(mut body: &str) -> String {
     out
 }
 
-/// Опрос о стране. Дешёвый (`full` = false) — одна служба на адресе сервиса ИИ, по очереди. Полный — все сразу;
-/// после первого ответа от адреса ИИ остальных ждём недолго.
+/// Опрос о стране, каждый раз по новому соединению. Дешёвый (`full` = false) — одна служба на адресе сервиса ИИ,
+/// по очереди. Полный — обе сразу (после первого ответа вторую ждём недолго), а если не назвала ни одна, то
+/// остальные по одной до первого ответа.
 pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, timeout: Duration) -> Vec<Answer> {
     let mut asking = JoinSet::new();
     let ai: Vec<&Source> = match (full, targets.ai.len()) {
@@ -236,11 +254,6 @@ pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, timeo
     };
     for source in ai {
         asking.spawn(ask(way.clone(), source.clone(), true, timeout));
-    }
-    if full {
-        for source in &targets.others {
-            asking.spawn(ask(way.clone(), source.clone(), false, timeout));
-        }
     }
     let mut answers: Vec<Answer> = vec![];
     let mut patience: Option<tokio::time::Instant> = None;
@@ -254,10 +267,16 @@ pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, timeo
         };
         let Some(next) = next else { break };
         if let Ok(Some(answer)) = next {
-            if answer.ai && patience.is_none() {
-                patience = Some(tokio::time::Instant::now() + Duration::from_millis(1500));
-            }
+            patience.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(1500));
             answers.push(answer);
+        }
+    }
+    if full && answers.is_empty() {
+        for source in &targets.others {
+            if let Some(answer) = ask(way.clone(), source.clone(), false, timeout).await {
+                answers.push(answer);
+                break;
+            }
         }
     }
     answers
@@ -268,19 +287,21 @@ mod tests {
     use super::*;
 
     fn answer(country: &str, ip: &str) -> Option<Answer> {
-        Some(Answer { ai: true, country: country.into(), ip: ip.into() })
+        Some(Answer { ai: true, from: "x".into(), country: country.into(), ip: ip.into() })
     }
 
     #[test]
     fn answers_of_every_kind_are_read() {
         let ok = "HTTP/1.1 200 OK\r\n\r\n";
-        assert_eq!(parse(SourceKind::Trace, &format!("{ok}fl=1\nip=192.0.2.7\nloc=DE\ntls=TLSv1.3\n"), true), answer("DE", "192.0.2.7"));
-        assert_eq!(parse(SourceKind::Text, &format!("{ok}nl\n"), true), answer("NL", ""));
-        assert_eq!(parse(SourceKind::Json, &format!("{ok}{{\"ip\":\"192.0.2.7\",\"country\":\"US\"}}"), true), answer("US", "192.0.2.7"));
+        assert_eq!(parse(SourceKind::Trace, &format!("{ok}fl=1\nip=192.0.2.7\nloc=DE\ntls=TLSv1.3\n"), true, "x"), answer("DE", "192.0.2.7"));
+        assert_eq!(parse(SourceKind::Text, &format!("{ok}nl\n"), true, "x"), answer("NL", ""));
+        assert_eq!(parse(SourceKind::Json, &format!("{ok}{{\"ip\":\"192.0.2.7\",\"country\":\"US\"}}"), true, "x"), answer("US", "192.0.2.7"));
+        let ipwho = format!("{ok}{{\"ip\":\"192.0.2.7\",\"country\":\"Germany\",\"country_code\":\"DE\"}}");
+        assert_eq!(parse(SourceKind::Json, &ipwho, true, "x"), answer("DE", "192.0.2.7"));
         let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nFR\n\r\n0\r\n\r\n";
-        assert_eq!(parse(SourceKind::Text, chunked, true), answer("FR", ""));
+        assert_eq!(parse(SourceKind::Text, chunked, true, "x"), answer("FR", ""));
         for bad in ["HTTP/1.1 403 Forbidden\r\n\r\nloc=DE\n", "HTTP/1.1 200 OK\r\n\r\nloc=XX\n", "garbage"] {
-            assert_eq!(parse(SourceKind::Trace, bad, true), None, "{bad}");
+            assert_eq!(parse(SourceKind::Trace, bad, true, "x"), None, "{bad}");
         }
     }
 

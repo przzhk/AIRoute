@@ -371,16 +371,10 @@ impl Link {
         alive(way, &self.core.targets, &self.core.kept, self.timeout(), HEDGE, doubt).await
     }
 
-    /// Живость и страна запасного или выбранного прокси. Сначала дешёвый вопрос: раз сервису ИИ виден запрещённый
-    /// выход, остальных спрашивать незачем.
+    /// Живость и страна запасного или выбранного прокси — через него самого.
     async fn examine(&self, way: &Way) -> Option<Verdict> {
         self.check_alive(way, || {}).await.ok()?;
-        let first = survey(way, &self.core.targets, false, 0, GEO_TIMEOUT).await;
-        if let blocked @ Verdict::Blocked(_) = judge(&first, true) {
-            return Some(blocked);
-        }
-        let answers = survey(way, &self.core.targets, true, 0, GEO_TIMEOUT).await;
-        Some(judge(&answers, true))
+        Some(judge(&survey(way, &self.core.targets, true, 0, GEO_TIMEOUT).await))
     }
 
     async fn answer(self, ask: Do) {
@@ -408,7 +402,7 @@ impl Link {
                 self.core.host.latency(result.as_ref().ok().copied());
                 self.feed(Input::Alive { epoch, result: result.map(drop) });
             }
-            Do::Geo { epoch, full, again } => {
+            Do::Geo { epoch, full } => {
                 let turn = self.core.turn.fetch_add(1, Ordering::Relaxed);
                 let answers: Vec<Answer> = survey(&way(active), &self.core.targets, full, turn, GEO_TIMEOUT).await;
                 // адрес — тот, который видят службы на адресах сервисов ИИ
@@ -419,12 +413,8 @@ impl Link {
                         state.ip = ip;
                     }
                 }
-                let mut verdict = judge(&answers, again);
-                // один дешёвый вопрос о разногласиях судить не может
-                if !full && verdict == Verdict::Unsettled {
-                    verdict = Verdict::Silent;
-                }
-                self.feed(Input::Geo { epoch, full, verdict });
+                let exits = answers.iter().filter(|a| a.ai && !a.ip.is_empty()).map(|a| (a.from.clone(), a.ip.clone())).collect();
+                self.feed(Input::Geo { epoch, full, verdict: judge(&answers), exits });
             }
             Do::Backups { epoch } => {
                 for backup in snapshot.order.iter().skip(1) {

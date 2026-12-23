@@ -40,7 +40,13 @@ impl Run {
 
     fn geo(&mut self, verdict: Verdict) -> Vec<Do> {
         let epoch = self.m.epoch();
-        self.feed(Input::Geo { epoch, full: true, verdict })
+        self.feed(Input::Geo { epoch, full: true, verdict, exits: vec![] })
+    }
+
+    /// Второй ответ «можно» через пять секунд: после обрыва программы ждут именно его.
+    fn confirm(&mut self, country: &str) -> Vec<Do> {
+        self.now += 5_000;
+        self.geo(Verdict::Allowed(country.into()))
     }
 
     /// Ждёт ближайшего срока и зовёт по нему.
@@ -85,7 +91,7 @@ fn switched_off_it_asks_nothing_and_holds_nothing() {
 fn start_holds_connections_until_the_country_is_known() {
     let mut r = Run::new();
     let asked = r.feed(Input::Setup(setup()));
-    assert!(matches!(asked[..], [Do::Live { .. }, Do::Geo { full: true, again: false, .. }]), "{asked:?}");
+    assert!(matches!(asked[..], [Do::Live { .. }, Do::Geo { full: true, .. }]), "{asked:?}");
     assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Starting, GateState::Hold, false));
     r.alive(Ok(()));
     assert_eq!(r.m.gate(), GateState::Hold, "прокси жив, но страна ещё не известна");
@@ -121,7 +127,19 @@ fn loss_shuts_the_gate_freezes_and_retries_more_and_more_seldom() {
     assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Checking, GateState::Hold, true));
     let out = r.geo(Verdict::Allowed("DE".into()));
     assert_eq!((events(&out), notices(&out)), (vec![EventKind::Back], vec!["Прокси снова работает"]));
-    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.view().attempt), (LinkPhase::Online, GateState::Open, false, 0));
+    // сеть уже открыта, программы ждут второго ответа
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.view().attempt), (LinkPhase::Online, GateState::Open, true, 0));
+    assert!(r.geo(Verdict::Allowed("DE".into())).is_empty() && r.m.frozen(), "ответ раньше чем через пять секунд не в счёт");
+    let mut asked = vec![];
+    while !asked.iter().any(|d| matches!(d, Do::Geo { .. })) {
+        asked = r.next();
+        if asked.iter().any(|d| matches!(d, Do::Live { .. })) {
+            r.alive(Ok(()));
+        }
+    }
+    assert!(asked.iter().any(|d| matches!(d, Do::Geo { full: false, .. })), "подтверждение дешёвое: {asked:?}");
+    r.geo(Verdict::Allowed("DE".into()));
+    assert!(!r.m.frozen());
 }
 
 #[test]
@@ -156,11 +174,13 @@ fn a_blocked_country_shuts_and_freezes_until_the_exit_changes() {
     r.geo(Verdict::Silent);
     assert_eq!(r.m.phase(), LinkPhase::Blocked);
     r.next();
-    // один дешёвый ответ «можно» ещё ничего не открывает
-    let epoch = r.m.epoch();
-    let out = r.feed(Input::Geo { epoch, full: false, verdict: Verdict::Allowed("DE".into()) });
-    assert!(matches!(out[..], [Do::Geo { full: true, .. }]), "{out:?}");
-    assert_eq!(r.m.gate(), GateState::Shut);
+    // после запрещённой страны один ответ «можно» не открывает даже сеть
+    r.alive(Ok(()));
+    let out = r.geo(Verdict::Allowed("DE".into()));
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.wait()), (LinkPhase::Blocked, GateState::Shut, true, 5_000));
+    assert!(r.next().iter().any(|d| matches!(d, Do::Geo { full: false, .. })));
+    r.alive(Ok(()));
     let out = r.geo(Verdict::Allowed("DE".into()));
     assert_eq!((events(&out), notices(&out)), (vec![EventKind::Back], vec!["Прокси снова работает"]));
     assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Online, GateState::Open, false));
@@ -195,7 +215,7 @@ fn released_programs_stay_free_until_the_link_is_back() {
     r.next();
     r.alive(Ok(()));
     r.geo(Verdict::Allowed("DE".into()));
-    assert!(!r.m.released());
+    assert!(!r.m.released() && !r.m.frozen(), "размороженных человеком не морозят и до второго ответа");
     r.lose();
     assert!(r.m.frozen(), "новый обрыв — снова заморозка");
     // пока всё хорошо, кнопка ничего не откладывает на будущее
@@ -213,7 +233,7 @@ fn a_new_proxy_is_checked_and_old_answers_are_ignored() {
     assert_eq!(asked.len(), 2);
     assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.country()), (LinkPhase::Checking, GateState::Hold, false, ""));
     r.feed(Input::Alive { epoch: old, result: Err("старый".into()) });
-    r.feed(Input::Geo { epoch: old, full: true, verdict: Verdict::Blocked("RU".into()) });
+    r.feed(Input::Geo { epoch: old, full: true, verdict: Verdict::Blocked("RU".into()), exits: vec![] });
     assert_eq!(r.m.phase(), LinkPhase::Checking);
     r.geo(Verdict::Allowed("NL".into()));
     assert_eq!((r.m.phase(), r.m.country()), (LinkPhase::Online, "NL"));
@@ -225,7 +245,7 @@ fn an_answer_ordered_before_the_loss_does_not_open_the_gate() {
     let epoch = r.m.epoch();
     r.feed(Input::Recheck);
     r.alive(Err("нет связи"));
-    r.feed(Input::Geo { epoch, full: true, verdict: Verdict::Allowed("DE".into()) });
+    r.feed(Input::Geo { epoch, full: true, verdict: Verdict::Allowed("DE".into()), exits: vec![] });
     assert_eq!((r.m.phase(), r.m.gate()), (LinkPhase::Reconnecting, GateState::Shut));
 }
 
@@ -250,20 +270,59 @@ fn silent_services_leave_the_last_confirmed_country() {
 }
 
 #[test]
-fn disagreeing_services_are_asked_again_with_connections_waiting() {
+fn silence_after_a_loss_opens_and_thaws_nothing() {
     let mut r = Run::online(setup());
-    let out = r.geo(Verdict::Unsettled);
-    assert!(matches!(out[..], [Do::Geo { full: true, again: true, .. }]), "{out:?}");
-    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Checking, GateState::Hold, false));
+    r.lose();
+    r.next();
+    r.alive(Ok(()));
+    for wait in [5_000, 5_000, 30_000] {
+        r.geo(Verdict::Silent);
+        assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Checking, GateState::Hold, true));
+        assert!(r.m.view().reason.contains("не называют страну"), "{}", r.m.view().reason);
+        let from = r.now;
+        loop {
+            let out = r.next();
+            if out.iter().any(|d| matches!(d, Do::Live { .. })) {
+                r.alive(Ok(()));
+            }
+            if out.iter().any(|d| matches!(d, Do::Geo { full: true, .. })) {
+                break;
+            }
+        }
+        assert_eq!(r.now - from, wait);
+    }
     r.geo(Verdict::Allowed("DE".into()));
-    assert_eq!(r.m.gate(), GateState::Open);
+    r.confirm("DE");
+    assert_eq!((r.m.gate(), r.m.frozen()), (GateState::Open, false));
+}
+
+#[test]
+fn a_rotating_exit_needs_five_answers_and_is_told_once() {
+    let mut r = Run::online(setup());
+    let exit = |r: &mut Run, ip: &str| {
+        let epoch = r.m.epoch();
+        r.feed(Input::Geo { epoch, full: true, verdict: Verdict::Allowed("DE".into()), exits: vec![("ai".into(), ip.into())] })
+    };
+    exit(&mut r, "192.0.2.1");
+    assert!(exit(&mut r, "2001:db8::1").is_empty(), "IPv6 того же выхода — не смена");
+    exit(&mut r, "192.0.2.1");
+    assert_eq!(notices(&exit(&mut r, "192.0.2.2")), ["Адрес выхода прокси меняется"]);
+    assert!(exit(&mut r, "192.0.2.3").is_empty());
+    r.geo(Verdict::Blocked("RU".into()));
+    for sample in 1..=5 {
+        r.now += 5_000;
+        assert_eq!(r.m.phase(), LinkPhase::Blocked, "ответ {sample}");
+        exit(&mut r, "192.0.2.4");
+    }
+    assert_eq!((r.m.phase(), r.m.frozen()), (LinkPhase::Online, false));
+    assert!(r.m.view().reason.contains("выборочно"));
 }
 
 #[test]
 fn a_cheap_question_without_an_answer_asks_everyone() {
     let mut r = Run::online(setup());
     let epoch = r.m.epoch();
-    let out = r.feed(Input::Geo { epoch, full: false, verdict: Verdict::Silent });
+    let out = r.feed(Input::Geo { epoch, full: false, verdict: Verdict::Silent, exits: vec![] });
     assert!(matches!(out[..], [Do::Geo { full: true, .. }]), "{out:?}");
     assert_eq!(r.m.gate(), GateState::Open);
 }
@@ -335,7 +394,9 @@ fn sleep_freezes_before_and_thaws_only_after_the_check() {
     r.alive(Ok(()));
     let out = r.geo(Verdict::Allowed("DE".into()));
     assert!(notices(&out).is_empty() && events(&out).is_empty(), "{out:?}");
-    assert_eq!((r.m.gate(), r.m.frozen()), (GateState::Open, false));
+    assert_eq!((r.m.gate(), r.m.frozen()), (GateState::Open, true));
+    r.confirm("DE");
+    assert!(!r.m.frozen());
 }
 
 #[test]

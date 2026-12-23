@@ -6,6 +6,8 @@ use crate::check::BLOCKED;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     pub ai: bool,
+    /// Имя службы: адрес выхода сравнивают только с её же прежними ответами.
+    pub from: String,
     pub country: String,
     pub ip: String,
 }
@@ -14,9 +16,7 @@ pub struct Answer {
 pub enum Verdict {
     Allowed(String),
     Blocked(String),
-    /// Службы расходятся: спросить ещё раз, а пока считать худшее.
-    Unsettled,
-    /// Никто не ответил.
+    /// Никто не назвал страну. Это не «можно»: после обрыва программы по такому ответу не размораживаются.
     Silent,
 }
 
@@ -30,21 +30,15 @@ pub fn is_blocked(country: &str) -> bool {
     BLOCKED.contains(&country)
 }
 
-/// Вывод по ответам. Запрещённая страна от службы на адресе сервиса ИИ или от двух сторонних закрывает связь.
-/// Один сторонний «голос против» — противоречие: сначала спрашиваем ещё раз (`again` — это уже повторный опрос),
-/// потом верим службе сервиса ИИ, а без неё — худшему.
-pub fn judge(answers: &[Answer], again: bool) -> Verdict {
-    if let Some(a) = answers.iter().find(|a| a.ai && is_blocked(&a.country)) {
-        return Verdict::Blocked(a.country.clone());
-    }
-    let against: Vec<&Answer> = answers.iter().filter(|a| !a.ai && is_blocked(&a.country)).collect();
-    let ai = answers.iter().find(|a| a.ai);
-    let allowed = ai.or_else(|| answers.iter().find(|a| !is_blocked(&a.country)));
-    match (against.len(), ai) {
-        (0, _) => allowed.map_or(Verdict::Silent, |a| Verdict::Allowed(a.country.clone())),
-        (1, Some(ai)) if again => Verdict::Allowed(ai.country.clone()),
-        (1, _) if !again && allowed.is_some() => Verdict::Unsettled,
-        _ => Verdict::Blocked(against[0].country.clone()),
+/// Вывод по ответам. Службы на адресах сервисов ИИ решают: запрещённая страна хоть у одной закрывает связь, даже
+/// если другая называет разрешённую (двойной стек или меняющийся выход). Остальные спрашиваются, только когда эти
+/// молчат; тогда запрещённой страны от любой из них достаточно.
+pub fn judge(answers: &[Answer]) -> Verdict {
+    let ai = answers.iter().filter(|a| a.ai);
+    let heard: Vec<&Answer> = if ai.clone().next().is_some() { ai.collect() } else { answers.iter().collect() };
+    match heard.iter().find(|a| is_blocked(&a.country)) {
+        Some(a) => Verdict::Blocked(a.country.clone()),
+        None => heard.first().map_or(Verdict::Silent, |a| Verdict::Allowed(a.country.clone())),
     }
 }
 
@@ -53,7 +47,7 @@ mod tests {
     use super::*;
 
     fn a(ai: bool, country: &str) -> Answer {
-        Answer { ai, country: country.into(), ip: "192.0.2.1".into() }
+        Answer { ai, from: "x".into(), country: country.into(), ip: "192.0.2.1".into() }
     }
 
     #[test]
@@ -65,25 +59,20 @@ mod tests {
     }
 
     #[test]
-    fn the_verdict_follows_the_ai_side_and_two_others() {
+    fn the_ai_side_decides_and_others_only_when_it_is_silent() {
         use Verdict::*;
-        let (de, nl) = (|| Allowed("DE".into()), || Allowed("NL".into()));
+        let de = || Allowed("DE".into());
         let ru = || Blocked("RU".into());
-        for (answers, again, want) in [
-            (vec![], false, Silent),
-            (vec![a(true, "DE")], false, de()),
-            (vec![a(false, "NL")], false, nl()),
-            (vec![a(false, "NL"), a(true, "DE")], false, de()),
-            (vec![a(true, "RU"), a(false, "DE"), a(false, "DE")], false, ru()),
-            (vec![a(true, "DE"), a(true, "RU")], false, ru()),
-            (vec![a(true, "DE"), a(false, "RU"), a(false, "RU")], false, ru()),
-            (vec![a(true, "DE"), a(false, "RU"), a(false, "DE")], false, Unsettled),
-            (vec![a(true, "DE"), a(false, "RU"), a(false, "DE")], true, de()),
-            (vec![a(false, "DE"), a(false, "RU")], false, Unsettled),
-            (vec![a(false, "DE"), a(false, "RU")], true, ru()),
-            (vec![a(false, "RU")], false, ru()),
+        for (answers, want) in [
+            (vec![], Silent),
+            (vec![a(true, "DE")], de()),
+            (vec![a(true, "DE"), a(true, "RU")], ru()),
+            (vec![a(false, "RU"), a(true, "DE")], de()),
+            (vec![a(false, "DE")], de()),
+            (vec![a(false, "RU")], ru()),
+            (vec![a(false, "DE"), a(false, "RU")], ru()),
         ] {
-            assert_eq!(judge(&answers, again), want, "{answers:?} {again}");
+            assert_eq!(judge(&answers), want, "{answers:?}");
         }
     }
 }
