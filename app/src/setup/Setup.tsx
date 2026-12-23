@@ -43,11 +43,19 @@ export default function Setup({ st, onClose }: { st: State; onClose: () => void 
     // Загружаем заранее, чтобы галочки на втором шаге не менялись на глазах.
     useAppIcons();
     useInstalled();
-    // Фокус на заголовок нового шага, но не при открытии мастера.
+    // Фокус на заголовок нового шага, на последнем на выключатель; при открытии мастера не трогаем.
     const mounted = useRef(false);
     useEffect(() => {
         if (!mounted.current) { mounted.current = true; return; }
-        box.current?.querySelector<HTMLElement>(`[data-step="${step}"] h1, [data-step="${step}"] [data-focus]`)?.focus({ preventScroll: true });
+        let frame = 0, left = 30;
+        // выключатель появляется на кадр-другой позже: сначала измеряется поле
+        const aim = () => {
+            const target = box.current?.querySelector<HTMLElement>(`[data-step="${step}"] h1[tabindex], [data-step="${step}"] .setup-field [role=switch]`);
+            if (target) target.focus({ preventScroll: true });
+            else if (left--) frame = requestAnimationFrame(aim);
+        };
+        aim();
+        return () => cancelAnimationFrame(frame);
     }, [step]);
     const shift = still ? 0 : 24;
     const slide = {

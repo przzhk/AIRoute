@@ -46,8 +46,7 @@
 .setup-body>.boot-row{margin-top:14px}
 
 /* последний шаг: общая схема линий в поле постоянной высоты */
-.setup-field{display:grid;height:clamp(272px,50vh,336px);border-radius:var(--r-field)}
-.setup-field:focus{outline:none}
+.setup-field{display:grid;height:clamp(272px,50vh,336px)}
 .setup-body>.setup-field+.hint{margin-top:12px}
 
 @media (hover:hover) and (pointer:fine){

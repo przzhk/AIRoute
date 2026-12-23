@@ -79,7 +79,7 @@ export default function Apps({ st }: { st: State }) {
         const v = verdict({ on: st.on, chosen, phase: st.link.phase, frozen, running: app?.running, protect: st.guard.protect });
         const traffic = by.get(dest.option);
         const tool = app ? TOOL_OF[app.id] : undefined;
-        const note = !app ? null : [!here ? "программа не установлена" : app.running ? "открыта" : null, toolNote(st, app.id, (t) => installs[t])].filter(Boolean);
+        const note = !app ? null : [!here ? "не установлен" : app.running ? "открыт" : null, toolNote(st, app.id, (t) => installs[t])].filter(Boolean);
         return (
             <DestRow key={dest.option} dest={dest} verdict={v} chosen={chosen} bytes={traffic?.bytes ?? 0} icon={app ? icons[app.id] : undefined}
                 size={compact ? 28 : 40} absent={!here} open={!!app && app.id === wanted} note={note?.map((n, i) => <span key={i}> · {n}</span>)}>

@@ -139,12 +139,12 @@ export function installDemo() {
         install_update: async () => {
             for (let p = 0; p <= 100; p += 5) { await emit("update_progress", { percent: p }); await wait(120); }
         },
-        restart_app: (a) => wait(800).then(() => `${state.apps.find((x) => x.id === a.id)?.name} перезапущена`),
+        restart_app: (a) => wait(800).then(() => `${state.apps.find((x) => x.id === a.id)?.name} перезапущен.`),
         launch_app: (a) => wait(800).then(() => {
             running.add(a.id);
             next({ apps: state.apps.map((x) => ({ ...x, running: running.has(x.id) })) });
             send();
-            return `${state.apps.find((x) => x.id === a.id)?.name} запущена`;
+            return `${state.apps.find((x) => x.id === a.id)?.name} запущен.`;
         }),
         export_settings: () => "Настройки сохранены",
         import_settings: () => result({}, ["Настройки загружены"]),

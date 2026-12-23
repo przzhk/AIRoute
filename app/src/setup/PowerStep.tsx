@@ -42,7 +42,7 @@ export function PowerStep({ st, back, fix, choose, done }: Props) {
     return (
         <Screen onSubmit={done} back={back}
             hero={(
-                <div className="setup-field" data-focus tabIndex={-1} aria-label="Включение">
+                <div className="setup-field">
                     <Field st={st} onToggle={power.toggle} onStation={choose} onProxy={fix} />
                 </div>
             )}

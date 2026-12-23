@@ -44,7 +44,7 @@ test("строка программы говорит, куда она идёт �
     assert.equal(verdict({ ...base, phase: "reconnecting" }).word, "выход закрыт");
     assert.equal(verdict({ ...base, phase: "reconnecting", protect: false }).word, "нет связи");
     assert.equal(verdict({ ...base, phase: "blocked" }).tone, "danger");
-    assert.equal(verdict({ ...base, phase: "blocked", frozen: true }).word, "заморожена");
+    assert.equal(verdict({ ...base, phase: "blocked", frozen: true }).word, "заморожен");
 });
 
 test("ответ на «Куда идёт адрес?» учитывает выключатель и связь, а не только списки", () => {

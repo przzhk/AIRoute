@@ -16,15 +16,16 @@ export function Desktop({ app, here }: { app: AppView; here: boolean }) {
         if (await announce(app.running ? api.restartApp(app.id) : api.launchApp(app.id))) setTimeout(refreshApps, 5000);
         setBusy(false);
     };
-    const text = !here ? "Не установлена на этом компьютере. Переключатель можно включить заранее."
-        : app.running ? "Открыта. Если меняли переключатель, перезапустите: прокси подхватывается при запуске. Сначала сохраните работу."
-        : "Сейчас закрыта.";
+    const text = !here ? "Не установлен на этом компьютере. Переключатель можно включить заранее."
+        // когда программу открыли, интерфейс не знает, поэтому совет один для всех открытых
+        : app.running ? "Открыт. После смены переключателя нужен перезапуск."
+        : "Не запущен.";
     return (
         <Block title="Программа для Windows" action={here && <Button size="s" busy={busy} onClick={start}>{app.running ? "Перезапустить" : "Запустить"}</Button>}>
             <p>
                 {text}
                 {app.id === "chatgpt" && " Codex находится внутри этой программы."}
-                {app.id === "cursor" && " Раньше называлась Cursor."}
+                {app.id === "cursor" && " Раньше назывался Cursor."}
             </p>
         </Block>
     );

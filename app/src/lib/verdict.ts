@@ -19,7 +19,7 @@ type Facts = {
 
 /** Куда сейчас идёт программа или набор адресов. */
 export function verdict({ on, chosen, phase, frozen, running, protect = true }: Facts): Verdict {
-    if (frozen) return { tone: "frost", word: "заморожена", why: "ждёт связь с прокси" };
+    if (frozen) return { tone: "frost", word: "заморожен", why: "ждёт связь с прокси" };
     if (!chosen) return { tone: on && running ? "warn" : "idle", word: "напрямую", why: "переключатель выключен" };
     if (!on) return { tone: "idle", word: "напрямую", why: "AIRoute выключен" };
     const shut = protect ? "выход закрыт" : "нет связи";

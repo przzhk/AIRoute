@@ -54,7 +54,7 @@ export function AppsStep({ st, next, back }: { st: State; next: () => void; back
                         <AppIcon id={a.id} icon={icons[a.id]} size={32} />
                         <span className="grow">
                             <span className="t">{a.name}</span>
-                            {known && <span className="d">{isInstalled(a, installed) ? "Есть на этом компьютере" : "Не установлена. Можно отметить заранее"}</span>}
+                            {known && <span className="d">{isInstalled(a, installed) ? "Есть на этом компьютере" : "Не установлен. Можно отметить заранее"}</span>}
                         </span>
                         <input type="checkbox" checked={on[ROUTE[a.id]]} onChange={() => flip(ROUTE[a.id])} />
                     </label>

@@ -32,7 +32,7 @@ export function RestartList({ apps, restarted, restart }: { apps: AppView[] } & 
                 {apps.map((a) => {
                     const state = restarted[a.id];
                     return (
-                        <Row key={a.id} lead={<AppIcon id={a.id} icon={icons[a.id]} size={32} />} title={a.name} desc={state === "done" && "Перезапущена"}>
+                        <Row key={a.id} lead={<AppIcon id={a.id} icon={icons[a.id]} size={32} />} title={a.name} desc={state === "done" && "Перезапущен"}>
                             {state === "done" ? <Ico d={I.check} className="good" /> : <Button busy={state === "busy"} onClick={() => restart(a.id)}>Перезапустить</Button>}
                         </Row>
                     );
