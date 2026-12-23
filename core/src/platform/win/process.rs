@@ -162,8 +162,13 @@ pub fn running_apps() -> HashSet<&'static str> {
 /// true — все закрылись сами.
 pub fn wait_own_copies(wait: Duration) -> bool {
     let Ok(me) = std::env::current_exe() else { return true };
-    let name = me.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mine = me.to_string_lossy().into_owned();
+    wait_copies(&me, wait)
+}
+
+/// То же для программы по пути `exe`: сторожа, например, убирает деинсталлятор.
+pub fn wait_copies(exe: &Path, wait: Duration) -> bool {
+    let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mine = exe.to_string_lossy().into_owned();
     let others = || -> Vec<u32> {
         let snapshot = Snapshot::take();
         snapshot.named(&name).filter(|&pid| pid != std::process::id() && image_path(pid).eq_ignore_ascii_case(&mine)).collect()

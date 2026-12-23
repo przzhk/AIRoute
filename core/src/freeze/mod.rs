@@ -2,7 +2,20 @@
 //! Замораживает отдельный процесс-сторож (`guard`), потому что заморозка живёт, пока открыты его описатели:
 //! что бы ни случилось со сторожем, Windows разморозит всё сама.
 
+#[cfg(windows)]
+mod client;
+#[cfg(windows)]
+mod guard;
+#[cfg(windows)]
+mod holder;
 pub mod places;
+pub mod proto;
 pub mod rules;
 #[cfg(all(test, windows))]
 pub(crate) mod testing;
+
+#[cfg(windows)]
+pub use client::{GuardClient, WindowsFreezer};
+#[cfg(windows)]
+pub use guard::run as run_guard;
+pub use places::system_rules;

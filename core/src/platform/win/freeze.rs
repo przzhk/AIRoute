@@ -8,12 +8,15 @@
 use super::super::KnownApp;
 use super::discover::{candidates, entries, launchable, local_app_data, store_logo_dirs};
 use super::process::{image_of, table, Entry};
+use super::util::wide;
 use crate::freeze::rules::{normal, Seen};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use windows::core::{s, w, Owned};
-use windows::Win32::Foundation::{FILETIME, HANDLE};
+use std::sync::OnceLock;
+use std::time::Duration;
+use windows::core::{s, w, Owned, PCWSTR};
+use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Security::{
     EqualSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TokenUser, PSID, TOKEN_INFORMATION_CLASS,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
@@ -21,8 +24,13 @@ use windows::Win32::Security::{
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, IsProcessCritical, OpenProcess, OpenProcessToken, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SET_INFORMATION, PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, IsProcessCritical, OpenProcess, OpenProcessToken, SetProcessShutdownParameters,
+    TerminateProcess, WaitForSingleObject, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SUSPEND_RESUME,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW, MSG, WINDOW_EX_STYLE, WM_ENDSESSION, WM_QUERYENDSESSION,
+    WNDCLASSW, WS_OVERLAPPED,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,6 +360,112 @@ pub fn install_dirs(app: &KnownApp) -> Vec<PathBuf> {
     dirs.sort();
     dirs.dedup();
     dirs
+}
+
+/// Чужой процесс по открытому описателю: дождаться, узнать код выхода, завершить. Пока описатель открыт,
+/// номер никому не достанется.
+pub struct Watched(Owned<HANDLE>);
+
+// описатель не привязан к потоку
+unsafe impl Send for Watched {}
+unsafe impl Sync for Watched {}
+
+impl Watched {
+    pub fn open(pid: u32) -> Option<Watched> {
+        // SAFETY: описатель закрывает Owned
+        unsafe {
+            let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+            let process = OpenProcess(rights | PROCESS_TERMINATE, false, pid).or_else(|_| OpenProcess(rights, false, pid)).ok()?;
+            Some(Watched(Owned::new(process)))
+        }
+    }
+
+    /// true — процесс завершился за это время.
+    pub fn ends_within(&self, wait: Duration) -> bool {
+        let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: описатель свой и открыт
+        unsafe { WaitForSingleObject(*self.0, ms) == WAIT_OBJECT_0 }
+    }
+
+    /// Код выхода завершившегося процесса.
+    pub fn exit_code(&self) -> Option<u32> {
+        let mut code = 0;
+        // SAFETY: значение принадлежит вызову
+        unsafe { GetExitCodeProcess(*self.0, &mut code) }.ok()?;
+        self.ends_within(Duration::ZERO).then_some(code)
+    }
+
+    pub fn kill(&self) {
+        // SAFETY: описатель свой и открыт
+        let _ = unsafe { TerminateProcess(*self.0, 1) };
+    }
+
+    /// Путь exe; читать, пока процесс жив.
+    pub fn image(&self) -> String {
+        image_of(*self.0)
+    }
+}
+
+/// Windows спрашивает процессы о конце сеанса по очереди, с большего уровня: сторож должен разморозить программы
+/// раньше, чем их спросят, иначе замороженное окно задержало бы выключение.
+pub fn ask_first_at_shutdown() {
+    // SAFETY: значения из разрешённого приложениям диапазона
+    let _ = unsafe { SetProcessShutdownParameters(0x3FF, 0) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// Windows спрашивает, можно ли закончить сеанс.
+    Asked,
+    /// Выход отменили.
+    Cancelled,
+    Ending,
+}
+
+/// Класс невидимого окна сторожа: окнам только для сообщений Windows о конце сеанса не сообщает.
+pub const GUARD_WINDOW: &str = "AIRouteGuard";
+
+static SESSION: OnceLock<Box<dyn Fn(SessionEnd) + Send + Sync>> = OnceLock::new();
+
+/// Вызывает `f` о конце сеанса, начиная с вопроса о нём. Действует один вызов на процесс.
+pub fn on_session(f: impl Fn(SessionEnd) + Send + Sync + 'static) {
+    if SESSION.set(Box::new(f)).is_err() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let name = wide(GUARD_WINDOW);
+        let class = WNDCLASSW { lpfnWndProc: Some(session_proc), lpszClassName: PCWSTR(name.as_ptr()), ..Default::default() };
+        // SAFETY: класс и окно живут до конца процесса, окно обслуживает этот же поток
+        unsafe {
+            RegisterClassW(&class);
+            if CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, w!(""), WS_OVERLAPPED, 0, 0, 0, 0, None, None, None, None).is_err() {
+                return;
+            }
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                DispatchMessageW(&message);
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn session_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let tell = |what| {
+        if let Some(f) = SESSION.get() {
+            f(what)
+        }
+    };
+    match message {
+        WM_QUERYENDSESSION => {
+            tell(SessionEnd::Asked);
+            LRESULT(1)
+        }
+        WM_ENDSESSION => {
+            tell(if wparam.0 != 0 { SessionEnd::Ending } else { SessionEnd::Cancelled });
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(window, message, wparam, lparam),
+    }
 }
 
 #[cfg(test)]
