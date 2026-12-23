@@ -63,11 +63,11 @@ export function ProxyRow({ st, proxy: p, index, last, spare, ping, onPing }: Pro
                         onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") setName(null); }} />
                 ) : (
                     <div className="px-name">
-                        <span className="clip" title={p.name}>{p.name}</span>
+                        <span className="px-title" title={p.name}>{p.name}</span>
                         {(p.active || spare > 0) && <span className="px-role">{p.active ? "используется" : `запасной ${spare}`}</span>}
                     </div>
                 )}
-                <div className="px-addr mono clip" title={p.display}>{p.scheme.toUpperCase()} {p.display}</div>
+                <div className="px-addr mono" title={p.display}>{p.scheme.toUpperCase()} {p.display}</div>
                 {p.active && <LinkLine st={st} />}
                 {p.incomplete && <div className="px-state warn">Настройки загружены без пароля. Удалите этот прокси и добавьте заново.</div>}
             </div>

@@ -16,7 +16,9 @@
 .px.on.reconnecting .node,.px.on.offline .node{background:var(--amber);color:var(--ink);box-shadow:inset 0 0 0 3px var(--ink)}
 .px.on.blocked .node{background:var(--coral);color:var(--ink);box-shadow:inset 0 0 0 3px var(--ink)}
 .px-name{display:flex;align-items:baseline;gap:10px;min-width:0;font-weight:600}
-.px-name .clip{min-width:0}
+/* название и адрес переносятся, а не обрываются: по началу два прокси часто не различить, а порт стоит в конце */
+.px-title,.px-addr{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;min-width:0;overflow-wrap:anywhere}
+.px-addr{-webkit-line-clamp:3}
 .px-role{flex:none;color:var(--faint);font-size:12.5px;font-weight:600}
 .px.on .px-role{color:var(--text)}
 .px-addr{color:var(--soft);font-size:12.5px;user-select:text}
