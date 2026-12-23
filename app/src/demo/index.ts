@@ -12,6 +12,17 @@ import { APP_IDS, scenario, withPhase } from "./scenario";
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
+const NOTES = [
+    "## Что нового",
+    "- Защита от утечки: без прокси сервисы ИИ не выходят в сеть напрямую",
+    "- Программы замирают при обрыве и продолжают с того же места",
+    "- Claude Code и Codex CLI ставятся прямо из AIRoute",
+    "- Новый вид: схема линий на главной и в мини-окне",
+    "- Свой промежуток проверки, от минуты до суток",
+    "- Адреса и трафик переехали в «Программы»",
+    "- Исправлены значки Grok Build и ChatGPT",
+].join("\n");
+
 export function installDemo() {
     const params = new URLSearchParams(location.search);
     const start = scenario(params, Date.now());
@@ -131,13 +142,19 @@ export function installDemo() {
         install_tool: (a) => install(a.tool),
         cancel_install: (a) => { installs.set(a.tool, true); },
         check_update: () => wait(700).then(() => {
+            if (params.get("updatefail") === "check") throw "Не получилось связаться с GitHub. Проверьте интернет и прокси.";
             next({ lastUpdateCheck: Date.now() });
             send();
             const version = params.get("update");
-            return version ? { available: true, version, notes: "Защита от утечки, установка Claude Code и Codex CLI из программы и новый вид." } : { available: false };
+            return version ? { available: true, version, notes: NOTES } : { available: false };
         }),
         install_update: async () => {
-            for (let p = 0; p <= 100; p += 5) { await emit("update_progress", { percent: p }); await wait(120); }
+            for (let p = 0; p <= 100; p += 5) {
+                // nosize=1: сервер не назвал размер; updatefail=install: обрыв на середине
+                await emit("update_progress", { percent: params.has("nosize") ? null : p });
+                await wait(120);
+                if (p === 40 && params.get("updatefail") === "install") throw "Соединение оборвалось во время загрузки.";
+            }
         },
         restart_app: (a) => wait(800).then(() => `${state.apps.find((x) => x.id === a.id)?.name} перезапущен.`),
         launch_app: (a) => wait(800).then(() => {
@@ -155,7 +172,7 @@ export function installDemo() {
     // остальное (окно, диалоги, журнал ошибок) молча ничего не делает
     mockIPC((cmd, args) => commands[cmd]?.(args), { shouldMockEvents: true });
 
-    if (params.has("update")) wait(300).then(() => emit("update", { version: params.get("update"), notes: null }));
+    if (params.has("update")) wait(300).then(() => emit("update", { version: params.get("update"), notes: NOTES }));
     if (params.has("live")) {
         setInterval(() => emit("latency", latency(Date.now()).slice(-1)[0]), 5000);
         setInterval(() => emit("stats", stats(Date.now())), 2000);

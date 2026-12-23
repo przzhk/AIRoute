@@ -1,5 +1,6 @@
 // Логика страниц «Программы», «Настройки» и мастера: без DOM и без ожиданий.
 import assert from "node:assert/strict";
+import { noteLines, updateStep } from "../src/lib/updatePanel.ts";
 import { test } from "node:test";
 import { installBlock, toolVerdict } from "../src/lib/tools.ts";
 import { ownerOf, splitAddresses, splitTraffic } from "../src/lib/listTraffic.ts";
@@ -87,4 +88,24 @@ test("время проверки: сегодня, вчера, дата", () => 
     assert.equal(fmtWhen(new Date(2026, 11, 23, 0, 5).getTime(), now), "сегодня в 00:05");
     assert.equal(fmtWhen(new Date(2026, 11, 22, 23, 59).getTime(), now), "вчера в 23:59");
     assert.equal(fmtWhen(new Date(2026, 11, 12, 18, 0).getTime(), now), "12 декабря в 18:00");
+});
+
+test("панель обновлений: что показывать", () => {
+    const base = { found: false, installing: false, percent: null, error: null, checking: false, checkError: null, offline: false, checked: true };
+    assert.equal(updateStep(base), "latest");
+    assert.equal(updateStep({ ...base, checked: false }), "never");
+    assert.equal(updateStep({ ...base, checking: true }), "checking");
+    assert.equal(updateStep({ ...base, offline: true }), "uncheckable");
+    assert.equal(updateStep({ ...base, checkError: "нет ответа" }), "uncheckable");
+    const found = { ...base, found: true };
+    assert.equal(updateStep(found), "available");
+    assert.equal(updateStep({ ...found, installing: true }), "downloading");
+    assert.equal(updateStep({ ...found, installing: true, percent: 40 }), "downloading");
+    assert.equal(updateStep({ ...found, installing: true, percent: 100 }), "installing");
+    assert.equal(updateStep({ ...found, error: "оборвалось" }), "failed");
+});
+
+test("что нового построчно", () => {
+    assert.deepEqual(noteLines("## Что нового\r\n\r\n- **Первое**\n* второе\nтретье\n**Full Changelog**: https://example.com"), ["Первое", "второе", "третье"]);
+    assert.deepEqual(noteLines(null), []);
 });
