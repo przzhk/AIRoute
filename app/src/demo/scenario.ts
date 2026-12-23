@@ -33,7 +33,7 @@ export function withPhase(s: State, phase: LinkPhase, now: number): State {
         ip: phase === "online" || phase === "checking" ? "203.0.113.24" : phase === "blocked" ? "198.51.100.7" : "",
         apps: s.apps.map((a) => ({ ...a, routed: on && !!(s.groupsOn[a.id === "chatgpt" ? "openai" : a.id] || s.presetsOn[a.id]) })),
         link: {
-            phase, since: now - (phase === "online" ? 3_725_000 : 4000), reason,
+            phase, since: now - (phase === "online" ? 3_725_000 : phase === "off" ? 180_000 : 90_000), reason,
             attempt: phase === "reconnecting" ? 3 : 0, nextTryAt: phase === "reconnecting" ? now + 8000 : null, onBackup: s.link.onBackup,
         },
         guard: { ...s.guard, frozen },
@@ -54,7 +54,7 @@ export function scenario(params: URLSearchParams, now: number): Scenario {
     const tool = (id: ToolId) => ({ installed: tools.includes(id), connected: tools.includes(id) && phase !== "off", running: false });
 
     const base: State = {
-        revision: 1, proxies, active: empty ? null : "p1", failover: true, relayPort: 17890, relayAlive: !params.has("relay"),
+        revision: 1, proxies, active: empty ? null : params.has("backup") ? "p3" : "p1", failover: true, relayPort: 17890, relayAlive: !params.has("relay"),
         relayError: params.has("relay") ? "Порт 17890 занят другой программой." : "",
         on: false, onSince: 0, systemPAC: false, systemPACNow: false,
         antigravity: false, antigravityInstalled: installedIds.includes("antigravity"), envVars: false,

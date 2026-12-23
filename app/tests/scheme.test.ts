@@ -5,11 +5,13 @@ import { layout, length, rounded } from "../src/components/scheme/geometry.ts";
 import { arrived, at, fraction, plan, samples } from "../src/components/scheme/scene.ts";
 import { exposed, stations } from "../src/components/scheme/stations.ts";
 import { accusative, explain, type Facts, stateWord } from "../src/components/scheme/words.ts";
+import { chartGeometry } from "../src/components/chartGeometry.ts";
 import { active } from "../src/lib/activity.ts";
+import { visibleLatency } from "../src/lib/latency.ts";
 import type { State } from "../src/ipc/types.ts";
 
 test("станции не наезжают друг на друга и на края при любом числе и размере", () => {
-    for (const w of [570, 580, 700, 884, 1200]) for (const h of [272, 320, 372]) for (let n = 1; n <= 6; n++) {
+    for (const w of [570, 580, 700, 760, 884]) for (const h of [272, 320, 372]) for (let n = 1; n <= 6; n++) {
         const l = layout(w, h, n);
         assert.equal(l.branches.length, n);
         assert.ok(l.tileX + l.tile + 14 + l.labelW <= w, "подпись помещается по ширине");
@@ -26,15 +28,6 @@ test("станции не наезжают друг на друга и на кр
         assert.ok(l.swX + 46 < l.barX, `выключатель не под преградой ${w}`);
         assert.ok(l.proxyX + l.proxyR < l.forkX);
         assert.ok(l.forkX < l.trunkX && l.trunkX < l.tileX);
-    }
-});
-
-test("в узком месте у станций остаются одни значки, и линия не заезжает сама на себя", () => {
-    for (const w of [480, 520, 556]) for (let n = 1; n <= 6; n++) {
-        const l = layout(w, 240, n);
-        assert.equal(l.labelW, 0);
-        assert.ok(l.tileX + l.tile <= w - l.pad);
-        assert.ok(l.swX + 46 < l.barX && l.proxyX + l.proxyR < l.forkX && l.forkX < l.tileX, `порядок узлов ${w}`);
     }
 });
 
@@ -111,7 +104,11 @@ test("на схеме только установленные или включ�
     const rest = web.at(-1)!;
     assert.equal(rest.name, "Другие адреса");
     assert.deepEqual(rest.domains, ["github.com", "perplexity.ai"]);
-    assert.equal(stations(state({ presetsOn: { github: true } }), {}).at(-1)!.name, "github");
+    const one = stations(state({ presetsOn: { github: true } }), {}).at(-1)!;
+    assert.deepEqual([one.name, one.logo, one.status], ["github", "github", "Через прокси"]);
+    const broken = { ...state().link, phase: "blocked" as const };
+    assert.equal(stations(state({ presetsOn: { github: true }, link: broken }), {}).at(-1)!.status, "Закрыт");
+    assert.deepEqual([rest.logo, stations(state({ presetsOn: { github: true }, extraDomains: "a.example", link: broken }), {}).at(-1)!.status], [undefined, "Закрыты"]);
     assert.equal(stations(state({ extraDomains: "a.example\n\n b.example " }), {}).at(-1)!.domains.join(), "a.example,b.example");
 });
 
@@ -147,4 +144,18 @@ test("капсулы только там, где счётчики выросли
     assert.deepEqual(active([host("claude.ai", 5), host("chatgpt.com", 5)], [host("claude.ai", 9), host("chatgpt.com", 5)], list), [0]);
     assert.deepEqual(active([], [host("api.chatgpt.com", 1), host("notchatgpt.com", 1)], list), [1]);
     assert.deepEqual(active([host("claude.ai", 50)], [host("claude.ai", 0)], list), []);
+});
+
+test("без связи нет свежих замеров, а график кончается там, где они кончились", () => {
+    const points: [number, number | null][] = [[0, 80], [5000, 90], [10000, 85], [15000, null], [20000, 70]];
+    assert.deepEqual(visibleLatency(points, "online", 0, 25000), { shown: points, after: 0 });
+    const off = visibleLatency(points, "off", 10000, 40000);
+    assert.deepEqual([off.shown.map((p) => p[0]), off.after], [[0, 5000], 7]);
+    const lost = visibleLatency(points, "reconnecting", 10000, 25000);
+    assert.deepEqual([lost.shown.map((p) => p[1]), lost.after], [[80, 90, null], 2]);
+
+    const live = chartGeometry(points.slice(0, 3), 400, 100);
+    const ended = chartGeometry(points.slice(0, 3), 400, 100, 40);
+    assert.ok(live.head && !ended.head);
+    assert.ok(ended.lines[0].at(-1)![0] < live.lines[0].at(-1)![0] - 100);
 });

@@ -23,9 +23,11 @@ function Under({ st }: { st: State }) {
     const last = points.length ? points[points.length - 1][1] : undefined;
     const active = st.proxies.find((p) => p.active);
     if (!active) return <p className="mini-line">Прокси не добавлен</p>;
+    // страна выхода есть, только когда прокси действительно куда-то вышел; имя прокси видно в списке ниже
+    const exit = st.link.phase === "online" || st.link.phase === "blocked" ? countryName(st.country) : "";
     return (
         <p className="mini-line">
-            <span className="grow" title={active.name}>{countryName(st.country) || active.name}</span>
+            <span className="grow">{exit ? `Выход: ${exit}` : "Прокси"}</span>
             {st.link.phase === "online" && last != null && <span>{last} мс</span>}
         </p>
     );

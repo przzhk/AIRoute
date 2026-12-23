@@ -42,13 +42,17 @@ export function Canvas({ st, box, l, stations, onToggle, onProxy, labels, classN
     if (coloured) tone.current = TONE[phase] ?? "lime";
     const mix = was.current && coloured;
     was.current = coloured;
+    // после обрыва ободы не бледнеют на тот миг, пока линия снова идёт к станциям
+    const recovered = useRef(false);
+    if (bucket === "cut") recovered.current = true;
+    else if (bucket !== "open") recovered.current = false;
 
     const under = proxyLabel(phase, countryName(st.country));
     const hop = under === "Прокси" ? under : `Прокси: ${under}`;
 
     return (
         <div ref={box} className={className ? `scheme ${className}` : "scheme"} data-phase={phase} data-lit={coloured || undefined}
-            data-tone={tone.current} data-tauri-drag-region={className === "small" || undefined}>
+            data-tone={tone.current} data-inked={recovered.current || undefined} data-tauri-drag-region={className === "small" || undefined}>
             {l && (
                 <>
                     <RestLines l={l} stations={stations} off={phase === "off"} />

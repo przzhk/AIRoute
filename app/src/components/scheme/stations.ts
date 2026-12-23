@@ -12,6 +12,8 @@ export type Station = {
     status: string;
     /** Адреса, по трафику которых на ветке бегут капсулы. */
     domains: string[];
+    /** Значок последней станции, когда за ней один сервис. */
+    logo?: string;
 };
 
 const groupDomains = (st: State, id: string) => st.groups.find((g) => g.id === id)?.domains ?? [];
@@ -32,9 +34,12 @@ function rest(st: State, phase: LinkPhase): Station | null {
     const extra = st.extraDomains.split("\n").map((d) => d.trim()).filter(Boolean);
     const count = presets.length + (other ? 1 : 0) + extra.length;
     if (!count) return null;
+    // один сервис называется по имени и со своим значком, несколько — общей станцией
+    const single = count === 1 && presets.length === 1 ? presets[0] : null;
+    const closed = count === 1 ? "Закрыт" : "Закрыты";
     return {
-        id: "rest", name: count === 1 && presets.length === 1 ? presets[0].name : "Другие адреса", on: true, frozen: false,
-        status: phase === "off" ? "Напрямую" : phase === "online" ? "Через прокси" : phase === "starting" || phase === "checking" ? "Ждёт проверки" : "Закрыты",
+        id: "rest", name: single?.name ?? "Другие адреса", logo: single?.id, on: true, frozen: false,
+        status: phase === "off" ? "Напрямую" : phase === "online" ? "Через прокси" : phase === "starting" || phase === "checking" ? "Ждёт проверки" : closed,
         domains: [...presets.flatMap((p) => p.domains), ...(other ? groupDomains(st, "other") : []), ...extra],
     };
 }

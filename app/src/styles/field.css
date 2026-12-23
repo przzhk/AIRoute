@@ -46,6 +46,8 @@
 /* пока поле нейтральное, дошедший край лаймовый, как и линия */
 .scheme:not([data-lit]) .hop .ring{border-color:var(--lime)}
 .hop .flag{position:relative}
+.scheme[data-phase=reconnecting] .hop::before,.scheme[data-phase=offline] .hop::before,.scheme[data-phase=blocked] .hop::before,
+.scheme[data-inked] .hop::before{border-color:var(--ink)}
 .scheme[data-phase=off] .hop .flag{filter:saturate(.3);opacity:.6}
 button.hop{transition:transform var(--t-press) var(--ease-out)}
 .scheme button.hop:active{transform:translate(-50%,-50%) scale(.96)}
@@ -67,9 +69,15 @@ button.hop{transition:transform var(--t-press) var(--ease-out)}
   box-shadow:0 0 0 var(--ring) var(--rest-line);transition:transform var(--t-press) var(--ease-out)}
 .station:active .st-tile{transform:scale(.95)}
 .st-tile .ring{position:absolute;inset:calc(-1 * var(--ring));border-radius:calc(var(--r-tile) + var(--ring));border:var(--ring) solid var(--ink);opacity:0}
-.st-tile .app-ico{background:none}
+/* внутри станции одна плитка: у значка нет ни своей подложки, ни обводки, ни тени */
+.scheme .st-tile .app-ico{background:none;box-shadow:none;border-radius:inherit;overflow:hidden}
+.scheme .st-tile[data-art=mark] .app-ico img{width:62%;height:62%}
+/* значок-плитка заходит чуть за край: его собственная кайма не видна под скруглением станции */
+.scheme .st-tile[data-art=full] .app-ico img{width:100%;height:100%;border-radius:0;box-shadow:none;transform:scale(1.07)}
 .st-tile .ico{width:56%;height:56%}
 .station:not([data-on]) .st-tile .app-ico{opacity:.6;filter:grayscale(.6)}
+.scheme[data-phase=reconnecting] .st-tile,.scheme[data-phase=offline] .st-tile,.scheme[data-phase=blocked] .st-tile,
+.scheme[data-inked] .station[data-on] .st-tile{box-shadow:0 0 0 var(--ring) var(--ink)}
 /* иней: набегает снизу быстро, сходит станция за станцией (задержку задаёт компонент) */
 .ice{position:absolute;inset:0;display:grid;place-items:center;border-radius:inherit;background:color-mix(in srgb,var(--frost) 84%,transparent);
   color:var(--frost-ink);clip-path:inset(100% 0 0 0);transition:clip-path 300ms var(--ease-out)}
@@ -79,10 +87,6 @@ button.hop{transition:transform var(--t-press) var(--ease-out)}
 /* капсулы трафика едут по линии и исчезают; постоянной петли нет */
 .caps{position:absolute;inset:0;pointer-events:none}
 .cap{position:absolute;left:0;top:0;width:16px;height:4px;margin:-2px 0 0 -8px;border-radius:2px;background:var(--lime)}
-
-/* шаг настройки */
-.scheme.compact{height:240px;width:100%}
-span.station::after{content:none}
 
 /* мини-окно */
 .scheme.small{flex:none;height:150px}

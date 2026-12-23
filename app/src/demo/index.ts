@@ -75,7 +75,13 @@ export function installDemo() {
     const commands: Record<string, (a: any) => unknown> = {
         get_state: () => state,
         set_option: (a) => setOption(a.name, a.value),
-        get_latency: () => latency(Date.now()),
+        // без связи замеры кончаются там, где она пропала; при обрыве дальше идут неудачные
+        get_latency: () => {
+            const now = Date.now(), { phase: p, since } = state.link;
+            if (p === "online") return latency(now);
+            const lost = p === "reconnecting" || p === "offline";
+            return latency(now).flatMap(([ts, ms]): [number, number | null][] => (ts < since ? [[ts, ms]] : lost ? [[ts, null]] : []));
+        },
         get_events: () => events(Date.now()),
         get_stats: () => stats(Date.now()),
         // настоящих значков в обычном браузере нет; скрипт снимков может подложить свои в window.__icons
@@ -147,7 +153,11 @@ export function installDemo() {
 
     if (params.has("update")) wait(300).then(() => emit("update", { version: params.get("update"), notes: null }));
     if (params.has("live")) {
-        setInterval(() => emit("latency", latency(Date.now()).slice(-1)[0]), 5000);
+        setInterval(() => {
+            const [ts, ms] = latency(Date.now()).slice(-1)[0];
+            const p = state.link.phase;
+            if (p !== "off") emit("latency", [ts, p === "reconnecting" || p === "offline" ? null : ms]);
+        }, 5000);
         setInterval(() => emit("stats", stats(Date.now())), 2000);
     }
     // чтобы менять состояние на ходу из консоли или снимающего скрипта

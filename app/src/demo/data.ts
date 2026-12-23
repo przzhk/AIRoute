@@ -18,8 +18,8 @@ export const PRESETS: Group[] = [
 ];
 
 export const PROXIES: ProxyView[] = [
-    { id: "p1", name: "Нидерланды", scheme: "vless", display: "nl.example.net:443", active: true },
-    { id: "p2", name: "Финляндия", scheme: "socks5", display: "fi.example.net:1080", active: false },
+    { id: "p1", name: "Мой", scheme: "vless", display: "nl.example.net:443", active: true },
+    { id: "p2", name: "Рабочий", scheme: "socks5", display: "fi.example.net:1080", active: false },
     { id: "p3", name: "Запасной", scheme: "http", display: "203.0.113.80:8080", active: false },
 ];
 

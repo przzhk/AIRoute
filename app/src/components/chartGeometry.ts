@@ -6,9 +6,14 @@ const SLOTS = 120;
 export const PAD = { left: 32, bottom: 20, top: 6 };
 
 /** Где на графике размером width × height лежат линия, разрывы и подписи шкалы. */
-export function chartGeometry(points: LatencyPoint[], width: number, height: number) {
+/** after — пустые места справа: замеры кончились раньше, чем «сейчас». */
+export function chartGeometry(points: LatencyPoint[], width: number, height: number, after = 0) {
     // пустые места слева, пока истории меньше 10 минут (undefined), и замеры без связи (null)
-    const data: (number | null | undefined)[] = Array(Math.max(0, SLOTS - points.length)).fill(undefined).concat(points.map((p) => p[1]));
+    const data: (number | null | undefined)[] = [
+        ...Array(Math.max(0, SLOTS - points.length - after)).fill(undefined),
+        ...points.map((p) => p[1]),
+        ...Array(Math.min(SLOTS, after)).fill(undefined),
+    ].slice(-SLOTS);
     const values = data.filter((v): v is number => v != null);
     const max = Math.max(300, Math.ceil((Math.max(0, ...values) * 1.15) / 100) * 100);
     const cw = Math.max(1, width - PAD.left - 4), ch = Math.max(1, height - PAD.bottom - PAD.top), dx = cw / (SLOTS - 1);

@@ -83,9 +83,8 @@ export function layout(w: number, h: number, stations: number): Layout {
     const ring = n > 1 && spacing < 64 ? 3 : 5;
     const tile = R(n > 1 ? clamp(30, spacing - 2 * ring - 4, 52) : 52);
     const base = R(h - clamp(84, h * 0.296, 112));
-    // в узком месте (шаг настройки) подписей у станций нет: остаются одни значки
-    const labelW = w < 560 ? 0 : R(clamp(112, w * 0.2, 196));
-    const tileX = w - pad - (labelW ? labelW + 14 : 0) - tile;
+    const labelW = R(clamp(112, w * 0.2, 196));
+    const tileX = w - pad - labelW - 14 - tile;
     const forkX = R(tileX - clamp(64, w * 0.13, 124));
     const pcSize = w < 660 ? 44 : 52;
     const pcX = pad + 26;
