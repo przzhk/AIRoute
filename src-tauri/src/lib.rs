@@ -38,6 +38,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .manage(AppState::new(relay_host::find_singbox()))
+        // Claude Code или Codex могли поставить без AIRoute, пока окно было в стороне
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(true) = event {
+                commands::tools::on_focus(window.app_handle());
+            }
+        })
         .setup(move |app| {
             setup(app.handle(), hidden)?;
             Ok(())
@@ -70,6 +76,8 @@ pub fn run() {
             commands::apps::launch_app,
             commands::apps::get_app_icons,
             commands::apps::get_installed_apps,
+            commands::tools::install_tool,
+            commands::tools::cancel_install,
             updater::check_update,
             updater::install_update,
             window::toggle_mini,

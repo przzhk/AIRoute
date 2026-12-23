@@ -4,3 +4,4 @@ pub(crate) mod apps;
 pub(crate) mod diag;
 pub(crate) mod proxies;
 pub(crate) mod settings;
+pub(crate) mod tools;
