@@ -33,6 +33,11 @@ function parts(root: HTMLElement, l: Layout): Styles[] {
     ];
 }
 
+/** Станция чуть подаётся вперёд, когда до неё доходит линия. Только на ходу: в покое свой стиль не нужен. */
+const settling = (root: HTMLElement): Styles[] => Array.from(root.querySelectorAll<HTMLElement>("[data-settle]"), (el) => ({
+    el, style: (s: Scene) => ({ transform: `scale(${1 + 0.06 * Math.sin(Math.PI * arrived(s.reach, Number(el.dataset.settle)))})` }),
+}));
+
 const set = (list: Styles[], scene: Scene) => list.forEach(({ el, style }) => Object.assign(el.style, style(scene)));
 
 export function useScene(root: RefObject<HTMLElement | null>, l: Layout | null, bucket: Bucket, key: string) {
@@ -70,7 +75,8 @@ export function useScene(root: RefObject<HTMLElement | null>, l: Layout | null, 
         if (!move.duration) return;
         const times = samples(move);
         const scenes = times.map((t) => at(move, t));
-        const anims = list.map(({ el, style }) => el.animate(
+        const forward = move.kind === "flood" || move.kind === "recover";
+        const anims = [...list, ...(forward ? settling(el) : [])].map(({ el, style }) => el.animate(
             scenes.map((s, i) => ({ ...style(s), offset: times[i] / move.duration })),
             { duration: move.duration, easing: "linear", fill: "backwards" },
         ));

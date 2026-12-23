@@ -39,10 +39,10 @@ export function Field({ st, onToggle, onStation, onProxy }: Props) {
                         data-on={s.on || undefined} data-frozen={s.frozen || undefined} title={s.name}
                         aria-label={`${s.name}: ${s.status.toLowerCase()}. Открыть в «Программах»`}
                         style={{ left: l.tileX - 8, top: b.y - l.tile / 2 - 5, width: l.tile + l.labelW + 26, height: l.tile + 10 }}>
-                        <span className="tile" style={{ width: l.tile, height: l.tile, ["--ring" as string]: `${l.ring}px`, transitionDelay: s.frozen ? undefined : `${i * 90}ms` }}>
+                        <span className="tile" data-settle={s.on ? Math.hypot(l.tileX - l.pcX, b.y - l.base) : undefined} style={{ width: l.tile, height: l.tile, ["--ring" as string]: `${l.ring}px`, transitionDelay: s.frozen ? undefined : `${i * 70}ms` }}>
                             {s.on && <i className="ring" data-at={Math.hypot(l.tileX - l.pcX, b.y - l.base)} />}
                             {s.id === "rest" ? <Ico d={I.proxy} /> : <AppIcon id={s.id} icon={icons[s.id]} size={Math.round(l.tile * 0.64)} />}
-                            <span className="ice" aria-hidden style={{ transitionDelay: s.frozen ? undefined : `${i * 90}ms` }}><Ico d={I.snow} /></span>
+                            <span className="ice" aria-hidden style={{ transitionDelay: s.frozen ? undefined : `${i * 70}ms` }}><Ico d={I.snow} /></span>
                         </span>
                     </button>
                 );
