@@ -210,6 +210,8 @@ impl Link {
         let setup = snapshot.setup.clone();
         lock(&self.core.state).snapshot = snapshot;
         self.feed(Input::Setup(setup));
+        // сразу узнать, пользуются ли сервисами: от этого зависит, как часто проверять
+        self.tick();
     }
 
     /// None — релей слушает, Some — почему нет.
