@@ -1,7 +1,9 @@
 //! Извещения Windows о сети и сне. Обработчик вызывается из системных потоков; о засыпании — синхронно, и Windows
 //! ждёт его возврата: этого хватает, чтобы закрыть заслонку и заморозить программы.
 
+use super::process::Snapshot;
 use crate::lock;
+use crate::platform::{KnownApp, APPS};
 use crate::platform::Signal;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
@@ -129,6 +131,13 @@ fn network() -> (Vec<String>, bool) {
     }
     seen.sort();
     (seen, up)
+}
+
+/// Запущена ли хоть одна программа ИИ. В отличие от `running_apps` считаются и одноимённые инструменты командной
+/// строки: от этого зависит только то, как часто проверять связь.
+pub fn ai_running() -> bool {
+    let snapshot = Snapshot::take();
+    APPS.iter().any(|a| snapshot.runs(&KnownApp { cli_namesake: false, ..*a }))
 }
 
 #[cfg(test)]

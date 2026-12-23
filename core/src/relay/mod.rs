@@ -8,7 +8,7 @@ mod server;
 mod streams;
 mod upstream;
 
-pub use gate::{Gate, GateState, HOLD};
+pub use gate::{Gate, GateState, Report, HOLD, TRAFFIC};
 pub use guard::stand_in;
 pub use local::{guard_serves, relay_alive, request_quit};
 pub(crate) use upstream::tls;
@@ -123,7 +123,7 @@ impl Relay {
         }
         // без прокси проверять нечего
         if !order.is_empty() {
-            self.gate.failed();
+            self.gate.report(Report::Failure);
         }
         Err(last)
     }

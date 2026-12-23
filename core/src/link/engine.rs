@@ -3,10 +3,10 @@
 
 use super::country::{judge, Answer, Verdict};
 use super::probe::{alive, survey, Kept, Way};
-use super::{Do, EventKind, Freeze, FrozenView, Input, LinkEvent, LinkPhase, LinkView, Machine, Setup, Targets, Timing};
+use super::{Activity, Do, EventKind, Freeze, FrozenView, Input, LinkEvent, LinkPhase, LinkView, Machine, Setup, Targets, Timing};
 use crate::config::{Config, ProxyEntry};
 use crate::lock;
-use crate::relay::Gate;
+use crate::relay::{Gate, Report, TRAFFIC};
 use crate::singbox::Ports;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
@@ -24,7 +24,8 @@ const LIVE_TIMEOUT_MAX: u64 = 8_000;
 const HEDGE: Duration = Duration::from_millis(1_000);
 const GEO_TIMEOUT: Duration = Duration::from_secs(6);
 /// Настоящие соединения за это время считаются «программами пользуются».
-const ACTIVE: Duration = Duration::from_secs(180);
+/// Как часто смотреть, запущены ли программы ИИ.
+const LOOK_AGAIN: i64 = 10_000;
 /// Часы убежали дальше ожидаемого на столько — компьютер спал, даже если об этом не известили.
 const SLEPT: i64 = 20_000;
 
@@ -98,6 +99,10 @@ pub struct View {
 pub trait Host: Send + Sync + 'static {
     /// None — настройки сейчас не читаются: всё остаётся как было (иначе защита снялась бы из-за порчи файла).
     fn snapshot(&self) -> Option<Snapshot>;
+    /// Запущена ли программа ИИ. Зовётся не чаще раза в десять секунд.
+    fn programs_running(&self) -> bool {
+        false
+    }
     /// Сделать активным `to`, если активен всё ещё `from`, и запомнить выбор человека.
     fn switch(&self, from: &str, to: &str) -> bool;
     /// Поднять то, что могло упасть (sing-box), перед новой попыткой.
@@ -120,6 +125,9 @@ struct State {
     /// Связь остановлена: программа закрывается, замораживать больше нельзя.
     stopped: bool,
     woke_at: i64,
+    /// Когда смотрели, запущены ли программы, и что увидели.
+    looked: i64,
+    running: bool,
 }
 
 struct Core {
@@ -161,6 +169,8 @@ impl Link {
                 published: None,
                 stopped: false,
                 woke_at: 0,
+                looked: 0,
+                running: false,
             }),
             gate: Arc::default(),
             freezer,
@@ -175,9 +185,12 @@ impl Link {
         });
         let link = Link { core };
         let weak = Arc::downgrade(&link.core);
-        link.core.gate.on_failure(move || {
-            if let Some(core) = weak.upgrade() {
-                Link { core }.suspect();
+        link.core.gate.on_report(move |what| {
+            let Some(core) = weak.upgrade() else { return };
+            let link = Link { core };
+            match what {
+                Report::Failure => link.suspect(),
+                Report::Traffic => link.tick(),
             }
         });
         link
@@ -326,6 +339,31 @@ impl Link {
         state.machine.deadline().into_iter().chain(again).min()
     }
 
+    fn tick(&self) {
+        let activity = self.activity();
+        self.feed(Input::Tick { activity });
+    }
+
+    fn activity(&self) -> Activity {
+        if self.core.gate.used_within(TRAFFIC) {
+            return Activity::Traffic;
+        }
+        let at = now();
+        let running = {
+            let mut state = lock(&self.core.state);
+            if at - state.looked >= LOOK_AGAIN {
+                state.looked = at;
+                state.running = self.core.host.programs_running();
+            }
+            state.running
+        };
+        if running || self.core.gate.open_tunnels() > 0 {
+            Activity::Running
+        } else {
+            Activity::None
+        }
+    }
+
     /// Главный цикл: сроки и вопросы. Заканчивается только вместе с программой.
     pub async fn run(self) {
         let Some(mut queue) = lock(&self.core.queue).take() else { return };
@@ -352,8 +390,7 @@ impl Link {
                     if slept && now() - lock(&self.core.state).woke_at > SLEPT {
                         self.resume();
                     }
-                    let active = self.core.gate.used_within(ACTIVE);
-                    self.feed(Input::Tick { active });
+                    self.tick();
                 }
                 _ = self.core.wake.notified() => {}
             }
@@ -431,8 +468,9 @@ impl Link {
             }
             Do::CheckHome { epoch } => {
                 let Some(home) = &snapshot.home else { return };
-                let ok = matches!(self.examine(&way(home)).await, Some(Verdict::Allowed(_)));
-                self.feed(Input::Home { epoch, ok });
+                let answer = self.examine(&way(home)).await;
+                let ok = matches!(answer, Some(Verdict::Allowed(_)));
+                self.feed(Input::Home { epoch, ok, blocked: matches!(answer, Some(Verdict::Blocked(_))) });
             }
             Do::ReturnHome => {
                 if let Some(home) = &snapshot.home {

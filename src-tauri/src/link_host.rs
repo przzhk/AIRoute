@@ -71,6 +71,10 @@ impl Host for App {
         load().map(|c| snapshot_of(&c, ports)).map_err(|e| log_line(&e)).ok()
     }
 
+    fn programs_running(&self) -> bool {
+        platform::ai_running()
+    }
+
     fn switch(&self, from: &str, to: &str) -> bool {
         match Config::update(|c| Ok(switch_target(c, from, to))) {
             Ok((_, done)) => done,

@@ -3,7 +3,7 @@
 
 use crate::hosts::{GROUPS, PRESETS};
 use crate::route::{Route, Rules};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -32,7 +32,19 @@ impl GateState {
     }
 }
 
-type Hook = Arc<dyn Fn() + Send + Sync>;
+/// Что релей сообщает связи.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Report {
+    /// Соединение через прокси не открылось или оборвалось: пора проверить связь, не дожидаясь очереди.
+    Failure,
+    /// К сервисам ИИ снова пошли после долгой тишины.
+    Traffic,
+}
+
+/// Сколько после соединения считается, что сервисами ИИ пользуются.
+pub const TRAFFIC: Duration = Duration::from_secs(300);
+
+type Hook = Arc<dyn Fn(Report) + Send + Sync>;
 
 #[derive(Clone, Copy)]
 struct Position {
@@ -46,6 +58,8 @@ pub struct Gate {
     position: watch::Sender<Position>,
     /// Когда последний раз проходило соединение с сервисом ИИ, мс от `born`; 0 — ни разу.
     used: AtomicU64,
+    /// Открытые туннели к сервисам ИИ.
+    open: AtomicUsize,
     born: Instant,
     hook: Mutex<Option<Hook>>,
 }
@@ -56,6 +70,7 @@ impl Default for Gate {
             fast: AtomicU8::new(GateState::Open as u8),
             position: watch::Sender::new(Position { state: GateState::Open, shuts: 0 }),
             used: AtomicU64::new(0),
+            open: AtomicUsize::new(0),
             born: Instant::now(),
             hook: Mutex::new(None),
         }
@@ -113,7 +128,21 @@ impl Gate {
 
     /// Прошло соединение с сервисом ИИ.
     pub(super) fn touch(&self) {
+        let quiet = !self.used_within(TRAFFIC);
         self.used.store(self.born.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+        if quiet {
+            self.report(Report::Traffic);
+        }
+    }
+
+    /// Туннель к сервису ИИ открыт, пока жив возвращённый сторож.
+    pub(super) fn hold_open(&self) -> Open<'_> {
+        self.open.fetch_add(1, Ordering::Relaxed);
+        Open(self)
+    }
+
+    pub fn open_tunnels(&self) -> usize {
+        self.open.load(Ordering::Relaxed)
     }
 
     /// Были ли соединения с сервисами ИИ за последнее время `within`.
@@ -122,17 +151,25 @@ impl Gate {
         used > 0 && (self.born.elapsed().as_millis() as u64 + 1).saturating_sub(used) <= within.as_millis() as u64
     }
 
-    /// Подписка связи на сбои настоящих соединений через прокси.
-    pub fn on_failure(&self, f: impl Fn() + Send + Sync + 'static) {
+    /// Подписка связи на то, что происходит с настоящими соединениями.
+    pub fn on_report(&self, f: impl Fn(Report) + Send + Sync + 'static) {
         *crate::lock(&self.hook) = Some(Arc::new(f));
     }
 
-    /// Соединение через прокси не открылось или оборвалось: пора проверить связь, не дожидаясь очереди.
-    pub(super) fn failed(&self) {
+    pub(super) fn report(&self, what: Report) {
         let hook = crate::lock(&self.hook).clone();
         if let Some(hook) = hook {
-            hook();
+            hook(what);
         }
+    }
+}
+
+/// Открытый туннель в счёте заслонки.
+pub(super) struct Open<'a>(&'a Gate);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

@@ -11,7 +11,7 @@ mod probe;
 #[cfg(test)]
 mod tests;
 
-pub use machine::{Do, Input, Machine, Setup, Timing};
+pub use machine::{Activity, Do, Input, Machine, Setup, Timing};
 pub use probe::{Source, SourceKind, Targets};
 
 use serde::Serialize;

@@ -1,7 +1,7 @@
 //! Состояния связи без сети и без ожидания: время двигает сам тест.
 
 use super::country::Verdict;
-use super::machine::{Do, Input, Machine, Setup, Timing};
+use super::machine::{Activity, Do, Input, Machine, Setup, Timing};
 use super::{EventKind, LinkPhase};
 use crate::relay::GateState;
 
@@ -26,6 +26,10 @@ impl Run {
         r.alive(Ok(()));
         r.geo(Verdict::Allowed("DE".into()));
         assert_eq!(r.m.phase(), LinkPhase::Online);
+        // программы запущены; на запасном первый же срок спросил бы о выбранном прокси — это делает сам тест
+        if !r.m.view().on_backup {
+            r.feed(Input::Tick { activity: Activity::Running });
+        }
         r
     }
 
@@ -53,7 +57,7 @@ impl Run {
     fn next(&mut self) -> Vec<Do> {
         let at = self.m.deadline().expect("есть срок");
         self.now = self.now.max(at);
-        self.feed(Input::Tick { active: false })
+        self.feed(Input::Tick { activity: Activity::Running })
     }
 
     fn lose(&mut self) -> Vec<Do> {
@@ -81,7 +85,7 @@ fn switched_off_it_asks_nothing_and_holds_nothing() {
     let mut r = Run::new();
     assert!(r.feed(Input::Setup(Setup { enabled: false, ..setup() })).is_empty());
     assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.deadline()), (LinkPhase::Off, GateState::Open, false, None));
-    for input in [Input::Retry, Input::Recheck, Input::Suspicion, Input::Network { up: true }, Input::Tick { active: true }, Input::Resume] {
+    for input in [Input::Retry, Input::Recheck, Input::Suspicion, Input::Network { up: true }, Input::Tick { activity: Activity::Traffic }, Input::Resume] {
         assert!(r.feed(input.clone()).is_empty(), "{input:?}");
     }
     assert_eq!(r.m.phase(), LinkPhase::Off);
@@ -98,7 +102,7 @@ fn start_holds_connections_until_the_country_is_known() {
     let out = r.geo(Verdict::Allowed("DE".into()));
     assert!(out.is_empty(), "обычный запуск — не новость: {out:?}");
     assert_eq!((r.m.phase(), r.m.gate(), r.m.country()), (LinkPhase::Online, GateState::Open, "DE"));
-    assert_eq!(r.m.deadline(), Some(r.now + 3_000));
+    assert_eq!(r.m.deadline(), Some(r.now + 20_000), "пока программ нет, живость проверяется редко");
 }
 
 #[test]
@@ -167,7 +171,7 @@ fn a_blocked_country_shuts_and_freezes_until_the_exit_changes() {
     r.alive(Ok(()));
     let out = r.geo(Verdict::Blocked("RU".into()));
     assert!(out.is_empty(), "одно изменение — одно уведомление: {out:?}");
-    assert_eq!(r.wait(), 2_000);
+    assert_eq!(r.wait(), 20_000);
     r.next();
     // службы замолчали: запрещённая страна остаётся запрещённой
     r.alive(Ok(()));
@@ -260,7 +264,7 @@ fn silent_services_leave_the_last_confirmed_country() {
     assert!(r.m.view().reason.contains("не назвали страну"), "{}", r.m.view().reason);
     // спросить ещё раз скоро, а не через десять минут
     r.now += 30_000;
-    assert!(r.feed(Input::Tick { active: false }).iter().any(|d| matches!(d, Do::Geo { full: true, .. })));
+    assert!(r.feed(Input::Tick { activity: Activity::Running }).iter().any(|d| matches!(d, Do::Geo { full: true, .. })));
     r.geo(Verdict::Allowed("DE".into()));
     assert_eq!((r.m.country(), r.m.view().reason.as_str()), ("DE", ""));
     r.feed(Input::Network { up: true });
@@ -328,24 +332,39 @@ fn a_cheap_question_without_an_answer_asks_everyone() {
 }
 
 #[test]
-fn the_country_is_asked_more_often_while_services_are_used() {
-    let mut r = Run::online(setup());
-    let asked_at = |r: &mut Run, active: bool| {
+fn how_often_it_asks_follows_the_use_of_services() {
+    // через сколько спросят о стране и с каким шагом проверяют живость
+    let measure = |activity: Activity| {
+        let mut r = Run::online(setup());
         let from = r.now;
-        loop {
+        let (mut lives, mut asked) = (vec![], None);
+        while r.now - from < 900_000 && asked.is_none() {
             r.now += 1_000;
-            let out = r.feed(Input::Tick { active });
-            if out.iter().any(|d| matches!(d, Do::Geo { full: false, .. })) {
-                r.geo(Verdict::Allowed("DE".into()));
-                return r.now - from;
-            }
-            if out.iter().any(|d| matches!(d, Do::Live { .. })) {
-                r.alive(Ok(()));
+            for d in r.feed(Input::Tick { activity }) {
+                match d {
+                    Do::Geo { full: false, .. } => asked = Some(r.now - from),
+                    Do::Live { .. } => {
+                        lives.push(r.now);
+                        r.alive(Ok(()));
+                    }
+                    _ => {}
+                }
             }
         }
+        (asked, lives.windows(2).map(|w| w[1] - w[0]).next())
     };
-    assert_eq!(asked_at(&mut r, false), 600_000);
-    assert_eq!(asked_at(&mut r, true), 120_000);
+    assert_eq!(measure(Activity::Traffic), (Some(60_000), Some(3_000)));
+    assert_eq!(measure(Activity::Running), (Some(300_000), Some(3_000)));
+    assert_eq!(measure(Activity::None), (None, Some(20_000)), "без программ о стране по расписанию не спрашивают");
+}
+
+#[test]
+fn a_program_that_appears_is_checked_at_once_if_the_answer_is_old() {
+    let mut r = Run::online(setup());
+    r.feed(Input::Tick { activity: Activity::None });
+    r.now += 3_600_000;
+    let out = r.feed(Input::Tick { activity: Activity::Traffic });
+    assert!(out.iter().any(|d| matches!(d, Do::Geo { .. })) && out.iter().any(|d| matches!(d, Do::Live { .. })), "{out:?}");
 }
 
 #[test]
@@ -370,13 +389,15 @@ fn doubt_holds_new_connections_until_the_second_probe_answers() {
 #[test]
 fn a_failed_real_connection_is_checked_at_once_but_not_in_a_storm() {
     let mut r = Run::online(setup());
-    assert!(matches!(r.feed(Input::Suspicion)[..], [Do::Live { .. }]));
+    r.now += 10_000;
+    assert!(matches!(r.feed(Input::Suspicion)[..], [Do::Live { .. }, Do::Geo { full: false, .. }]));
     assert!(r.feed(Input::Suspicion).is_empty(), "проверка уже идёт");
     r.alive(Ok(()));
     r.now += 500;
     assert!(r.feed(Input::Suspicion).is_empty(), "не чаще раза в секунду");
     r.now += 500;
-    assert_eq!(r.feed(Input::Suspicion).len(), 1);
+    r.geo(Verdict::Allowed("DE".into()));
+    assert!(matches!(r.feed(Input::Suspicion)[..], [Do::Live { .. }]), "о стране — не чаще раза в десять секунд");
 }
 
 #[test]
@@ -501,7 +522,7 @@ fn the_chosen_proxy_is_taken_back_after_a_steady_minute() {
                     r.geo(Verdict::Allowed("DE".into()));
                 }
                 Do::CheckHome { epoch } => {
-                    let out = r.feed(Input::Home { epoch, ok: answers[asked] });
+                    let out = r.feed(Input::Home { epoch, ok: answers[asked], blocked: false });
                     asked += 1;
                     assert_eq!(out.contains(&Do::ReturnHome), asked == answers.len(), "вопрос {asked}");
                     if asked == answers.len() {

@@ -273,7 +273,7 @@ impl World {
 }
 
 fn quick() -> Timing {
-    Timing { live: 200, geo_active: 500, geo_idle: 500, confirm: 200, settle: 50, home: 200, home_steady: 500, ..Timing::default() }
+    Timing { live: 200, live_idle: 200, geo_active: 500, geo_quiet: 500, confirm: 200, settle: 50, home: 200, home_rarely: 200, home_steady: 500, blocked: [200; 5], ..Timing::default() }
 }
 
 const SECS: fn(u64) -> Duration = Duration::from_secs;

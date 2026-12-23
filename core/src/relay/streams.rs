@@ -26,31 +26,43 @@ fn next_size(size: usize, got: usize) -> usize {
 
 /// Гоняет байты в обе стороны, пока обе не закончатся, одна не оборвётся или не наступит `stop`. Возвращает, сколько
 /// отдал клиент и сколько получил: считается и то, что прошло до обрыва.
-pub(super) async fn copy_both(client: &mut TcpStream, up: Box<dyn Stream>, stop: impl Future<Output = ()>) -> (u64, u64) {
+/// Третье значение — обмен прервала ошибка на стороне прокси.
+pub(super) async fn copy_both(client: &mut TcpStream, up: Box<dyn Stream>, stop: impl Future<Output = ()>) -> (u64, u64, bool) {
     let (mut from_client, mut to_client) = client.split();
     let (mut from_up, mut to_up) = tokio::io::split(up);
     let (mut sent, mut received) = (0, 0);
+    let mut broken = false;
     let both = async {
-        let _ = tokio::try_join!(copy(&mut from_client, &mut to_up, &mut sent), copy(&mut from_up, &mut to_client, &mut received));
+        let up_side = async { copy(&mut from_client, &mut to_up, &mut sent).await.map_err(|failed| failed == Failed::Write) };
+        let down_side = async { copy(&mut from_up, &mut to_client, &mut received).await.map_err(|failed| failed == Failed::Read) };
+        if let Err(by_proxy) = tokio::try_join!(up_side, down_side) {
+            broken = by_proxy;
+        }
     };
     tokio::select! {
         _ = both => {}
         _ = stop => {}
     }
-    (sent, received)
+    (sent, received, broken)
+}
+
+#[derive(PartialEq)]
+enum Failed {
+    Read,
+    Write,
 }
 
 /// Одна сторона. Конец входа передаётся дальше, а вторая сторона продолжает работать.
-async fn copy(from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin), total: &mut u64) -> Result<()> {
+async fn copy(from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin), total: &mut u64) -> std::result::Result<(), Failed> {
     let mut buf = vec![0; SMALL];
     loop {
-        let got = from.read(&mut buf).await?;
+        let got = from.read(&mut buf).await.map_err(|_| Failed::Read)?;
         if got == 0 {
-            return to.shutdown().await;
+            return to.shutdown().await.map_err(|_| Failed::Write);
         }
-        to.write_all(&buf[..got]).await?;
+        to.write_all(&buf[..got]).await.map_err(|_| Failed::Write)?;
         // у TLS запись без flush может остаться в буфере
-        to.flush().await?;
+        to.flush().await.map_err(|_| Failed::Write)?;
         *total += got as u64;
         let size = next_size(buf.len(), got);
         if size != buf.len() {
@@ -158,6 +170,6 @@ mod tests {
         client.read_to_end(&mut got).await.unwrap();
         writer.await.unwrap();
         assert!(got == answer);
-        assert_eq!(relay.await.unwrap(), (8, 300_000));
+        assert_eq!(relay.await.unwrap(), (8, 300_000, false));
     }
 }

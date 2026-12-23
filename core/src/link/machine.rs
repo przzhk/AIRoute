@@ -9,25 +9,43 @@ use std::collections::HashMap;
 /// Все сроки, мс.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
-    /// Проверка живости, пока всё хорошо.
+    /// Проверка живости, пока программы ИИ работают или их соединения открыты, и пока их нет.
     pub live: i64,
-    /// Проверка страны, пока программы ходят к сервисам ИИ, и пока не ходят. Бюджет — около 20 МБ в месяц.
+    pub live_idle: i64,
+    /// Проверка страны, пока к сервисам ИИ ходят, и пока программы лишь запущены. Без них по расписанию не
+    /// спрашивают: только по событиям.
     pub geo_active: i64,
-    pub geo_idle: i64,
+    pub geo_quiet: i64,
     /// Повтор, когда службы не назвали страну.
     pub geo_unknown: i64,
     /// После обрыва одного ответа «можно» мало: следующий — не раньше чем через этот срок, по новому соединению.
     pub confirm: i64,
     /// Пауза после смены сети и после сна: сеть должна успеть подняться.
     pub settle: i64,
-    /// Проверка выбранного прокси, пока работает запасной, и сколько он должен отвечать без перебоев.
+    /// Проверка выбранного прокси, пока работает запасной, и сколько он должен отвечать без перебоев. Реже — когда
+    /// программ ИИ нет или он выходит в запрещённой стране.
     pub home: i64,
+    pub home_rarely: i64,
     pub home_steady: i64,
+    /// Паузы между проверками запрещённой страны; последняя повторяется.
+    pub blocked: [i64; 5],
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Timing { live: 3_000, geo_active: 120_000, geo_idle: 600_000, geo_unknown: 30_000, confirm: 5_000, settle: 500, home: 30_000, home_steady: 60_000 }
+        Timing {
+            live: 3_000,
+            live_idle: 20_000,
+            geo_active: 60_000,
+            geo_quiet: 300_000,
+            geo_unknown: 30_000,
+            confirm: 5_000,
+            settle: 500,
+            home: 30_000,
+            home_rarely: 300_000,
+            home_steady: 60_000,
+            blocked: [10_000, 20_000, 40_000, 60_000, 180_000],
+        }
     }
 }
 
@@ -64,8 +82,8 @@ pub enum Input {
     Switched { name: String, country: String },
     /// Ни один запасной не подошёл.
     NoBackup { epoch: u64 },
-    /// Как ответил выбранный прокси, пока работает запасной.
-    Home { epoch: u64, ok: bool },
+    /// Как ответил выбранный прокси, пока работает запасной. `blocked` — ответил, но из запрещённой страны.
+    Home { epoch: u64, ok: bool, blocked: bool },
     Network { up: bool },
     Suspend,
     Resume,
@@ -73,8 +91,20 @@ pub enum Input {
     /// Проверить сейчас (ручная проверка и автопроверка).
     Recheck,
     Release,
-    /// Подошло время. `active` — через релей недавно ходили к сервисам ИИ.
-    Tick { active: bool },
+    /// Подошло время или изменилось то, как пользуются сервисами ИИ.
+    Tick { activity: Activity },
+}
+
+/// Пользуются ли сейчас сервисами ИИ.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Activity {
+    /// Программ ИИ нет, соединений не было.
+    #[default]
+    None,
+    /// Программа запущена или соединение открыто.
+    Running,
+    /// За последние минуты через релей ходили к сервисам ИИ.
+    Traffic,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,7 +190,7 @@ pub struct Machine {
     home_streak: u32,
     home_first: i64,
     last_suspicion: i64,
-    active: bool,
+    activity: Activity,
     /// Страна выхода сейчас; пусто — не известна.
     country: String,
     /// Последняя подтверждённая страна каждого прокси.
@@ -279,7 +309,11 @@ impl Machine {
         if let Some(at) = self.geo_at {
             return at;
         }
-        self.last_geo + if self.active { self.timing.geo_active } else { self.timing.geo_idle }
+        match self.activity {
+            Activity::Traffic => self.last_geo + self.timing.geo_active,
+            Activity::Running => self.last_geo + self.timing.geo_quiet,
+            Activity::None => i64::MAX,
+        }
     }
 
     pub fn step(&mut self, now: i64, input: Input) -> Vec<Do> {
@@ -299,9 +333,9 @@ impl Machine {
             }
             // поиск запасного один: его конец важен, даже если прокси или сеть уже другие
             Input::NoBackup { .. } => self.backups_busy = false,
-            Input::Home { epoch, ok } if epoch == self.epoch => {
+            Input::Home { epoch, ok, blocked } if epoch == self.epoch => {
                 self.home_busy = false;
-                self.home_result(now, ok, &mut out);
+                self.home_result(now, ok, blocked, &mut out);
             }
             // ответы прежнего прокси или прежней сети
             Input::Alive { .. } | Input::Doubt { .. } | Input::Geo { .. } | Input::Home { .. } => {}
@@ -309,6 +343,10 @@ impl Machine {
                 if self.phase == LinkPhase::Online && self.able() && now - self.last_suspicion >= 1_000 {
                     self.last_suspicion = now;
                     self.live(&mut out);
+                    // заодно и страна, но не на каждый сбой одного сайта
+                    if now - self.last_geo >= 10_000 {
+                        self.geo(false, &mut out);
+                    }
                 }
             }
             Input::Switched { name, country } => {
@@ -339,8 +377,11 @@ impl Machine {
                     self.released = true;
                 }
             }
-            Input::Tick { active } => {
-                self.active = active;
+            Input::Tick { activity } => {
+                self.activity = activity;
+                // программы появились: не ждать конца редкой паузы
+                let soon = now + self.pace();
+                self.next_live = self.next_live.map(|at| at.min(soon));
                 self.due(now, &mut out);
             }
         }
@@ -376,6 +417,15 @@ impl Machine {
         self.next_live = None;
         self.geo_at = None;
         self.home_streak = 0;
+    }
+
+    /// Пауза до следующей проверки живости.
+    fn pace(&self) -> i64 {
+        if self.activity == Activity::None {
+            self.timing.live_idle
+        } else {
+            self.timing.live
+        }
     }
 
     fn live(&mut self, out: &mut Vec<Do>) {
@@ -462,13 +512,13 @@ impl Machine {
             Ok(()) => {
                 self.alive = true;
                 match self.phase {
-                    Online => self.next_live = Some(now + self.timing.live),
+                    Online => self.next_live = Some(now + self.pace()),
                     Reconnecting | Offline => {
                         self.enter(now, Checking, "Прокси отвечает, проверяю страну");
                         self.geo(true, out);
                     }
                     Checking | Starting => {
-                        self.next_live = Some(now + self.timing.live);
+                        self.next_live = Some(now + self.pace());
                         if self.silent {
                             self.unknown(now, out);
                         } else if self.geo_at.is_none() {
@@ -649,7 +699,7 @@ impl Machine {
         }
         self.attempt = 0;
         (self.woke, self.released, self.doubt) = (false, false, false);
-        self.next_live = Some(now + self.timing.live);
+        self.next_live = Some(now + self.pace());
         self.next_home = now;
         if std::mem::take(&mut self.broken) {
             let place = if self.country.is_empty() { String::new() } else { format!(", страна {}", self.country) };
@@ -663,6 +713,10 @@ impl Machine {
 
     fn blocked(&mut self, now: i64, country: String, out: &mut Vec<Do>) {
         let fresh = self.phase != LinkPhase::Blocked;
+        if fresh {
+            // счёт пауз свой, не тот, что у молчавшего прокси
+            self.attempt = 0;
+        }
         self.confirmed.insert(self.setup.proxy.clone(), country.clone());
         self.country = country.clone();
         self.doubt = false;
@@ -672,7 +726,8 @@ impl Machine {
         self.attempt += 1;
         let reason = format!("Прокси выходит в стране {country}: Claude, ChatGPT и Google там не работают");
         self.enter(now, LinkPhase::Blocked, reason.clone());
-        self.next_try_at = Some(now + self.pause(self.attempt));
+        let step = (self.attempt as usize).clamp(1, self.timing.blocked.len()) - 1;
+        self.next_try_at = Some(now + self.timing.blocked[step]);
         if fresh {
             self.broken = true;
             out.push(Do::Event(EventKind::Blocked, reason));
@@ -682,14 +737,13 @@ impl Machine {
             let tail = if self.setup.protect { " Сервисы ИИ закрыты." } else { "" };
             out.push(Do::Notify("Страна прокси не подходит".into(), format!("{country}: Claude, ChatGPT и Google там не работают.{tail}")));
         }
-        // запасной в неподходящей стране опрашивается всеми службами: чем дольше не везёт, тем реже его искать
-        if self.attempt <= 6 || self.attempt.is_multiple_of(10) {
-            self.try_backups(out);
-        }
+        // паузы после первых раз длинные, так что поиск запасного на каждой не накладен
+        self.try_backups(out);
     }
 
-    fn home_result(&mut self, now: i64, ok: bool, out: &mut Vec<Do>) {
-        self.next_home = now + self.timing.home;
+    fn home_result(&mut self, now: i64, ok: bool, blocked: bool, out: &mut Vec<Do>) {
+        let rarely = blocked || (self.activity == Activity::None && !ok);
+        self.next_home = now + if rarely { self.timing.home_rarely } else { self.timing.home };
         if !ok {
             self.home_streak = 0;
             return;

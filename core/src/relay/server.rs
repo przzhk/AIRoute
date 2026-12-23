@@ -1,6 +1,6 @@
 //! Приём соединений: CONNECT и обычный HTTP уходят в туннель, остальное — адреса самого релея.
 
-use super::gate::{gated, HOLD};
+use super::gate::{gated, Report, HOLD};
 use super::local::respond;
 use super::streams::copy_both;
 use super::upstream::{send, Stream, TunnelError};
@@ -183,8 +183,13 @@ impl Relay {
                 None => std::future::pending().await,
             }
         };
-        let (sent, received) = copy_both(&mut client.into_inner(), up, closed).await;
-        drop(open);
+        let held = guard.is_some().then(|| self.gate.hold_open());
+        let (sent, received, broken) = copy_both(&mut client.into_inner(), up, closed).await;
+        drop((open, held));
+        // открытое соединение оборвалось со стороны прокси — повод проверить связь сразу
+        if broken {
+            self.gate.report(Report::Failure);
+        }
         self.stats.record(target, via, first.len() as u64 + sent, received, started.elapsed(), None);
         Ok(())
     }
