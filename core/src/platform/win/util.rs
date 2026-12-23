@@ -1,6 +1,22 @@
 //! Общее для обращений к Windows: строки и COM.
 
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use windows::core::PCWSTR;
+use windows::Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+
+/// Ставит готовый временный файл на место прежнего, оставляя тому права доступа и атрибуты.
+pub fn replace_file(new: &Path, old: &Path) -> std::io::Result<()> {
+    if !old.exists() {
+        return std::fs::rename(new, old);
+    }
+    let path = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (old, new) = (path(old), path(new));
+    // SAFETY: обе строки кончаются нулём и живут до конца вызова
+    unsafe { ReplaceFileW(PCWSTR(old.as_ptr()), PCWSTR(new.as_ptr()), PCWSTR::null(), REPLACE_FILE_FLAGS(0), None, None) }
+        .map_err(|e| std::io::Error::other(e.to_string()))
+}
 
 /// Строка UTF-16 с нулём в конце.
 pub(super) fn wide(s: &str) -> Vec<u16> {

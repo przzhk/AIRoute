@@ -17,3 +17,4 @@ pub use icon::app_icon_png;
 pub use launch::{launch_app, open_path, restart_app};
 pub use pac::{pac_active, set_system_pac, PacStore};
 pub use process::{running_apps, wait_own_copies};
+pub use util::replace_file;

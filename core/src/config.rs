@@ -225,6 +225,12 @@ impl Config {
         order
     }
 
+    /// Прописывать ли прокси в .env Codex: с настройкой Codex CLI, а ещё когда сайты ChatGPT идут через прокси —
+    /// внутренний codex.exe программы ChatGPT PAC не читает.
+    pub fn codex_env(&self) -> bool {
+        self.codex_cli || (self.system_pac && self.groups.get("openai") == Some(&true))
+    }
+
     pub fn any_feature(&self) -> bool {
         self.system_pac || self.claude_code || self.codex_cli || self.antigravity || self.env_vars
     }

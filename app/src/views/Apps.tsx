@@ -55,15 +55,15 @@ function Connections({ st }: { st: State }) {
             </Row>
             <Row title="Codex CLI в терминале" desc={codexMissing
                 ? <span className="warn">Codex CLI не установлен: <code>npm i -g @openai/codex</code></span>
-                : <>Команда <code>codex</code> пойдёт через прокси. После включения откройте терминал заново</>}>
+                : <>Команда <code>codex</code> пойдёт через прокси, откройте терминал заново. Пока ChatGPT идёт через прокси, она идёт так и без переключателя</>}>
                 <Switch label="Codex CLI в терминале" on={st.codexCLI} onChange={(v) => setOption("codexCLI", v)} />
             </Row>
-            <Row title="Настройки Antigravity" desc={st.antigravityInstalled || st.antigravity
-                ? <>Прокси запишется в <code>http.proxy</code>: он нужен для входа и агента</>
-                : "Antigravity не найден на этом компьютере"}>
-                <Switch label="Настройки Antigravity" on={st.antigravity} disabled={!st.antigravityInstalled && !st.antigravity} onChange={(v) => setOption("antigravity", v)} />
+            <Row title="Настройки Antigravity IDE" desc={st.antigravityInstalled || st.antigravity
+                ? <>Для редактора: прокси запишется в <code>http.proxy</code>, он нужен для входа и агента</>
+                : "Редактор Antigravity IDE не найден на этом компьютере"}>
+                <Switch label="Настройки Antigravity IDE" on={st.antigravity} disabled={!st.antigravityInstalled && !st.antigravity} onChange={(v) => setOption("antigravity", v)} />
             </Row>
-            <Row title="Переменные HTTP_PROXY и HTTPS_PROXY" desc="Для программ, которые не читают автонастройку. Весь их трафик пойдёт через прокси">
+            <Row title="Переменные HTTP_PROXY и HTTPS_PROXY" desc="Для Antigravity 2, Ollama и других программ без автонастройки. Весь их трафик пойдёт через прокси">
                 <Switch label="Переменные HTTP_PROXY и HTTPS_PROXY" on={st.envVars} onChange={(v) => setOption("envVars", v)} />
             </Row>
         </section>

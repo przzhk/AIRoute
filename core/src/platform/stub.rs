@@ -77,6 +77,12 @@ pub fn wait_own_copies(_wait: Duration) -> bool {
     true
 }
 pub fn open_path(_p: &std::path::Path) {}
+pub fn replace_file(new: &std::path::Path, old: &std::path::Path) -> std::io::Result<()> {
+    if let Ok(m) = std::fs::metadata(old) {
+        std::fs::set_permissions(new, m.permissions())?;
+    }
+    std::fs::rename(new, old)
+}
 pub fn launch_app(_id: &str) -> Result<String, String> {
     Ok("запуск есть только в Windows".into())
 }

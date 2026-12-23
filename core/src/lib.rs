@@ -1,6 +1,7 @@
 pub mod apply;
 pub mod check;
 pub mod config;
+pub mod dotenv;
 pub mod hosts;
 pub mod integrations;
 mod jsonc;
