@@ -78,6 +78,13 @@ pub fn wait_own_copies(_wait: Duration) -> bool {
 }
 pub fn on_session_end(_f: impl Fn() + Send + Sync + 'static) {}
 pub fn open_path(_p: &std::path::Path) {}
+pub fn hide_console(_command: &mut std::process::Command) {}
+pub fn machine_path() -> String {
+    String::new()
+}
+pub fn process_images(_wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    Vec::new()
+}
 pub fn replace_file(new: &std::path::Path, old: &std::path::Path) -> std::io::Result<()> {
     if let Ok(m) = std::fs::metadata(old) {
         std::fs::set_permissions(new, m.permissions())?;

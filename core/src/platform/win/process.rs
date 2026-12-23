@@ -36,6 +36,11 @@ impl Snapshot {
         self.0.iter().filter(move |(_, name)| name.eq_ignore_ascii_case(exe)).map(|&(pid, _)| pid)
     }
 
+    /// Номера процессов, чьё имя файла подходит под `wanted`.
+    pub(super) fn pids(&self, wanted: impl Fn(&str) -> bool) -> Vec<u32> {
+        self.0.iter().filter(|(_, name)| wanted(name)).map(|&(pid, _)| pid).collect()
+    }
+
     fn processes<'a>(&'a self, app: &'a KnownApp) -> impl Iterator<Item = u32> + 'a {
         app.exes.iter().flat_map(|exe| self.named(exe)).filter(|&pid| !app.cli_namesake || is_desktop(&image_path(pid)))
     }

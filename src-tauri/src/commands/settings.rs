@@ -6,7 +6,7 @@ use crate::queue::in_settings;
 use crate::state::{apply_guard, load};
 use crate::view::{active_now, state_view, StateView};
 use airoute_core::config::{self, Config};
-use airoute_core::{integrations, platform};
+use airoute_core::platform;
 use serde_json::Value;
 use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt as _;
@@ -23,12 +23,6 @@ pub(crate) async fn get_state(app: AppHandle) -> Result<StateView, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Что включить главной кнопкой в первый раз: Claude Code и Codex CLI, если они есть на компьютере.
-fn installed_cli_tools() -> (bool, bool) {
-    let claude = integrations::claude_settings_path().parent().is_some_and(|p| p.exists());
-    (claude, integrations::find_real_codex().is_some())
-}
-
 /// Переключить одну настройку. Общее для окна и трея; только в потоке настроек.
 pub(crate) fn set_option_now(app: &AppHandle, name: &str, value: &Value) -> Result<Applied, String> {
     let option = name.parse::<OptionName>();
@@ -39,7 +33,7 @@ pub(crate) fn set_option_now(app: &AppHandle, name: &str, value: &Value) -> Resu
         r.map_err(|e| format!("Автозапуск: {e}"))?;
     }
     // неизвестное имя отклоняется внутри commit: при выходе из программы ответ всё равно «завершает работу»
-    commit(app, |c| apply_option(c, &option?, value, |c| active_now(app, c), installed_cli_tools))
+    commit(app, |c| apply_option(c, &option?, value, |c| active_now(app, c)))
 }
 
 #[tauri::command]

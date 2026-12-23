@@ -1,11 +1,13 @@
 //! Состояние для окна и трея: что читается из системы и что из этого получается.
 
 use crate::state::{apply_guard, lock, load, next_revision, track_on, AppState, RelayState};
-use crate::tray;
+use crate::{tray, updater};
 use airoute_core::config::{self, Config, ProxyEntry};
 use airoute_core::hosts::{Group, GROUPS, PRESETS};
 use airoute_core::link::{FrozenView, LinkView};
 use airoute_core::platform::{self, APPS};
+use airoute_core::tools::{self, Places, Tool};
+use airoute_core::integrations;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -72,10 +74,6 @@ pub(crate) struct StateView {
     #[serde(rename = "systemPACNow")]
     system_pac_now: bool,
     pub(crate) revision: u64,
-    claude_code: bool,
-    #[serde(rename = "codexCLI")]
-    codex_cli: bool,
-    codex_installed: bool,
     antigravity: bool,
     antigravity_installed: bool,
     env_vars: bool,
@@ -83,7 +81,8 @@ pub(crate) struct StateView {
     auto_check_min: u32,
     notify: bool,
     theme: String,
-    update_url: String,
+    /// Когда последний раз проверяли обновления (мс с 1970).
+    last_update_check: Option<i64>,
     setup_done: bool,
     groups: &'static [Group],
     groups_on: BTreeMap<String, bool>,
@@ -108,7 +107,6 @@ pub(crate) struct StateFacts {
     pub(crate) listener_running: bool,
     pub(crate) pac: bool,
     pub(crate) running: HashSet<&'static str>,
-    pub(crate) codex_installed: bool,
     pub(crate) antigravity_installed: bool,
     pub(crate) autostart: bool,
     pub(crate) revision: u64,
@@ -119,6 +117,7 @@ pub(crate) struct StateFacts {
     pub(crate) frozen: Vec<FrozenView>,
     pub(crate) released: bool,
     pub(crate) tools: ToolsView,
+    pub(crate) last_update_check: Option<i64>,
 }
 
 impl StateView {
@@ -137,9 +136,6 @@ impl StateView {
             system_pac: c.system_pac,
             system_pac_now: f.pac,
             revision: f.revision,
-            claude_code: c.claude_code,
-            codex_cli: c.codex_cli,
-            codex_installed: f.codex_installed,
             antigravity: c.antigravity,
             antigravity_installed: f.antigravity_installed,
             env_vars: c.env_vars,
@@ -147,7 +143,7 @@ impl StateView {
             auto_check_min: c.auto_check_min,
             notify: c.notify,
             theme: c.theme.clone(),
-            update_url: c.update_url.clone(),
+            last_update_check: f.last_update_check,
             setup_done: c.setup_done,
             groups: GROUPS,
             groups_on: c.groups.clone(),
@@ -166,6 +162,16 @@ impl StateView {
             tools: f.tools,
         }
     }
+}
+
+/// Claude Code и Codex CLI: стоят ли, прописан ли им релей, запущены ли.
+fn tools_view(c: &Config) -> ToolsView {
+    let places = Places::system();
+    let view = |tool, connected: fn(u16) -> bool| {
+        let installed = tools::find(tool, &places).is_some();
+        ToolView { installed, connected: installed && connected(c.relay_port), running: tools::running(tool) }
+    };
+    ToolsView { claude_code: view(Tool::ClaudeCode, integrations::claude_connected), codex_cli: view(Tool::CodexCli, integrations::codex_connected) }
 }
 
 /// Название прокси в окне и в трее: заданное пользователем или адрес.
@@ -236,8 +242,7 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> StateView {
         listener_running: st.listener_running(),
         pac: platform::pac_active(c.relay_port),
         running: platform::running_apps(),
-        codex_installed: airoute_core::integrations::find_real_codex().is_some(),
-        antigravity_installed: airoute_core::integrations::antigravity_installed(),
+        antigravity_installed: integrations::antigravity_installed(),
         autostart: app.autolaunch().is_enabled().unwrap_or(c.autostart),
         revision: next_revision(),
         country: lock(&st.country).clone(),
@@ -246,7 +251,8 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> StateView {
         link: lock(&st.link).clone(),
         frozen: lock(&st.frozen).clone(),
         released: st.released.load(Ordering::SeqCst),
-        tools: ToolsView::default(),
+        tools: tools_view(c),
+        last_update_check: updater::last_check(),
     };
     StateView::build(c, facts, track_on)
 }
@@ -290,7 +296,6 @@ mod tests {
             listener_running: true,
             pac: true,
             running: ["claude", "cursor"].into(),
-            codex_installed: true,
             antigravity_installed: false,
             autostart: true,
             revision: 7,
@@ -301,6 +306,7 @@ mod tests {
             frozen: vec![FrozenView { id: "claude".into(), name: "Claude".into(), processes: 3, since: 6 }],
             released: false,
             tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, ..Default::default() },
+            last_update_check: Some(4),
         }
     }
 
@@ -336,9 +342,6 @@ mod tests {
             "systemPAC": true,
             "systemPACNow": true,
             "revision": 7,
-            "claudeCode": false,
-            "codexCLI": false,
-            "codexInstalled": true,
             "antigravity": false,
             "antigravityInstalled": false,
             "envVars": false,
@@ -346,7 +349,7 @@ mod tests {
             "autoCheckMin": 10,
             "notify": true,
             "theme": "system",
-            "updateUrl": "",
+            "lastUpdateCheck": 4,
             "setupDone": false,
             "groups": GROUPS,
             "groupsOn": {"antigravity": true, "claude": true, "openai": false, "other": true},

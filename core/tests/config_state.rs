@@ -291,7 +291,6 @@ fn e_relay_not_ready_changes_nothing() {
     std::fs::create_dir_all(cp.parent().unwrap()).unwrap();
     std::fs::write(&cp, r#"{"env":{"HTTPS_PROXY":"http://127.0.0.1:7890"}}"#).unwrap();
     let mut c = sample();
-    c.claude_code = true;
     c.env_vars = true;
     c.system_pac = true;
     assert!(!effective(&c, false).any_feature());
@@ -362,17 +361,16 @@ fn failed_dpapi_read_cannot_erase_saved_password() {
 #[test]
 fn master_switch_pauses_all_and_restores_exact_choices_after_restart() {
     let mut c = sample();
-    c.power(true, || (true, true));
-    assert!(c.system_pac && c.codex_cli && c.claude_code);
-    c.codex_cli = false;
+    c.power(true);
+    assert!(c.system_pac && c.codex_cli() && c.claude_code());
     c.env_vars = true;
     c.antigravity = true;
     let expected = c.clone();
-    c.power(false, || unreachable!());
-    c.power(false, || unreachable!());
-    assert!(!c.any_feature());
+    c.power(false);
+    c.power(false);
+    assert!(!c.any_feature() && !c.codex_cli() && !c.claude_code());
     let mut restored: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
-    restored.power(true, || unreachable!());
+    restored.power(true);
     assert_eq!(expected, restored);
 }
 

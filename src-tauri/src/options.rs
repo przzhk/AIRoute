@@ -10,8 +10,6 @@ pub(crate) enum OptionName {
     Power,
     TogglePower,
     SystemPac,
-    ClaudeCode,
-    CodexCli,
     Antigravity,
     EnvVars,
     Failover,
@@ -34,8 +32,6 @@ impl FromStr for OptionName {
             "power" => Self::Power,
             "togglePower" => Self::TogglePower,
             "systemPAC" => Self::SystemPac,
-            "claudeCode" => Self::ClaudeCode,
-            "codexCLI" => Self::CodexCli,
             "antigravity" => Self::Antigravity,
             "envVars" => Self::EnvVars,
             "failover" => Self::Failover,
@@ -63,19 +59,12 @@ impl OptionName {
 
     /// Ручной переключатель отдельной интеграции: что было до паузы главной кнопкой, больше не важно.
     fn clears_pause(&self) -> bool {
-        matches!(self, Self::SystemPac | Self::ClaudeCode | Self::CodexCli | Self::Antigravity | Self::EnvVars)
+        matches!(self, Self::SystemPac | Self::Antigravity | Self::EnvVars)
     }
 }
 
-/// Изменить конфигурацию одной настройкой. `active` — включён ли прокси сейчас (для togglePower),
-/// `defaults` — что включить главной кнопкой в первый раз.
-pub(crate) fn apply_option(
-    c: &mut Config,
-    option: &OptionName,
-    value: &Value,
-    active: impl FnOnce(&Config) -> bool,
-    defaults: impl FnOnce() -> (bool, bool),
-) -> Result<(), String> {
+/// Изменить конфигурацию одной настройкой. `active` — включён ли прокси сейчас (для togglePower).
+pub(crate) fn apply_option(c: &mut Config, option: &OptionName, value: &Value, active: impl FnOnce(&Config) -> bool) -> Result<(), String> {
     // Состояние окна могло устареть во время запуска или восстановления.
     let on = if *option == OptionName::TogglePower { !active(c) } else { value.as_bool().unwrap_or(false) };
     if on && c.proxies.is_empty() && option.needs_proxy() {
@@ -85,10 +74,8 @@ pub(crate) fn apply_option(
         c.paused_integrations = None;
     }
     match option {
-        OptionName::Power | OptionName::TogglePower => c.power(on, defaults),
+        OptionName::Power | OptionName::TogglePower => c.power(on),
         OptionName::SystemPac => c.system_pac = on,
-        OptionName::ClaudeCode => c.claude_code = on,
-        OptionName::CodexCli => c.codex_cli = on,
         OptionName::Antigravity => c.antigravity = on,
         OptionName::EnvVars => c.env_vars = on,
         OptionName::Failover => c.failover = on,
@@ -96,7 +83,7 @@ pub(crate) fn apply_option(
         OptionName::Protect => c.protect = on,
         OptionName::Freeze => c.freeze = on,
         OptionName::SetupDone => c.setup_done = on,
-        OptionName::AutoCheckMin => c.auto_check_min = value.as_u64().unwrap_or(10).clamp(0, 1440) as u32,
+        OptionName::AutoCheckMin => c.auto_check_min = value.as_u64().unwrap_or(10).min(config::MAX_CHECK_MIN.into()) as u32,
         OptionName::Theme => c.theme = value.as_str().unwrap_or("system").to_string(),
         OptionName::Autostart => c.autostart = on,
         OptionName::Group(id) => {
@@ -139,7 +126,7 @@ mod tests {
     use airoute_core::proxy::Proxy;
     use serde_json::json;
 
-    const NEEDS_PROXY: [&str; 7] = ["power", "togglePower", "systemPAC", "claudeCode", "codexCLI", "antigravity", "envVars"];
+    const NEEDS_PROXY: [&str; 5] = ["power", "togglePower", "systemPAC", "antigravity", "envVars"];
 
     fn with_proxy() -> Config {
         let proxy = Proxy { scheme: "http".into(), host: "10.0.0.1".into(), port: 80, user: String::new(), pass: String::new() };
@@ -147,7 +134,7 @@ mod tests {
     }
 
     fn run_option(c: &mut Config, name: &str, value: Value, active: bool) -> Result<(), String> {
-        apply_option(c, &name.parse()?, &value, |_| active, || (true, false))
+        apply_option(c, &name.parse()?, &value, |_| active)
     }
 
     #[test]
@@ -170,9 +157,9 @@ mod tests {
     #[test]
     fn simple_options_change_their_own_field() {
         type Get = fn(&Config) -> bool;
-        let fields: [(&str, Get); 11] = [
+        let fields: [(&str, Get); 9] = [
             ("protect", |c| c.protect), ("freeze", |c| c.freeze),
-            ("systemPAC", |c| c.system_pac), ("claudeCode", |c| c.claude_code), ("codexCLI", |c| c.codex_cli), ("antigravity", |c| c.antigravity),
+            ("systemPAC", |c| c.system_pac), ("antigravity", |c| c.antigravity),
             ("envVars", |c| c.env_vars), ("failover", |c| c.failover), ("notify", |c| c.notify), ("setupDone", |c| c.setup_done), ("autostart", |c| c.autostart),
         ];
         for (name, get) in fields {
@@ -187,10 +174,10 @@ mod tests {
 
     #[test]
     fn only_individual_integrations_forget_the_pause() {
-        for name in ["systemPAC", "claudeCode", "codexCLI", "antigravity", "envVars", "failover", "notify", "setupDone", "autostart", "theme", "autoCheckMin", "group:claude"] {
-            let mut c = Config { paused_integrations: Some([true; 4]), ..with_proxy() };
+        for name in ["systemPAC", "antigravity", "envVars", "failover", "notify", "setupDone", "autostart", "theme", "autoCheckMin", "group:claude"] {
+            let mut c = Config { paused_integrations: Some(Default::default()), ..with_proxy() };
             run_option(&mut c, name, json!(false), false).unwrap();
-            let kept = !matches!(name, "systemPAC" | "claudeCode" | "codexCLI" | "antigravity" | "envVars");
+            let kept = !matches!(name, "systemPAC" | "antigravity" | "envVars");
             assert_eq!(c.paused_integrations.is_some(), kept, "{name}");
         }
     }
@@ -199,12 +186,12 @@ mod tests {
     fn power_and_toggle() {
         let mut c = with_proxy();
         run_option(&mut c, "power", json!(true), false).unwrap();
-        assert!(c.system_pac && c.claude_code && !c.codex_cli);
+        assert!(c.system_pac && c.claude_code() && c.codex_cli() && !c.antigravity);
         // togglePower не смотрит на присланное значение
         run_option(&mut c, "togglePower", json!(true), true).unwrap();
-        assert!(!c.system_pac && !c.claude_code && c.paused_integrations.is_some());
+        assert!(!c.system_pac && !c.claude_code() && !c.codex_cli() && c.paused_integrations.is_some());
         run_option(&mut c, "togglePower", Value::Null, false).unwrap();
-        assert!(c.system_pac && c.claude_code && c.paused_integrations.is_none());
+        assert!(c.system_pac && c.claude_code() && c.paused_integrations.is_none());
     }
 
     #[test]
@@ -226,7 +213,7 @@ mod tests {
 
     #[test]
     fn unknown_option_is_rejected() {
-        for name in ["", "Power", "group", "preset", "relayPort"] {
+        for name in ["", "Power", "group", "preset", "relayPort", "claudeCode", "codexCLI"] {
             let mut c = Config::default();
             assert_eq!(run_option(&mut c, name, json!(true), false).unwrap_err(), format!("неизвестная настройка {name}"));
             assert_eq!(c, Config::default());

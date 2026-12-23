@@ -1,11 +1,11 @@
-//! Claude Code, Antigravity, Codex CLI и .env Codex: прописываем им адрес релея.
+//! Claude Code, Antigravity и .env Codex: прописываем им адрес релея. Здесь же уборка обёртки codex.cmd от версий до 2.5.
 
 use crate::config::{app_dir, home_dir, relay_url, NO_PROXY_LIST};
 use crate::dotenv::DotenvStore;
 use crate::owned::{Ledger, Store};
 use crate::platform;
+use crate::tools::{self, Tool};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Один снимок файла до первой правки AIRoute (на случай ручного отката). Повторно не перезаписывается.
@@ -234,7 +234,22 @@ pub fn claude_store() -> JsonFieldStore {
 }
 
 pub fn set_claude_code(on: bool, port: u16) -> Result<(), String> {
-    sync_claude(&claude_store(), &Ledger::standard(), on, port)
+    let folder = home_dir().join(".claude");
+    connect_claude(&claude_store(), &Ledger::standard(), &folder, || tools::installed(Tool::ClaudeCode), on, port)
+}
+
+/// Подключать есть куда, когда стоит сама программа или есть её папка (ею пользуются и вкладка Code в Claude,
+/// и VS Code). Иначе в домашней папке ничего не заводим: появится программа — подключим при следующем применении.
+fn connect_claude(s: &dyn Store, l: &Ledger, folder: &Path, installed: impl FnOnce() -> bool, on: bool, port: u16) -> Result<(), String> {
+    if on && !folder.is_dir() && !installed() {
+        return Ok(());
+    }
+    sync_claude(s, l, on, port)
+}
+
+/// Стоит ли в настройках Claude Code адрес релея.
+pub fn claude_connected(port: u16) -> bool {
+    claude_store().get("HTTPS_PROXY").is_ok_and(|v| v == Some(js(&relay_url(port))))
 }
 
 pub fn sync_claude(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
@@ -304,13 +319,50 @@ pub fn sync_env(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), St
 
 // ---------- .env Codex ----------
 
-/// Только папка по умолчанию: Codex с CODEX_HOME в другом месте сюда не смотрит.
-pub fn codex_env_store() -> DotenvStore {
-    DotenvStore { path: home_dir().join(".codex").join(".env") }
+/// Папка настроек Codex: CODEX_HOME из окружения пользователя или ~/.codex.
+pub fn codex_home() -> PathBuf {
+    let own = std::env::var("CODEX_HOME").ok().filter(|v| !v.trim().is_empty());
+    let set = own.or_else(|| platform::get_user_env_opt("CODEX_HOME").ok().flatten().filter(|v| !v.trim().is_empty()));
+    codex_home_from(set.as_deref().map(platform::expand_vars), &home_dir())
 }
 
-pub fn set_codex_env(on: bool, port: u16) -> Result<(), String> {
-    sync_codex_env(&codex_env_store(), &Ledger::standard(), on, port)
+fn codex_home_from(set: Option<String>, home: &Path) -> PathBuf {
+    set.map(PathBuf::from).unwrap_or_else(|| home.join(".codex"))
+}
+
+pub fn codex_env_store() -> DotenvStore {
+    DotenvStore { path: codex_home().join(".env") }
+}
+
+/// Стоит ли в .env Codex адрес релея.
+pub fn codex_connected(port: u16) -> bool {
+    codex_env_store().get("HTTPS_PROXY").is_ok_and(|v| v == Some(relay_url(port)))
+}
+
+/// true — файл .env изменился: уже запущенной службе Codex нужно перечитать его.
+pub fn set_codex_env(on: bool, port: u16) -> Result<bool, String> {
+    let installed = || tools::installed(Tool::CodexCli);
+    connect_codex(&codex_home(), &home_dir().join(".codex"), &Ledger::standard(), installed, on, port)
+}
+
+/// `home` — папка, которую читает Codex сейчас, `usual` — ~/.codex.
+fn connect_codex(home: &Path, usual: &Path, l: &Ledger, installed: impl FnOnce() -> bool, on: bool, port: u16) -> Result<bool, String> {
+    if home != usual {
+        // CODEX_HOME переехал: в прежней папке нашим строкам делать нечего
+        clear_codex_env(&DotenvStore { path: usual.join(".env") })?;
+    } else if on && !home.is_dir() && installed() {
+        // установлен, но ещё не запускался: папки нет, а без .env он пойдёт напрямую
+        std::fs::create_dir_all(home).map_err(|e| format!("не удалось создать {}: {e}", home.display()))?;
+    }
+    let store = DotenvStore { path: home.join(".env") };
+    let before = std::fs::read(&store.path).ok();
+    sync_codex_env(&store, l, on, port)?;
+    Ok(std::fs::read(&store.path).ok() != before)
+}
+
+/// Убирает помеченные строки AIRoute без учёта: запись в учёте относится уже к другой папке.
+fn clear_codex_env(s: &DotenvStore) -> Result<(), String> {
+    ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"].iter().try_for_each(|k| s.set(k, None))
 }
 
 pub fn sync_codex_env(s: &DotenvStore, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
@@ -322,7 +374,23 @@ pub fn sync_codex_env(s: &DotenvStore, l: &Ledger, on: bool, port: u16) -> Resul
     sync_env(s, l, on, port)
 }
 
-// ---------- Codex CLI ----------
+/// Codex CLI держит отдельную фоновую службу, которая читает .env только при запуске: со старым файлом она ходит
+/// в сеть по-старому. Останавливаем её, при следующем обращении codex запустит новую. Без запущенного codex
+/// останавливать нечего.
+pub fn stop_codex_daemon() {
+    if !tools::running(Tool::CodexCli) {
+        return;
+    }
+    let Some(exe) = tools::find(Tool::CodexCli, &tools::Places::system()) else { return };
+    let mut command = std::process::Command::new(exe);
+    command.args(["app-server", "daemon", "stop"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    platform::hide_console(&mut command);
+    if let Ok(mut child) = command.spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+// ---------- обёртка codex.cmd от версий до 2.5 ----------
 
 pub fn codex_wrapper_dir() -> PathBuf {
     home_dir().join(".codex-proxy").join("bin")
@@ -337,83 +405,46 @@ fn same_dir(a: &str, b: &Path) -> bool {
     dir_key(&platform::expand_vars(a)) == dir_key(&b.to_string_lossy())
 }
 
-/// Где искать codex: PATH этого процесса, PATH пользователя и обычные папки установщиков. Каждая — один раз,
-/// своя обёртка не в счёт.
-fn codex_search_dirs(path_lists: &[String], extra: &[PathBuf], wrapper: &Path) -> Vec<PathBuf> {
-    let listed = path_lists.iter().flat_map(std::env::split_paths).map(|d| PathBuf::from(platform::expand_vars(&d.to_string_lossy())));
-    let mut seen = HashSet::from([dir_key(&wrapper.to_string_lossy())]);
-    listed.chain(extra.iter().cloned()).filter(|d| !d.as_os_str().is_empty() && seen.insert(dir_key(&d.to_string_lossy()))).collect()
+/// Codex сам читает .env, поэтому обёртка и её запись в PATH больше не нужны.
+pub fn remove_codex_wrapper() -> Result<(), String> {
+    cleanup_codex_wrapper(&codex_wrapper_dir(), platform::get_user_path(), platform::set_user_path)
 }
 
-pub fn find_real_codex() -> Option<PathBuf> {
-    let paths = [std::env::var("PATH").unwrap_or_default(), platform::get_user_path().unwrap_or_default()];
-    let appdata = std::env::var("APPDATA").unwrap_or_default();
-    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    let installers = [
-        PathBuf::from(appdata).join("npm"),
-        home_dir().join(".bun").join("bin"),
-        PathBuf::from(local).join("pnpm"),
-        home_dir().join("scoop").join("shims"),
-    ];
-    let dirs = codex_search_dirs(&paths, &installers, &codex_wrapper_dir());
-    dirs.iter().flat_map(|d| ["codex.cmd", "codex.exe", "codex.bat"].map(|n| d.join(n))).find(|p| p.is_file())
-}
-
-pub fn write_codex_wrapper(port: u16) -> Result<Option<PathBuf>, String> {
-    let dir = codex_wrapper_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать {}: {e}", dir.display()))?;
-    let real = find_real_codex();
-    let (path, body) = (dir.join("codex.cmd"), wrapper_bytes(real.as_deref(), port));
-    if !holds(&path, &body) {
-        std::fs::write(path, body).map_err(|e| format!("Не удалось создать обёртку: {e}"))?;
+/// Свою папку AIRoute убирает, когда в ней ничего не осталось; чужие файлы рядом не трогает.
+fn cleanup_codex_wrapper(dir: &Path, cur: Result<String, String>, write: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
+    let path = rewrite_path(cur, dir, false, write);
+    let wrapper = dir.join("codex.cmd");
+    let removed = match std::fs::remove_file(&wrapper) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("не удалось удалить {}: {e}", wrapper.display())),
+        _ => Ok(()),
+    };
+    // не пустые папки remove_dir не удаляет
+    let _ = std::fs::remove_dir(dir);
+    if let Some(parent) = dir.parent() {
+        let _ = std::fs::remove_dir(parent);
     }
-    Ok(real)
+    path.and(removed)
 }
 
-/// Содержимое codex.cmd.
-fn wrapper_bytes(real: Option<&Path>, port: u16) -> Vec<u8> {
-    let url = relay_url(port);
-    let mut s = String::new();
-    s.push_str("@echo off\r\nrem Обёртка над командой codex: подставляет прокси и передаёт управление настоящему codex. Создана AIRoute.\r\nsetlocal\r\n");
-    for k in ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "CODEX_PROXY_URL"] {
-        s.push_str(&format!("set \"{k}={url}\"\r\n"));
-    }
-    s.push_str(&format!("set \"NO_PROXY={NO_PROXY_LIST}\"\r\nset \"no_proxy={NO_PROXY_LIST}\"\r\n"));
-    match real {
-        Some(p) => s.push_str(&format!("call \"{}\" %*\r\n", p.display())),
-        None => {
-            s.push_str("set \"REAL=\"\r\nfor /f \"delims=\" %%i in ('where codex.cmd codex.exe 2^>nul ^| findstr /v /i /c:\".codex-proxy\"') do if not defined REAL set \"REAL=%%i\"\r\n");
-            s.push_str("if not defined REAL (\r\n  echo Codex CLI не найден. Установите его: npm i -g @openai/codex 1>&2\r\n  exit /b 1\r\n)\r\ncall \"%REAL%\" %*\r\n");
-        }
-    }
-    s.push_str("exit /b %ERRORLEVEL%\r\n");
-    // cmd.exe читает .cmd в кодировке OEM (для русской Windows это CP866)
-    let (bytes, _, _) = encoding_rs::IBM866.encode(&s);
-    bytes.into_owned()
-}
+// ---------- PATH пользователя ----------
 
-pub fn set_codex_cli(on: bool, port: u16) -> Result<Option<String>, String> {
-    if on {
-        let real = write_codex_wrapper(port)?;
-        user_path_prepend(&codex_wrapper_dir(), true)?;
-        Ok(real.is_none().then(|| "Обёртка codex установлена, но сам Codex CLI не найден. Установите его: npm i -g @openai/codex".into()))
-    } else {
-        // ошибка с PATH не должна оставить обёртку: с выключенным релеем она вела бы в никуда
-        let path = user_path_prepend(&codex_wrapper_dir(), false);
-        // обёртка лежит в собственной папке AIRoute; чужие файлы рядом не трогаем
-        let w = codex_wrapper_dir().join("codex.cmd");
-        let removed = match std::fs::remove_file(&w) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("не удалось удалить {}: {e}", w.display())),
-            _ => Ok(None),
-        };
-        path.and(removed)
+/// Дописывает папку в конец PATH пользователя, если её там нет. Остальные записи не трогает.
+pub fn user_path_append(dir: &Path) -> Result<(), String> {
+    let cur = platform::get_user_path()?;
+    match path_appended(&cur, dir) {
+        Some(new) => platform::set_user_path(&new),
+        None => Ok(()),
     }
 }
 
-/// Добавляет папку в начало PATH пользователя или убирает её. Остальные записи PATH не трогает,
-/// включая пустые и порядок, и не пишет реестр, если менять нечего.
-pub fn user_path_prepend(dir: &Path, add: bool) -> Result<(), String> {
-    rewrite_path(platform::get_user_path(), dir, add, platform::set_user_path)
+fn path_appended(cur: &str, dir: &Path) -> Option<String> {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    if cur.split(sep).any(|d| !d.is_empty() && same_dir(d, dir)) {
+        return None;
+    }
+    let head = cur.trim_end_matches(sep);
+    let dir = dir.to_string_lossy();
+    Some(if head.is_empty() { dir.into_owned() } else { format!("{head}{sep}{dir}") })
 }
 
 /// PATH в учёте нет и вернуть его нечем: не прочитали — не пишем.
@@ -449,24 +480,6 @@ pub fn path_with(cur: &str, dir: &Path, add: bool) -> String {
 mod tests {
     use super::*;
 
-    const HEAD: &str = "@echo off\r\nrem Обёртка над командой codex: подставляет прокси и передаёт управление настоящему codex. Создана AIRoute.\r\nsetlocal\r\n\
-set \"HTTPS_PROXY=http://127.0.0.1:18765\"\r\nset \"HTTP_PROXY=http://127.0.0.1:18765\"\r\nset \"https_proxy=http://127.0.0.1:18765\"\r\n\
-set \"http_proxy=http://127.0.0.1:18765\"\r\nset \"CODEX_PROXY_URL=http://127.0.0.1:18765\"\r\n\
-set \"NO_PROXY=localhost,127.0.0.1,::1\"\r\nset \"no_proxy=localhost,127.0.0.1,::1\"\r\n";
-
-    fn cp866(s: &str) -> Vec<u8> {
-        encoding_rs::IBM866.encode(s).0.into_owned()
-    }
-
-    #[test]
-    fn codex_folders_are_searched_once_each() {
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        let lists = [["/a", "/B/", "", "/wrap"].join(sep), ["/b", "/c", "/A"].join(sep)];
-        let extra = [PathBuf::from("/c/"), PathBuf::from("/d")];
-        let got = codex_search_dirs(&lists, &extra, Path::new("/Wrap/"));
-        assert_eq!(got, ["/a", "/B/", "/c", "/d"].map(PathBuf::from));
-    }
-
     #[test]
     fn unreadable_path_is_never_overwritten() {
         let dir = Path::new("/ours");
@@ -485,11 +498,93 @@ set \"NO_PROXY=localhost,127.0.0.1,::1\"\r\nset \"no_proxy=localhost,127.0.0.1,:
     }
 
     #[test]
-    fn wrapper_exact_bytes() {
-        let real = wrapper_bytes(Some(Path::new(r"C:\Пользователи\npm\codex.cmd")), 18765);
-        assert_eq!(real, cp866(&format!("{HEAD}call \"C:\\Пользователи\\npm\\codex.cmd\" %*\r\nexit /b %ERRORLEVEL%\r\n")));
-        let search = "set \"REAL=\"\r\nfor /f \"delims=\" %%i in ('where codex.cmd codex.exe 2^>nul ^| findstr /v /i /c:\".codex-proxy\"') do if not defined REAL set \"REAL=%%i\"\r\n\
-if not defined REAL (\r\n  echo Codex CLI не найден. Установите его: npm i -g @openai/codex 1>&2\r\n  exit /b 1\r\n)\r\ncall \"%REAL%\" %*\r\n";
-        assert_eq!(wrapper_bytes(None, 18765), cp866(&format!("{HEAD}{search}exit /b %ERRORLEVEL%\r\n")));
+    fn old_wrapper_and_its_path_entry_are_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".codex-proxy").join("bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("codex.cmd"), "@echo off").unwrap();
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let path = format!("{}{sep}/x{sep}/y", dir.display());
+        let mut written = None;
+        cleanup_codex_wrapper(&dir, Ok(path), |v| {
+            written = Some(v.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(written, Some(format!("/x{sep}/y")));
+        assert!(!home.path().join(".codex-proxy").exists());
+        // повторная уборка ничего не пишет
+        cleanup_codex_wrapper(&dir, Ok(format!("/x{sep}/y")), |_| panic!("менять нечего")).unwrap();
+    }
+
+    #[test]
+    fn foreign_files_keep_the_wrapper_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".codex-proxy").join("bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["codex.cmd", "mine.cmd"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        cleanup_codex_wrapper(&dir, Ok(String::new()), |_| panic!("менять нечего")).unwrap();
+        assert!(!dir.join("codex.cmd").exists() && dir.join("mine.cmd").exists());
+    }
+
+    #[test]
+    fn path_gets_a_folder_once_at_the_end() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let dir = Path::new("/h/.local/bin");
+        assert_eq!(path_appended("", dir), Some("/h/.local/bin".into()));
+        assert_eq!(path_appended(&format!("/a{sep}{sep}/b{sep}"), dir), Some(format!("/a{sep}{sep}/b{sep}/h/.local/bin")));
+        assert_eq!(path_appended(&format!("/a{sep}/H/.LOCAL/bin/"), dir), None);
+    }
+
+    fn book(dir: &Path) -> Ledger {
+        Ledger::at(dir.join("owned.json"))
+    }
+
+    #[test]
+    fn a_tool_that_is_absent_gets_nothing_in_the_home_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let l = book(home.path());
+        let claude = home.path().join(".claude");
+        let store = JsonFieldStore { ns: "claude".into(), path: claude.join("settings.json"), jsonc: false, parent: Some("env".into()), backup_dir: home.path().join("backups") };
+        connect_claude(&store, &l, &claude, || false, true, 18765).unwrap();
+        let codex = home.path().join(".codex");
+        assert!(!connect_codex(&codex, &codex, &l, || false, true, 18765).unwrap());
+        assert!(!claude.exists() && !codex.exists());
+        // появилась программа — подключается при следующем применении
+        connect_claude(&store, &l, &claude, || true, true, 18765).unwrap();
+        assert!(connect_codex(&codex, &codex, &l, || true, true, 18765).unwrap());
+        assert!(std::fs::read_to_string(claude.join("settings.json")).unwrap().contains("18765"));
+        assert!(std::fs::read_to_string(codex.join(".env")).unwrap().contains("HTTPS_PROXY=http://127.0.0.1:18765"));
+        // без изменений служба Codex не нуждается в перезапуске, при выключении — нуждается
+        assert!(!connect_codex(&codex, &codex, &l, || true, true, 18765).unwrap());
+        connect_claude(&store, &l, &claude, || true, false, 18765).unwrap();
+        assert!(connect_codex(&codex, &codex, &l, || true, false, 18765).unwrap());
+        assert!(!codex.join(".env").exists());
+        assert!(!std::fs::read_to_string(claude.join("settings.json")).unwrap().contains("18765"));
+    }
+
+    #[test]
+    fn moved_codex_home_leaves_nothing_in_the_usual_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let l = book(home.path());
+        let (usual, moved) = (home.path().join(".codex"), home.path().join("elsewhere"));
+        for dir in [&usual, &moved] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(usual.join(".env"), "KEY=1\n").unwrap();
+        connect_codex(&usual, &usual, &l, || false, true, 18765).unwrap();
+        connect_codex(&moved, &usual, &l, || false, true, 18765).unwrap();
+        assert_eq!(std::fs::read_to_string(usual.join(".env")).unwrap(), "KEY=1\n");
+        assert!(std::fs::read_to_string(moved.join(".env")).unwrap().contains("18765"));
+        connect_codex(&moved, &usual, &l, || false, false, 18765).unwrap();
+        assert!(!moved.join(".env").exists());
+    }
+
+    #[test]
+    fn codex_home_follows_the_variable() {
+        assert_eq!(codex_home_from(None, Path::new("/h")), Path::new("/h").join(".codex"));
+        assert_eq!(codex_home_from(Some("/elsewhere".into()), Path::new("/h")), PathBuf::from("/elsewhere"));
     }
 }

@@ -13,6 +13,7 @@ pub mod relay;
 pub mod route;
 pub mod singbox;
 pub mod stats;
+pub mod tools;
 pub mod vless;
 
 /// Замок, который переживает панику в другом потоке: одна ошибка не должна ломать все следующие обращения.

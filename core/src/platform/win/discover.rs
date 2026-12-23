@@ -2,7 +2,7 @@
 
 use super::super::{KnownApp, APPS};
 use super::env::expand_vars;
-use super::process::Snapshot;
+use super::process::{image_path, Snapshot};
 use super::util::on_com_thread;
 use std::cell::LazyCell;
 use std::collections::HashMap;
@@ -139,6 +139,18 @@ fn store_names() -> Vec<String> {
 
 fn in_store(names: &[String], app: &KnownApp) -> bool {
     app.appx.iter().any(|part| names.iter().any(|n| name_contains(n, part)))
+}
+
+/// PATH всего компьютера: установщики «для всех» пишут туда.
+pub fn machine_path() -> String {
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+    key.and_then(|k| k.get_value("Path")).unwrap_or_default()
+}
+
+/// Полные пути запущенных программ, чьё имя файла подходит под `wanted`. Пути, которые Windows не отдаёт, пропущены.
+pub fn process_images(wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    let snapshot = Snapshot::take();
+    snapshot.pids(wanted).into_iter().map(image_path).filter(|p| !p.is_empty()).collect()
 }
 
 /// Какие программы есть на компьютере. Ярлыкам в «Пуске» не верим: они остаются и после удаления.

@@ -18,6 +18,12 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Консольная программа без своего окна.
+pub fn hide_console(command: &mut Command) {
+    command.creation_flags(CREATE_NO_WINDOW);
+}
 
 pub fn open_path(p: &Path) {
     let _ = Command::new("explorer.exe").arg(p).spawn();

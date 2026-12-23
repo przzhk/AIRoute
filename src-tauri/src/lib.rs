@@ -70,7 +70,6 @@ pub fn run() {
             commands::apps::get_app_icons,
             commands::apps::get_installed_apps,
             updater::check_update,
-            updater::set_update_url,
             updater::install_update,
             window::toggle_mini,
             window::show_main,
