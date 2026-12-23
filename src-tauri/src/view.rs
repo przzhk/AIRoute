@@ -195,7 +195,7 @@ fn proxy_view(c: &Config, e: &ProxyEntry) -> ProxyView {
 }
 
 /// Какой набор адресов отвечает за программу и где он лежит: среди готовых наборов (true) или основных.
-fn app_group(id: &str) -> (&'static str, bool) {
+pub(crate) fn app_group(id: &str) -> (&'static str, bool) {
     match id {
         "claude" => ("claude", false),
         "chatgpt" => ("openai", false),

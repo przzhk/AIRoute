@@ -6,9 +6,7 @@ use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    PeekMessageW, SendMessageTimeoutW, HWND_BROADCAST, MSG, PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE, QS_SENDMESSAGE, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
-};
+use windows::Win32::UI::WindowsAndMessaging::{SendNotifyMessageW, HWND_BROADCAST, WM_SETTINGCHANGE};
 use winreg::enums::{RegType, HKEY_CURRENT_USER, REG_EXPAND_SZ, REG_SZ};
 use winreg::{RegKey, RegValue};
 
@@ -174,7 +172,6 @@ impl Notifier {
                 return false;
             }
             drop(self.cv.wait_timeout(s, Duration::from_millis(10)));
-            answer_sent_messages();
         }
     }
 }
@@ -200,20 +197,13 @@ pub fn flush_env_notify(max: Duration) {
 
 static NOTIFIER: Notifier = Notifier::new(broadcast);
 
+/// Без ожидания ответа: замороженная программа с окном не отвечает, и рассылка с ожиданием длилась 27 секунд
+/// (SMTO_ABORTIFHUNG такую не пропускает: для Windows она не «зависла»). Строку окна получают целой.
 fn broadcast() {
     let area = w!("Environment");
-    // SAFETY: строка статическая, ответ окон не нужен
+    // SAFETY: строка статическая и живёт до конца программы, ответ окон не нужен
     unsafe {
-        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(area.as_ptr() as isize), SMTO_ABORTIFHUNG, 3000, None);
-    }
-}
-
-/// Рассылка идёт и окнам этой программы. Если ждёт их поток, он должен отвечать, иначе она простоит весь тайм-аут.
-fn answer_sent_messages() {
-    let mut message = MSG::default();
-    // SAFETY: сообщения из очереди не забираются, обрабатываются только присланные другими потоками
-    unsafe {
-        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE | PEEK_MESSAGE_REMOVE_TYPE(QS_SENDMESSAGE.0 << 16));
+        let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(area.as_ptr() as isize));
     }
 }
 

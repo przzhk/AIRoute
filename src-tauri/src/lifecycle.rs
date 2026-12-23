@@ -25,6 +25,8 @@ pub(crate) fn shutdown(app: &AppHandle) -> bool {
         return false;
     }
     st.set_relay_state(RelayState::Stopped);
+    // первым делом отпустить замороженное: дальше остальное может занять секунды
+    pac_guard::thaw();
     let c = load().unwrap_or_else(|e| {
         log_line(&format!("при закрытии настройки не прочитаны: {e}"));
         Config::default()
@@ -112,6 +114,8 @@ pub fn release_system() {
     for m in suspend(&c) {
         startup_log(&format!("при удалении: {m}"));
     }
+    // PAC больше не наш: сторож уходит сам в течение секунды
+    pac_guard::wait_gone(Duration::from_secs(5));
 }
 
 #[cfg(test)]
