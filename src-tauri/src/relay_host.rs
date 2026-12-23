@@ -6,7 +6,6 @@ use crate::link_host::{self, link};
 use crate::pac_guard;
 use crate::pipeline::reconcile;
 use crate::state::{apply_guard, load, lock, notify, AppState, RelayState};
-use crate::view::push_state;
 use airoute_core::link::backoff;
 use airoute_core::config::Config;
 use airoute_core::relay::{pick_port, relay_alive, Relay};
@@ -137,16 +136,6 @@ fn new_relay(app: &AppHandle, port: u16) -> Relay {
     if let Some(link) = link(app) {
         relay.gate = link.gate();
     }
-    let owner = app.clone();
-    // вызывается из задачи релея: там только передаём работу потоку настроек
-    relay.on_switch = Some(Arc::new(move |id| {
-        let app = owner.clone();
-        // уведомление и запись в журнале — дело связи, здесь только обновить окно
-        owner.state::<AppState>().settings.post(move || {
-            log_line(&format!("переход на запасной прокси {id}"));
-            push_state(&app);
-        });
-    }));
     relay
 }
 

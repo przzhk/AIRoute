@@ -58,8 +58,8 @@ pub enum Input {
     Geo { epoch: u64, full: bool, verdict: Verdict },
     /// Настоящее соединение через прокси не открылось.
     Suspicion,
-    /// Релей сам перешёл на запасной или это сделала связь; название нового.
-    Switched(String),
+    /// Связь перешла на запасной: его название и страна, спрошенная через него.
+    Switched { name: String, country: String },
     /// Ни один запасной не подошёл.
     NoBackup { epoch: u64 },
     /// Как ответил выбранный прокси, пока работает запасной.
@@ -282,9 +282,10 @@ impl Machine {
                     self.live(&mut out);
                 }
             }
-            Input::Switched(name) => {
+            Input::Switched { name, country } => {
                 // это уведомление заменяет «не отвечает» и последующее «снова работает»
                 self.told = None;
+                self.confirmed.insert(self.setup.proxy.clone(), country);
                 if self.setup.enabled {
                     out.push(Do::Event(EventKind::Switched, format!("Переключился на запасной прокси «{name}»")));
                     out.push(Do::Notify("Переключился на запасной прокси".into(), format!("Теперь работает «{name}».")));

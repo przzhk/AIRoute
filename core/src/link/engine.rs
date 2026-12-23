@@ -6,12 +6,12 @@ use super::probe::{alive, survey, Kept, Way};
 use super::{Do, EventKind, Freeze, FrozenView, Input, LinkEvent, LinkPhase, LinkView, Machine, Setup, Targets, Timing};
 use crate::config::{Config, ProxyEntry};
 use crate::lock;
-use crate::relay::{Gate, Report};
+use crate::relay::Gate;
 use crate::singbox::Ports;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Notify;
@@ -175,7 +175,11 @@ impl Link {
         });
         let link = Link { core };
         let weak = Arc::downgrade(&link.core);
-        link.core.gate.on_report(move |what| heard(&weak, what));
+        link.core.gate.on_failure(move || {
+            if let Some(core) = weak.upgrade() {
+                Link { core }.suspect();
+            }
+        });
         link
     }
 
@@ -240,7 +244,6 @@ impl Link {
         state.frozen.clear();
         state.holding = false;
         // заслонка остаётся как есть: пока настройки Windows не возвращены, закрытое должно оставаться закрытым
-        self.core.gate.set_guarded(false);
         self.core.wake.notify_one();
     }
 
@@ -259,7 +262,6 @@ impl Link {
         let at = now();
         let tick = matches!(input, Input::Tick { .. });
         let asks = state.machine.step(at, input);
-        core.gate.set_guarded(state.snapshot.setup.enabled && state.snapshot.setup.protect);
         core.gate.set(state.machine.gate());
         // в журнале сначала причина («связь пропала»), потом следствие («заморожены»)
         for ask in &asks {
@@ -426,10 +428,11 @@ impl Link {
             }
             Do::Backups { epoch } => {
                 for backup in snapshot.order.iter().skip(1) {
-                    let usable = matches!(self.examine(&way(backup)).await, Some(Verdict::Allowed(_) | Verdict::Silent));
-                    if usable && self.core.host.switch(&active.id, &backup.id) {
+                    // только с разрешённой страной, названной через сам запасной: «неизвестно» не годится
+                    let Some(Verdict::Allowed(country)) = self.examine(&way(backup)).await else { continue };
+                    if self.core.host.switch(&active.id, &backup.id) {
                         self.refresh();
-                        self.feed(Input::Switched(label(backup)));
+                        self.feed(Input::Switched { name: label(backup), country });
                         self.feed(Input::NoBackup { epoch });
                         return;
                     }
@@ -449,20 +452,6 @@ impl Link {
                 }
             }
             Do::Event(..) | Do::Notify(..) => {}
-        }
-    }
-}
-
-/// Релей сообщает: соединение не открылось или он перешёл на запасной.
-fn heard(core: &Weak<Core>, what: Report) {
-    let Some(core) = core.upgrade() else { return };
-    let link = Link { core };
-    match what {
-        Report::Failure => link.suspect(),
-        Report::Switched => {
-            link.refresh();
-            let name = lock(&link.core.state).snapshot.setup.name.clone();
-            link.feed(Input::Switched(name));
         }
     }
 }

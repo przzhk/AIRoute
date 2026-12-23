@@ -413,7 +413,7 @@ fn backups_are_looked_for_on_every_failure_one_at_a_time() {
     let epoch = r.m.epoch();
     r.feed(Input::NoBackup { epoch });
     assert!(r.lose().iter().any(|d| matches!(d, Do::Backups { .. })));
-    let out = r.feed(Input::Switched("Запасной".into()));
+    let out = r.feed(Input::Switched { name: "Запасной".into(), country: "NL".into() });
     assert_eq!((events(&out), notices(&out)), (vec![EventKind::Switched], vec!["Переключился на запасной прокси"]));
     // человеку уже сказали, что работает запасной: «снова работает» было бы вторым уведомлением о том же
     r.feed(Input::Setup(Setup { backups: true, proxy: "b".into(), ..setup() }));

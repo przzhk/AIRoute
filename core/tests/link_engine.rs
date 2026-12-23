@@ -35,6 +35,8 @@ struct Proxy {
     port: u16,
     mode: tokio::sync::watch::Sender<Mode>,
     accepted: Arc<AtomicUsize>,
+    /// Какие туннели через него просили.
+    asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl Proxy {
@@ -43,20 +45,27 @@ impl Proxy {
         let (ready, port) = std::sync::mpsc::channel();
         let accepted = Arc::new(AtomicUsize::new(0));
         let counted = accepted.clone();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let noted = asked.clone();
         thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
-            rt.block_on(serve_proxy(rx, ready, counted));
+            rt.block_on(serve_proxy(rx, ready, counted, noted));
         });
-        Proxy { port: port.recv().unwrap(), mode: tx, accepted }
+        Proxy { port: port.recv().unwrap(), mode: tx, accepted, asked }
     }
 
     /// Меняет поведение; открытые туннели при любой поломке обрываются или замолкают.
     fn set(&self, mode: Mode) {
         self.mode.send_replace(mode);
     }
+
+    /// Просили ли туннель до настоящего сервиса ИИ: пробы теста ходят только на выдуманные адреса.
+    fn saw(&self, target: &str) -> bool {
+        self.asked.lock().unwrap().iter().any(|t| t == target)
+    }
 }
 
-async fn serve_proxy(mut mode: tokio::sync::watch::Receiver<Mode>, ready: std::sync::mpsc::Sender<u16>, accepted: Arc<AtomicUsize>) {
+async fn serve_proxy(mut mode: tokio::sync::watch::Receiver<Mode>, ready: std::sync::mpsc::Sender<u16>, accepted: Arc<AtomicUsize>, asked: Arc<Mutex<Vec<String>>>) {
     let mut listener = Some(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
     let port = listener.as_ref().unwrap().local_addr().unwrap().port();
     ready.send(port).unwrap();
@@ -80,21 +89,26 @@ async fn serve_proxy(mut mode: tokio::sync::watch::Receiver<Mode>, ready: std::s
             changed = mode.changed() => if changed.is_err() { return },
             Some((socket, _)) = accept => {
                 accepted.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(connection(socket, mode.clone()));
+                tokio::spawn(connection(socket, mode.clone(), asked.clone()));
             }
         }
     }
 }
 
-async fn connection(mut socket: tokio::net::TcpStream, mode: tokio::sync::watch::Receiver<Mode>) {
+/// Сайт, до которого прокси не пускает, хотя сам работает.
+const BROKEN_SITE: &str = "api.openai.com:443";
+
+async fn connection(mut socket: tokio::net::TcpStream, mode: tokio::sync::watch::Receiver<Mode>, log: Arc<Mutex<Vec<String>>>) {
     let served = async {
         let asked = head(&mut socket).await?;
         let target = asked.split_whitespace().nth(1)?.to_string();
+        log.lock().unwrap().push(target.clone());
         let now = *mode.borrow();
         match now {
             Mode::Silent => std::future::pending().await,
             Mode::Errors => socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await.ok(),
             Mode::Refused => None,
+            Mode::Up(_) if target == BROKEN_SITE => socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await.ok(),
             Mode::Up(country) => {
                 socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.ok()?;
                 if target.ends_with(".test:80") {
@@ -363,17 +377,40 @@ fn a_backup_in_a_forbidden_country_is_not_taken() {
     assert!(w.connect("api.anthropic.com:443").1.contains("503"));
 }
 
-/// Релей сам переходит на запасной раньше, чем связь это заметит: соединение ждёт проверки страны запасного.
+/// Релей сам на запасной не переходит: соединение с сервисом ИИ не уходит через прокси с непроверенной страной.
 #[test]
-fn the_relay_does_not_send_services_through_an_unchecked_backup() {
+fn a_service_never_goes_through_an_unchecked_backup() {
     let _home = home();
     let (main, backup) = (Proxy::start(Mode::Up("DE")), Proxy::start(Mode::Up("RU")));
-    // связь сама проверяет редко: переход делает релей
+    // связь сама проверяет редко: о поломке первым узнаёт релей
     let w = start(&[&main, &backup], Timing { live: 600_000, ..Timing::default() });
     w.wait(LinkPhase::Online, SECS(10));
     main.set(Mode::Refused);
     let (_, status) = w.connect("api.anthropic.com:443");
-    assert!(status.contains("503"), "{status}");
+    assert!(!status.contains("200"), "{status}");
+    // сбой соединения — повод проверить связь сразу
+    w.wait(LinkPhase::Reconnecting, SECS(10));
+    thread::sleep(SECS(2));
+    assert!(!backup.saw("api.anthropic.com:443"));
+    assert_eq!(Config::load().unwrap().active, "p0");
+}
+
+/// Отказ прокси для одного сайта — не отказ прокси: ни перехода на запасной, ни перерыва связи.
+#[test]
+fn a_failure_of_one_site_does_not_switch_proxies() {
+    let _home = home();
+    let (main, backup) = (Proxy::start(Mode::Up("DE")), Proxy::start(Mode::Up("NL")));
+    let w = start(&[&main, &backup], quick());
+    w.wait(LinkPhase::Online, SECS(10));
+    for _ in 0..3 {
+        let (_, status) = w.connect(BROKEN_SITE);
+        assert!(!status.contains("200"), "{status}");
+    }
+    thread::sleep(SECS(2));
+    assert_eq!((Config::load().unwrap().active.as_str(), w.phase()), ("p0", LinkPhase::Online));
+    assert!(w.kinds().is_empty(), "{:?}", w.kinds());
+    assert!(!backup.saw(BROKEN_SITE));
+    assert!(w.connect("api.anthropic.com:443").1.contains("200"));
 }
 
 /// Замеры с настоящими сроками: от поломки прокси до закрытой заслонки.

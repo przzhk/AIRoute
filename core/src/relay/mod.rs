@@ -8,7 +8,7 @@ mod server;
 mod streams;
 mod upstream;
 
-pub use gate::{Gate, GateState, Report, HOLD};
+pub use gate::{Gate, GateState, HOLD};
 pub use guard::stand_in;
 pub use local::{guard_serves, relay_alive, request_quit};
 pub(crate) use upstream::tls;
@@ -85,7 +85,7 @@ impl Relay {
         }
     }
 
-    /// Открывает туннель до target через активный прокси, а при сбое — через запасные.
+    /// Открывает туннель до target через активный прокси. Без связи при сбое идёт на запасные сама.
     pub async fn tunnel(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), String> {
         self.dial(target).await.map_err(|e| e.to_string())
     }
@@ -93,7 +93,12 @@ impl Relay {
     /// То же, но с видом ошибки: от него зависит код ответа клиенту.
     async fn dial(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), TunnelError> {
         let cfg = self.config();
-        let order = cfg.upstream_order();
+        let mut order = cfg.upstream_order();
+        // со связью релей на запасной не переходит: его страна не проверена, а сбой одного сайта — не сбой прокси.
+        // Переходит связь, спросив страну через сам запасной.
+        if self.gate.managed() {
+            order.truncate(1);
+        }
         let mut last = TunnelError::from("Прокси ещё не сохранён");
         for (i, e) in order.iter().enumerate() {
             let wait = if i == 0 { PRIMARY_WAIT } else { BACKUP_WAIT };
@@ -104,12 +109,7 @@ impl Relay {
             match upstream::open(&e.proxy, &self.vless_ports, &e.id, target, wait.saturating_sub(started.elapsed())).await {
                 Ok(s) => {
                     if i > 0 {
-                        // страна запасного ещё не проверена: до проверки соединения с сервисами ИИ ждут
-                        if self.gate.guarded() {
-                            self.gate.set(GateState::Hold);
-                        }
                         self.switch_active(&order[0].id, &e.id).await;
-                        self.gate.report(Report::Switched);
                     }
                     return Ok((s, (*e).clone()));
                 }
@@ -123,7 +123,7 @@ impl Relay {
         }
         // без прокси проверять нечего
         if !order.is_empty() {
-            self.gate.report(Report::Failure);
+            self.gate.failed();
         }
         Err(last)
     }

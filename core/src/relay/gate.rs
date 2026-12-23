@@ -3,7 +3,7 @@
 
 use crate::hosts::{GROUPS, PRESETS};
 use crate::route::{Route, Rules};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -32,16 +32,7 @@ impl GateState {
     }
 }
 
-/// Что релей сообщает связи.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Report {
-    /// Настоящее соединение через прокси не открылось: пора проверить связь, не дожидаясь очереди.
-    Failure,
-    /// Релей сам переключился на запасной прокси.
-    Switched,
-}
-
-type Hook = Arc<dyn Fn(Report) + Send + Sync>;
+type Hook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone, Copy)]
 struct Position {
@@ -53,8 +44,6 @@ struct Position {
 pub struct Gate {
     fast: AtomicU8,
     position: watch::Sender<Position>,
-    /// Защита включена и за заслонкой следит связь: после перехода на запасной его надо проверить до пуска.
-    guarded: AtomicBool,
     /// Когда последний раз проходило соединение с сервисом ИИ, мс от `born`; 0 — ни разу.
     used: AtomicU64,
     born: Instant,
@@ -66,7 +55,6 @@ impl Default for Gate {
         Gate {
             fast: AtomicU8::new(GateState::Open as u8),
             position: watch::Sender::new(Position { state: GateState::Open, shuts: 0 }),
-            guarded: AtomicBool::new(false),
             used: AtomicU64::new(0),
             born: Instant::now(),
             hook: Mutex::new(None),
@@ -118,12 +106,9 @@ impl Gate {
         let _ = rx.wait_for(|p| p.shuts != mark).await;
     }
 
-    pub fn set_guarded(&self, on: bool) {
-        self.guarded.store(on, Ordering::SeqCst);
-    }
-
-    pub fn guarded(&self) -> bool {
-        self.guarded.load(Ordering::SeqCst)
+    /// Следит ли за этой заслонкой связь. Тогда и запасные прокси — её дело.
+    pub fn managed(&self) -> bool {
+        crate::lock(&self.hook).is_some()
     }
 
     /// Прошло соединение с сервисом ИИ.
@@ -137,14 +122,16 @@ impl Gate {
         used > 0 && (self.born.elapsed().as_millis() as u64 + 1).saturating_sub(used) <= within.as_millis() as u64
     }
 
-    pub fn on_report(&self, f: impl Fn(Report) + Send + Sync + 'static) {
+    /// Подписка связи на сбои настоящих соединений через прокси.
+    pub fn on_failure(&self, f: impl Fn() + Send + Sync + 'static) {
         *crate::lock(&self.hook) = Some(Arc::new(f));
     }
 
-    pub(super) fn report(&self, what: Report) {
+    /// Соединение через прокси не открылось или оборвалось: пора проверить связь, не дожидаясь очереди.
+    pub(super) fn failed(&self) {
         let hook = crate::lock(&self.hook).clone();
         if let Some(hook) = hook {
-            hook(what);
+            hook();
         }
     }
 }
