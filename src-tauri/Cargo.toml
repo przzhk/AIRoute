@@ -22,6 +22,11 @@ tokio = { version = "1", features = ["time", "sync"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+[target.'cfg(windows)'.dependencies]
+# те же версии, что у Tauri: тема страницы меняется прямо в WebView2
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [dev-dependencies]
 tempfile = "3"
 

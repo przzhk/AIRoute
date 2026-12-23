@@ -78,6 +78,8 @@ struct InstallEvent {
 #[tauri::command]
 pub(crate) async fn install_tool(app: AppHandle, tool: Tool) -> Result<(), String> {
     let (_installing, cancel) = Installing::begin(tool)?;
+    // страница ждёт конца установки: пока она идёт, скрытое окно из памяти не убирается
+    let _window = crate::window::hold();
     let c = load()?;
     let phase = lock(&app.state::<AppState>().link).phase;
     gate(c.system_pac, phase, app.state::<AppState>().relay_ready(c.relay_port), tool)?;

@@ -118,20 +118,21 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     singbox.cleanup_stale();
     // релей и системные настройки — в отдельном потоке и до окна: WebView2 создаётся секунду-две, а программам прокси нужен сразу
     relay_host::start_in_background(app.clone(), c.relay_port);
-    startup_log("этап 3: создаю окно");
-    if let Err(e) = window::open_main(app, hidden) {
-        startup_log(&format!("главное окно не создано: {e}"));
-        lifecycle::shutdown(app);
-        return Err(e);
-    }
-    startup_log("этап 4: трей");
+    window::watch_events(app);
+    // значок в трее — до окна: он появляется сразу, а WebView2 создаётся ощутимое время
+    startup_log("этап 3: трей");
     if let Err(e) = tray::build_tray(app, &c) {
         startup_log(&format!("трей не создан: {e}"));
     }
     background::start_background(app);
-    window::create_mini_later(app.clone());
+    // при запуске вместе с Windows окна нет совсем: WebView2 появится, когда его откроют
     if !hidden {
-        window::watch_ui(app.clone());
+        startup_log("этап 4: создаю окно");
+        if let Err(e) = window::open_main(app) {
+            startup_log(&format!("главное окно не создано: {e}"));
+            lifecycle::shutdown(app);
+            return Err(e);
+        }
     }
     startup_log("запуск завершён");
     Ok(())
