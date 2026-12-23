@@ -1,10 +1,11 @@
-import { Flag } from "../../components/Flag";
+// Связь: страна, адрес, задержка с графиком, проверка и скорость. Замеры перерисовывают только эту панель.
+import { Button } from "../../components/Button";
 import { LatencyChart } from "../../components/LatencyChart";
+import { Uptime } from "../../components/Uptime";
 import type { CheckItem, ProxyView, State } from "../../ipc/types";
-import { countryName } from "../../lib/format";
+import { countryName, fmtSpeed, quality } from "../../lib/format";
 import { useLatency } from "../../store/latency";
 import { CheckResult } from "./CheckResult";
-import { Readings } from "./Readings";
 import type { useSpeed } from "./useSpeed";
 
 type Props = {
@@ -18,22 +19,44 @@ type Props = {
     speed: ReturnType<typeof useSpeed>;
 };
 
-/** Связь: страна, проверка, задержка и её график. Замеры перерисовывают только эту панель. */
 export function ConnPanel({ st, active, checks, checking, checkedAt, onCheck, onDetails, speed }: Props) {
     const points = useLatency();
+    const last = points.length ? points[points.length - 1][1] : undefined;
+    const answered = points.map((p) => p[1]).filter((v): v is number => v != null);
+    const avg = answered.length ? Math.round(answered.reduce((a, b) => a + b, 0) / answered.length) : null;
+    const [cls, verdict] = quality(last);
+    const country = countryName(st.country);
+
     return (
         <section className="panel conn">
             <header>
-                <Flag code={st.country} />
                 <div className="grow">
-                    <h2>{countryName(st.country) || active.name}</h2>
-                    <p>{active.scheme.toUpperCase()}{st.ip ? <>, <span className="mono">{st.ip}</span></> : ", IP появится после проверки"}</p>
+                    <h2>Соединение</h2>
+                    <p title={`${active.name}, ${active.scheme.toUpperCase()}`}>{country && country !== active.name ? `${country}, ${active.name}` : active.name}</p>
                 </div>
-                <button className="btn" onClick={onCheck} disabled={checking}>{checking ? <><span className="spin" />Проверяю</> : "Проверить"}</button>
+                <Button size="s" busy={checking} onClick={onCheck}>Проверить</Button>
             </header>
-            {checks && !checking && <CheckResult checks={checks} checkedAt={checkedAt} onOpen={onDetails} />}
-            <Readings points={points} speed={speed} />
+
+            <div className="conn-now">
+                <b>{last != null ? `${last} мс` : "— мс"}</b>
+                <span className={`st ${cls}`}>{verdict}</span>
+                <span className={`grow ${st.ip ? "mono" : ""}`}>{st.ip || "IP появится после проверки"}</span>
+            </div>
+
             <div className="plotbox"><LatencyChart points={points} /></div>
+
+            <footer>
+                {checks && !checking ? <CheckResult checks={checks} checkedAt={checkedAt} onOpen={onDetails} />
+                    : st.link.phase === "online" && st.onSince ? <Uptime since={st.onSince} />
+                    : <span className="uptime">{avg != null ? `В среднем ${avg} мс` : "Замеров пока нет"}</span>}
+                <span className="grow" />
+                <span className="speed">
+                    {speed.speed != null && !speed.speeding && <>{fmtSpeed(speed.speed)} Мбит/с</>}
+                    <button type="button" className="link" onClick={speed.measure} disabled={speed.speeding}>
+                        {speed.speeding ? "Измеряю скорость…" : speed.speed != null ? "Ещё раз" : "Измерить скорость"}
+                    </button>
+                </span>
+            </footer>
         </section>
     );
 }

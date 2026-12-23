@@ -1,23 +1,11 @@
 /* Только для прежних страниц (главная до новой схемы, программы, адреса, настройки, мастер, мини-окно).
    Каждый блок уходит вместе со своей страницей. */
-.applist .idle .app-ico{opacity:.6}
-
 .flag{position:relative;flex:none;display:inline-block;border-radius:50%;overflow:hidden}
 .flag svg{position:absolute;height:100%;left:50%;transform:translateX(-50%)}
 .flag.none{display:inline-grid;place-items:center;background:var(--raised);color:var(--soft)}
 .flag.none svg{position:static;transform:none;width:55%;height:55%}
 
 /* главная */
-.home{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);grid-template-rows:auto minmax(342px,1fr);gap:12px}
-.status{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:32px;padding:24px 30px 24px 26px}
-.status h1{font-size:34px;letter-spacing:-.03em}
-.status p{margin-top:8px;color:var(--soft);font-size:14.5px;max-width:54ch;text-wrap:pretty}
-.status .uptime{margin-top:4px;color:var(--faint);font-size:13px;font-variant-numeric:tabular-nums}
-.conn,.applist{display:flex;flex-direction:column;padding:16px 18px;min-height:0}
-.conn header,.applist header{display:flex;align-items:center;gap:12px;min-height:40px}
-.conn header p{color:var(--soft);font-size:13px}
-.check-res{display:flex;align-items:center;gap:7px;width:fit-content;margin-top:10px;font-size:13px;font-weight:500;border-radius:4px}
-.check-res .more{color:var(--soft);font-weight:400;margin-left:4px;text-decoration:underline;text-decoration-color:var(--line-2);text-underline-offset:3px}
 .reads{display:flex;flex-wrap:wrap;gap:10px 34px;margin-top:16px}
 .pad>.reads{margin:0 0 14px}
 .reads dt{color:var(--soft);font-size:13px}
@@ -25,17 +13,6 @@
 .reads b{color:var(--text);font-size:19px;font-weight:600;letter-spacing:-.01em}
 .reads .st,.reads .link{margin-left:4px;font-size:13px}
 .reads .link:first-child,.reads .st:first-child{margin:3px 0 0}
-.plotbox{flex:1;position:relative;min-height:110px;margin-top:14px}
-.plot{position:absolute;inset:0;width:100%;height:100%}
-.plot .axis{font:12px var(--f-ui);fill:var(--faint);font-variant-numeric:tabular-nums}
-.plot .grid{stroke:var(--line)}
-.plot .line{fill:none;stroke:var(--text);stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
-.plot .gap{fill:var(--danger);opacity:.16}
-.plot .head{fill:var(--good)}
-.applist ul{flex:1;min-height:0;display:grid;grid-auto-rows:minmax(52px,78px);align-content:start;margin-top:8px}
-.applist li{display:flex;align-items:center;gap:12px;padding:8px 0}
-.applist li+li{border-top:1px solid var(--line)}
-.applist .nm{flex:1;font-weight:550;font-size:14px}
 .start{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:0 64px 60px}
 .start h1{font-size:34px;letter-spacing:-.03em}
 .start p{margin-top:12px;font-size:15px;max-width:56ch}
@@ -48,12 +25,4 @@
 .checks .ms{color:var(--faint);font-variant-numeric:tabular-nums}
 
 /* мини-окно */
-.mini{flex:1;display:flex;flex-direction:column;gap:8px;padding:20px}
-.mini-top{display:flex;align-items:center;justify-content:space-between}
-.mini p{display:flex;align-items:center;gap:8px;color:var(--soft)}
-.mini-foot{display:flex;gap:8px;margin-top:auto}
-.mini-foot .btn{flex:1}.mini-foot select{flex:1;height:34px;width:0}
 
-@media (hover:hover) and (pointer:fine){
-  .check-res:hover .more{text-decoration-color:currentColor}
-}
