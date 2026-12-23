@@ -30,8 +30,8 @@
 
 /* узлы на линии: их середина стоит в заданной точке */
 .scheme .spot{position:absolute;transform:translate(-50%,-50%);display:grid;place-items:center}
-.pc{border-radius:14px;background:var(--rest-line);color:var(--text);transition:background-color var(--t-danger) ease,color var(--t-danger) ease}
-.pc .ico{width:26px;height:26px}
+.scheme .pc{border-radius:14px;background:var(--rest-line);color:var(--text);transition:background-color var(--t-danger) ease,color var(--t-danger) ease}
+.scheme .pc .ico{width:26px;height:26px}
 .scheme[data-lit] .pc{background:var(--ink);color:#fff}
 .sw-at .pill{--pill-off:var(--rest-line)}
 .scheme[data-lit] .pill{--pill-off:rgb(20 26 2 / .34);--pill-on:var(--ink);--pill-thumb-on:var(--lime)}
@@ -63,13 +63,13 @@ button.hop{transition:transform var(--t-press) var(--ease-out)}
 .scheme[data-lit] .station{color:var(--ink)}
 @media (hover:hover){.station:hover::after{opacity:.09}}
 .station:active::after{opacity:.16}
-.tile{position:relative;flex:none;display:grid;place-items:center;border-radius:var(--r-tile);background:#fff;color:var(--ink);
+.st-tile{position:relative;flex:none;display:grid;place-items:center;border-radius:var(--r-tile);background:#fff;color:var(--ink);
   box-shadow:0 0 0 var(--ring) var(--rest-line);transition:transform var(--t-press) var(--ease-out)}
-.station:active .tile{transform:scale(.95)}
-.tile .ring{position:absolute;inset:calc(-1 * var(--ring));border-radius:calc(var(--r-tile) + var(--ring));border:var(--ring) solid var(--ink);opacity:0}
-.tile .app-ico{background:none}
-.tile .ico{width:56%;height:56%}
-.station:not([data-on]) .tile .app-ico{opacity:.6;filter:grayscale(.6)}
+.station:active .st-tile{transform:scale(.95)}
+.st-tile .ring{position:absolute;inset:calc(-1 * var(--ring));border-radius:calc(var(--r-tile) + var(--ring));border:var(--ring) solid var(--ink);opacity:0}
+.st-tile .app-ico{background:none}
+.st-tile .ico{width:56%;height:56%}
+.station:not([data-on]) .st-tile .app-ico{opacity:.6;filter:grayscale(.6)}
 /* иней: набегает снизу быстро, сходит станция за станцией (задержку задаёт компонент) */
 .ice{position:absolute;inset:0;display:grid;place-items:center;border-radius:inherit;background:color-mix(in srgb,var(--frost) 84%,transparent);
   color:var(--frost-ink);clip-path:inset(100% 0 0 0);transition:clip-path 300ms var(--ease-out)}
@@ -80,6 +80,10 @@ button.hop{transition:transform var(--t-press) var(--ease-out)}
 .caps{position:absolute;inset:0;pointer-events:none}
 .cap{position:absolute;left:0;top:0;width:16px;height:4px;margin:-2px 0 0 -8px;border-radius:2px;background:var(--lime)}
 
+/* шаг настройки */
+.scheme.compact{height:240px;width:100%}
+span.station::after{content:none}
+
 /* мини-окно */
 .scheme.small{flex:none;height:150px}
 .mini-word{position:absolute;left:14px;right:14px;top:12px;font:700 24px/1.15 var(--f-display);letter-spacing:-.01em}
@@ -89,5 +93,5 @@ button.hop{transition:transform var(--t-press) var(--ease-out)}
   .scheme .hop .flag{animation:none!important}
   .ice{transition:none}
   .scheme button.hop:active{transform:translate(-50%,-50%)}
-  .station:active .tile{transform:none}
+  .station:active .st-tile{transform:none}
 }

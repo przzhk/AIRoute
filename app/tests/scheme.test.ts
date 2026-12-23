@@ -29,6 +29,15 @@ test("станции не наезжают друг на друга и на кр
     }
 });
 
+test("в узком месте у станций остаются одни значки, и линия не заезжает сама на себя", () => {
+    for (const w of [480, 520, 556]) for (let n = 1; n <= 6; n++) {
+        const l = layout(w, 240, n);
+        assert.equal(l.labelW, 0);
+        assert.ok(l.tileX + l.tile <= w - l.pad);
+        assert.ok(l.swX + 46 < l.barX && l.proxyX + l.proxyR < l.forkX && l.forkX < l.tileX, `порядок узлов ${w}`);
+    }
+});
+
 test("повороты линии скругляются, концы остаются на месте", () => {
     const d = rounded([[0, 0], [100, 0], [100, 100]]);
     assert.equal(d, "M0 0L89 0Q100 0 100 11L100 100");
