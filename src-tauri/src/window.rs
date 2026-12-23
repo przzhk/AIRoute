@@ -130,31 +130,40 @@ fn set_color_scheme(w: &WebviewWindow, theme: Option<Theme>) {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
             ICoreWebView2_13, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
         };
-        use windows_core::Interface;
         let scheme = match theme {
             Some(Theme::Light) => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
             Some(_) => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
             None => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
         };
-        // в потоке окна, которому и принадлежит WebView2
-        unsafe {
-            let profile = webview.controller().CoreWebView2().and_then(|core| core.cast::<ICoreWebView2_13>()).and_then(|core| core.Profile());
-            if let Ok(profile) = profile {
-                let _ = profile.SetPreferredColorScheme(scheme);
-            }
+        if let Ok(profile) = core::<ICoreWebView2_13>(&webview).and_then(|core| unsafe { core.Profile() }) {
+            let _ = unsafe { profile.SetPreferredColorScheme(scheme) };
         }
     });
     #[cfg(not(windows))]
     let _ = (w, theme);
 }
 
+/// Нужная версия интерфейса WebView2 этого окна; на старом WebView2 её может не быть.
+#[cfg(windows)]
+fn core<T: windows_core::Interface>(webview: &tauri::webview::PlatformWebview) -> windows_core::Result<T> {
+    use windows_core::Interface;
+    // вызывается в потоке окна, которому и принадлежит WebView2
+    unsafe { webview.controller().CoreWebView2() }?.cast()
+}
+
 /// window.hide() прячет только окно: страница считает себя видимой, продолжает рисоваться и опрашивать программу.
 /// IsVisible это прекращает; перед показом его обязательно вернуть, иначе окно будет пустым.
+/// Заодно скрытой странице велено держать в памяти поменьше: это отменяется вместе с показом.
 fn set_rendering(w: &WebviewWindow, visible: bool) {
     #[cfg(windows)]
     let _ = w.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL};
         // вызывается в потоке окна, которому и принадлежит контроллер WebView2
         let _ = unsafe { webview.controller().SetIsVisible(visible) };
+        let level = if visible { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
+        if let Ok(core) = core::<ICoreWebView2_19>(&webview) {
+            let _ = unsafe { core.SetMemoryUsageTargetLevel(level) };
+        }
     });
     #[cfg(not(windows))]
     let _ = (w, visible);
