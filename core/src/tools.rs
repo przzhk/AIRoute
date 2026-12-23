@@ -1,8 +1,11 @@
 //! Программы для терминала, которые идут вместе с Claude и ChatGPT: Claude Code и Codex CLI.
-//! Здесь — стоят ли они и запущены ли; установка — в tools/install.rs.
+//! Здесь — стоят ли они и запущены ли; установка — в tools/install.rs, работа с самим компьютером — в tools/computer.rs.
 //!
 //! Наличие папки ~/.claude или ~/.codex установкой не считается: её заводят и программы с окнами, и она остаётся
 //! после удаления.
+
+pub mod computer;
+pub mod install;
 
 use crate::config::home_dir;
 use crate::platform;

@@ -79,6 +79,13 @@ pub fn wait_own_copies(_wait: Duration) -> bool {
 pub fn on_session_end(_f: impl Fn() + Send + Sync + 'static) {}
 pub fn open_path(_p: &std::path::Path) {}
 pub fn hide_console(_command: &mut std::process::Command) {}
+pub fn file_signer(_path: &std::path::Path) -> Result<String, String> {
+    Err("подписи проверяются только в Windows".into())
+}
+pub fn free_space(_dir: &std::path::Path) -> Option<u64> {
+    None
+}
+pub fn kill_tree(_pid: u32) {}
 pub fn machine_path() -> String {
     String::new()
 }
