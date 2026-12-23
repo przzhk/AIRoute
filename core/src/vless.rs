@@ -1,5 +1,6 @@
 //! Ссылки vless:// и конфигурация sing-box для них.
 
+use crate::proxy::percent_decode;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -12,26 +13,19 @@ pub struct Vless {
     pub params: HashMap<String, String>,
 }
 
-fn pct(s: &str) -> String {
-    url::form_urlencoded::parse(format!("x={}", s.replace('+', "%2B")).as_bytes())
-        .next()
-        .map(|(_, v)| v.into_owned())
-        .unwrap_or_default()
-}
-
 pub fn parse_vless(link: &str) -> Result<Vless, String> {
     let u = url::Url::parse(link.trim()).map_err(|e| format!("не разобрал ссылку vless: {e}"))?;
     if u.scheme() != "vless" {
         return Err("это не ссылка vless://".into());
     }
-    let uuid = pct(u.username());
+    let uuid = percent_decode(u.username());
     if uuid.len() < 8 {
         return Err("в ссылке vless нет UUID".into());
     }
     let host = u.host_str().ok_or("в ссылке vless нет адреса сервера")?.trim_matches(|c| c == '[' || c == ']').to_string();
     let port = u.port().ok_or("в ссылке vless нет порта")?;
     let params = u.query_pairs().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    let name = u.fragment().map(pct).unwrap_or_default();
+    let name = u.fragment().map(percent_decode).unwrap_or_default();
     Ok(Vless { uuid, host, port, name, params })
 }
 

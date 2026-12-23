@@ -1,0 +1,181 @@
+//! Договор учёта owned.json: формат файла, порядок «запись → изменение → проверка», снятие.
+//! Только временные файлы и хранилища в памяти; настройки Windows не меняются.
+
+use airoute_core::owned::{Ledger, Released, Store};
+use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+/// Хранилище в памяти: считает записи, умеет отказывать и «не замечать» записанное.
+struct Mem {
+    ns: &'static str,
+    vals: RefCell<HashMap<String, String>>,
+    sets: Cell<u32>,
+    fail: Cell<bool>,
+    deaf: Cell<bool>,
+}
+
+impl Mem {
+    fn new(pairs: &[(&str, &str)]) -> Mem {
+        let vals = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Mem { ns: "env", vals: RefCell::new(vals), sets: Cell::new(0), fail: Cell::new(false), deaf: Cell::new(false) }
+    }
+    fn val(&self, k: &str) -> Option<String> {
+        self.vals.borrow().get(k).cloned()
+    }
+    fn put(&self, k: &str, v: &str) {
+        self.vals.borrow_mut().insert(k.into(), v.into());
+    }
+}
+
+impl Store for Mem {
+    fn ns(&self) -> String {
+        self.ns.into()
+    }
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.val(key))
+    }
+    fn set(&self, key: &str, v: Option<&str>) -> Result<(), String> {
+        self.sets.set(self.sets.get() + 1);
+        if self.fail.get() {
+            return Err("запись запрещена".into());
+        }
+        if !self.deaf.get() {
+            match v {
+                Some(v) => self.vals.borrow_mut().insert(key.into(), v.into()),
+                None => self.vals.borrow_mut().remove(key),
+            };
+        }
+        Ok(())
+    }
+}
+
+fn ledger() -> (tempfile::TempDir, Ledger) {
+    let d = tempfile::tempdir().unwrap();
+    let l = Ledger::at(d.path().join("owned.json"));
+    (d, l)
+}
+
+fn file(l: &Ledger) -> Value {
+    serde_json::from_slice(&std::fs::read(l.path()).unwrap()).unwrap()
+}
+
+#[test]
+fn reads_existing_owned_json() {
+    let (_d, l) = ledger();
+    // файл прежней версии: без version, original = null, незавершённая смена значения (previous)
+    let body = r#"{"entries":{
+        "env:A":{"original":null,"applied":"ours"},
+        "env:B":{"original":"","applied":"ours"},
+        "env:C":{"original":"corp","applied":"new","previous":"old"},
+        "env:D":{"original":"was","applied":"new","previous":"old"}}}"#;
+    std::fs::write(l.path(), body).unwrap();
+    let s = Mem::new(&[("A", "ours"), ("B", "ours"), ("C", "old"), ("D", "new")]);
+    for k in ["A", "B", "C", "D"] {
+        assert_eq!(l.release(&s, k).unwrap(), Released::Restored, "{k}");
+    }
+    assert_eq!((s.val("A"), s.val("B"), s.val("C"), s.val("D")), (None, Some("".into()), Some("corp".into()), Some("was".into())));
+    assert_eq!(file(&l), json!({"version": 0, "entries": {}}));
+}
+
+#[test]
+fn written_shape() {
+    let (_d, l) = ledger();
+    let s = Mem::new(&[]);
+    l.apply(&s, "A", "ours", false).unwrap();
+    let v = file(&l);
+    let text = std::fs::read_to_string(l.path()).unwrap();
+    assert!(text.starts_with("{\n  \"version\": 0,\n  \"entries\": {\n    \"env:A\": {\n      \"original\": null,\n      \"applied\": \""), "{text}");
+    assert_eq!(v["entries"]["env:A"].as_object().unwrap().keys().collect::<Vec<_>>(), ["original", "applied"]);
+    let applied = v["entries"]["env:A"]["applied"].as_str().unwrap();
+    assert_eq!(applied.starts_with("dpapi:"), cfg!(windows));
+    // после неудачной записи в систему остаётся previous
+    s.fail.set(true);
+    assert_eq!(l.apply(&s, "A", "next", false).unwrap_err(), "запись запрещена");
+    assert_eq!(file(&l)["entries"]["env:A"].as_object().unwrap().keys().collect::<Vec<_>>(), ["original", "applied", "previous"]);
+    s.fail.set(false);
+    l.apply(&s, "A", "next", false).unwrap();
+    assert!(file(&l)["entries"]["env:A"].get("previous").is_none());
+}
+
+#[test]
+fn chain_of_failed_applies_still_restores_the_original() {
+    let (_d, l) = ledger();
+    let s = Mem::new(&[("K", "A")]);
+    l.apply(&s, "K", "B", false).unwrap();
+    s.fail.set(true);
+    assert!(l.apply(&s, "K", "C", false).is_err());
+    assert!(l.apply(&s, "K", "D", false).is_err());
+    s.fail.set(false);
+    l.apply(&s, "K", "D", false).unwrap();
+    assert_eq!(l.release(&s, "K").unwrap(), Released::Restored);
+    assert_eq!(s.val("K").as_deref(), Some("A"));
+}
+
+#[test]
+fn user_change_then_reapply_same_want() {
+    let (_d, l) = ledger();
+    let s = Mem::new(&[("K", "orig")]);
+    l.apply(&s, "K", "W", false).unwrap();
+    s.put("K", "U");
+    l.apply(&s, "K", "W", false).unwrap();
+    assert_eq!(s.val("K").as_deref(), Some("W"));
+    l.release(&s, "K").unwrap();
+    assert_eq!(s.val("K").as_deref(), Some("U"));
+}
+
+#[test]
+fn unchanged_reapply_does_not_set_and_still_restores() {
+    let (_d, l) = ledger();
+    let s = Mem::new(&[("K", "orig")]);
+    l.apply(&s, "K", "W", false).unwrap();
+    let written = std::fs::read(l.path()).unwrap();
+    let stamp = std::fs::metadata(l.path()).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for _ in 0..3 {
+        l.apply(&s, "K", "W", false).unwrap();
+    }
+    assert_eq!(s.sets.get(), 1);
+    assert_eq!(std::fs::read(l.path()).unwrap(), written);
+    assert_eq!(std::fs::metadata(l.path()).unwrap().modified().unwrap(), stamp, "файл не переписывался");
+    assert_eq!(l.original(&s, "K").unwrap(), Some(Some("orig".into())));
+    l.release(&s, "K").unwrap();
+    assert_eq!(s.val("K").as_deref(), Some("orig"));
+}
+
+#[test]
+fn apply_errors_on_read_back_mismatch() {
+    let (_d, l) = ledger();
+    let s = Mem::new(&[("K", "orig")]);
+    s.deaf.set(true);
+    assert_eq!(l.apply(&s, "K", "W", false).unwrap_err(), "Не удалось подтвердить изменение K");
+    assert!(l.has(&s, "K").unwrap());
+    assert_eq!(s.val("K").as_deref(), Some("orig"));
+}
+
+#[test]
+fn release_keeps_entry_on_read_back_mismatch() {
+    let (_d, l) = ledger();
+    let s = Mem::new(&[("K", "orig")]);
+    l.apply(&s, "K", "W", false).unwrap();
+    s.deaf.set(true);
+    assert_eq!(l.release(&s, "K").unwrap_err(), "Не удалось подтвердить восстановление K");
+    assert!(l.has(&s, "K").unwrap());
+    s.deaf.set(false);
+    assert_eq!(l.release(&s, "K").unwrap(), Released::Restored);
+}
+
+#[cfg(windows)]
+#[test]
+fn undecryptable_entry_is_error_and_kept() {
+    let (_d, l) = ledger();
+    let s = Mem::new(&[("K", "W")]);
+    for body in [r#"{"entries":{"env:K":{"original":"dpapi:AAAA","applied":"W"}}}"#, r#"{"entries":{"env:K":{"original":"o","applied":"dpapi:AAAA"}}}"#] {
+        std::fs::write(l.path(), body).unwrap();
+        for result in [l.apply(&s, "K", "W", false).unwrap_err(), l.release(&s, "K").unwrap_err()] {
+            assert_eq!(result, "не удалось расшифровать сохранённое исходное значение");
+        }
+        assert_eq!(std::fs::read_to_string(l.path()).unwrap(), body);
+        assert_eq!(s.val("K").as_deref(), Some("W"));
+    }
+}

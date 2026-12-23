@@ -1,0 +1,88 @@
+//! Заглушки для других систем: та же логика учёта на значениях в памяти.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
+
+static ENV: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+static PAC: Mutex<String> = Mutex::new(String::new());
+
+fn with_env<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
+    let mut g = ENV.lock().unwrap();
+    f(g.get_or_insert_with(HashMap::new))
+}
+pub fn pac_active(port: u16) -> bool {
+    *PAC.lock().unwrap() == format!("http://127.0.0.1:{port}/proxy.pac")
+}
+pub fn try_protect(s: &str) -> Result<String, String> {
+    Ok(s.to_string())
+}
+pub fn unprotect(s: &str) -> String {
+    s.to_string()
+}
+/// Системный прокси «Windows» в памяти: проверка той же логики учёта, что и в Windows.
+pub struct PacStore;
+impl crate::owned::Store for PacStore {
+    fn ns(&self) -> String {
+        "windows".into()
+    }
+    fn get(&self, _key: &str) -> Result<Option<String>, String> {
+        let p = PAC.lock().unwrap();
+        Ok(Some(p.clone()))
+    }
+    fn set(&self, _key: &str, v: Option<&str>) -> Result<(), String> {
+        *PAC.lock().unwrap() = v.unwrap_or("").to_string();
+        Ok(())
+    }
+}
+pub fn set_system_pac(on: bool, port: u16, _body: &str) -> Result<(), String> {
+    let l = crate::owned::Ledger::standard();
+    if on {
+        l.apply(&PacStore, "pac", &format!("http://127.0.0.1:{port}/proxy.pac"), false)
+    } else {
+        l.release(&PacStore, "pac").map(|_| ())
+    }
+}
+pub fn get_user_env_opt(n: &str) -> Result<Option<String>, String> {
+    Ok(with_env(|e| e.get(n).cloned()))
+}
+pub fn set_user_env_opt(n: &str, v: Option<&str>) -> Result<(), String> {
+    with_env(|e| match v {
+        Some(v) => e.insert(n.into(), v.into()),
+        None => e.remove(n),
+    });
+    Ok(())
+}
+pub fn get_user_path() -> Result<String, String> {
+    Ok(with_env(|e| e.get("Path").cloned().unwrap_or_default()))
+}
+pub fn set_user_path(v: &str) -> Result<(), String> {
+    set_user_env_opt("Path", (!v.is_empty()).then_some(v))
+}
+pub fn expand_vars(s: &str) -> String {
+    s.to_string()
+}
+pub(crate) struct EnvBatch;
+pub(crate) fn env_batch() -> EnvBatch {
+    EnvBatch
+}
+pub(crate) fn flush_env_notify(_max: Duration) {}
+pub fn restart_app(_id: &str) -> Result<String, String> {
+    Ok("перезапуск есть только в Windows".into())
+}
+pub fn running_apps() -> std::collections::HashSet<&'static str> {
+    Default::default()
+}
+pub fn wait_own_copies(_wait: Duration) -> bool {
+    true
+}
+pub fn open_path(_p: &std::path::Path) {}
+pub fn launch_app(_id: &str) -> Result<String, String> {
+    Ok("запуск есть только в Windows".into())
+}
+pub fn app_icon_png(_id: &str) -> Option<Vec<u8>> {
+    None
+}
+pub fn installed_apps() -> HashMap<String, bool> {
+    super::APPS.iter().map(|a| (a.id.to_string(), false)).collect()
+}

@@ -157,7 +157,7 @@ impl Config {
     }
 
     pub fn load() -> Result<Config, String> {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&LOCK);
         match std::fs::read(config_path()) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e.to_string()),
@@ -188,7 +188,7 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&LOCK);
         let mut disk = self.clone();
         for e in disk.proxies.iter_mut() {
             e.proxy.pass = crate::platform::try_protect(&e.proxy.pass)?;
@@ -201,7 +201,7 @@ impl Config {
     /// меняет её и сохраняет, не отпуская блокировку. Параллельные изменения не теряются.
     /// Внутри `f` нельзя делать сетевые запросы и долгие операции.
     pub fn update<T>(f: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<(Config, T), String> {
-        let _g = UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::lock(&UPDATE);
         let mut c = Config::load()?;
         let before = c.clone();
         c.ensure_token();
@@ -222,17 +222,10 @@ impl Config {
 
     /// Итоговый список адресов, которые идут через прокси.
     pub fn domains(&self) -> Vec<String> {
-        let mut set = BTreeSet::new();
-        for g in GROUPS {
-            if *self.groups.get(g.id).unwrap_or(&false) {
-                set.extend(g.domains.iter().map(|d| d.to_string()));
-            }
-        }
-        for g in PRESETS {
-            if *self.presets.get(g.id).unwrap_or(&false) {
-                set.extend(g.domains.iter().map(|d| d.to_string()));
-            }
-        }
+        let checked = |flags: &BTreeMap<String, bool>, g: &Group| flags.get(g.id) == Some(&true);
+        let groups = GROUPS.iter().filter(|g| checked(&self.groups, g));
+        let presets = PRESETS.iter().filter(|g| checked(&self.presets, g));
+        let mut set: BTreeSet<String> = groups.chain(presets).flat_map(|g| g.domains).map(|d| d.to_string()).collect();
         set.extend(self.extra_domains.iter().filter_map(|d| normalize_domain(d)));
         set.into_iter().collect()
     }
@@ -242,16 +235,25 @@ impl Config {
     }
 
     /// Порядок прокси для релея: активный, затем запасные (если включено).
-    pub fn upstream_order(&self) -> Vec<ProxyEntry> {
-        let mut v: Vec<ProxyEntry> = self.active_proxy().into_iter().cloned().collect();
+    pub fn upstream_order(&self) -> Vec<&ProxyEntry> {
+        let mut order: Vec<&ProxyEntry> = self.active_proxy().into_iter().collect();
         if self.failover {
-            v.extend(self.proxies.iter().filter(|e| e.id != self.active).cloned());
+            order.extend(self.proxies.iter().filter(|e| e.id != self.active));
         }
-        v
+        order
     }
 
     pub fn any_feature(&self) -> bool {
         self.system_pac || self.claude_code || self.codex_cli || self.antigravity || self.env_vars
+    }
+
+    /// Выключает все способы подключения. Память о том, что было включено до паузы, не трогает.
+    pub fn disable_integrations(&mut self) {
+        self.system_pac = false;
+        self.claude_code = false;
+        self.codex_cli = false;
+        self.antigravity = false;
+        self.env_vars = false;
     }
 }
 

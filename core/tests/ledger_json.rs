@@ -1,0 +1,157 @@
+//! Поля в settings.json Claude Code и Antigravity: что возвращается, что не трогается. Всё на временных файлах.
+
+use airoute_core::integrations::{strip_jsonc, sync_antigravity, sync_claude, JsonFieldStore};
+use airoute_core::owned::Ledger;
+use std::path::{Path, PathBuf};
+
+fn store(d: &Path, ns: &str) -> (JsonFieldStore, PathBuf) {
+    let p = d.join(ns).join("settings.json");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let claude = ns == "claude";
+    let s = JsonFieldStore { ns: ns.into(), path: p.clone(), jsonc: !claude, parent: claude.then(|| "env".into()), backup_dir: d.join("backups") };
+    (s, p)
+}
+
+fn ledger(d: &Path) -> Ledger {
+    Ledger::at(d.join("owned.json"))
+}
+
+#[test]
+fn restore_keeps_number_and_object_values() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "antigravity");
+    std::fs::write(&p, r#"{"http.proxy":8080,"http.proxySupport":{"a":[1,2]}}"#).unwrap();
+    sync_antigravity(&s, &l, true, 18765).unwrap();
+    sync_antigravity(&s, &l, false, 18765).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"http.proxy":8080,"http.proxySupport":{"a":[1,2]}}"#);
+}
+
+#[test]
+fn emptied_env_object_is_removed_and_bom_is_accepted() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "claude");
+    std::fs::write(&p, "\u{feff}{\"model\":\"opus\"}").unwrap();
+    sync_claude(&s, &l, true, 18765).unwrap();
+    assert!(std::fs::read_to_string(&p).unwrap().contains("\"HTTPS_PROXY\": \"http://127.0.0.1:18765\""));
+    sync_claude(&s, &l, false, 18765).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\n  \"model\": \"opus\"\n}\n");
+}
+
+#[test]
+fn env_that_is_not_an_object_is_an_error_and_the_file_is_untouched() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "claude");
+    std::fs::write(&p, r#"{"env":5}"#).unwrap();
+    let e = sync_claude(&s, &l, true, 18765).unwrap_err();
+    assert!(e.contains("поле env не объект"), "{e}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"env":5}"#);
+}
+
+#[test]
+fn strip_jsonc_keeps_strings_and_survives_unterminated_comment() {
+    assert_eq!(strip_jsonc(r#"{"a":",]","b":"//x /*y*/",}"#), r#"{"a":",]","b":"//x /*y*/"}"#);
+    assert_eq!(strip_jsonc("{\"a\":1} /* no end"), "{\"a\":1} ");
+}
+
+/// Было: у Claude Code и Antigravity одно имя резервной копии, и вторая копия не делалась.
+#[test]
+fn backups_of_both_programs() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (claude, cp) = store(d.path(), "claude");
+    let (ag, ap) = store(d.path(), "antigravity");
+    std::fs::write(&cp, r#"{"who":"claude"}"#).unwrap();
+    std::fs::write(&ap, "{\"who\":\"antigravity\", // мой комментарий\n}").unwrap();
+    sync_claude(&claude, &l, true, 18765).unwrap();
+    sync_antigravity(&ag, &l, true, 18765).unwrap();
+    let read = |name: &str| std::fs::read_to_string(d.path().join("backups").join(name)).unwrap();
+    assert_eq!(read("settings.json.before-airoute"), r#"{"who":"claude"}"#);
+    assert_eq!(read("antigravity-settings.json.before-airoute"), "{\"who\":\"antigravity\", // мой комментарий\n}");
+}
+
+/// Было: при удалении своего поля порядок остальных ключей пользователя менялся (swap_remove).
+#[test]
+fn key_order_after_restore() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "claude");
+    std::fs::write(&p, r#"{"z":1,"y":2}"#).unwrap();
+    sync_claude(&s, &l, true, 18765).unwrap();
+    // пользователь, пока AIRoute включён, дописал свои поля после наших
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    v["env"]["A"] = "1".into();
+    v["env"]["B"] = "2".into();
+    v["x"] = 3.into();
+    std::fs::write(&p, v.to_string()).unwrap();
+    sync_claude(&s, &l, false, 18765).unwrap();
+    let after = std::fs::read_to_string(&p).unwrap();
+    assert_eq!(after, "{\n  \"z\": 1,\n  \"y\": 2,\n  \"env\": {\n    \"A\": \"1\",\n    \"B\": \"2\"\n  },\n  \"x\": 3\n}\n");
+}
+
+/// Включает и выключает Antigravity на файле с таким содержимым: что в нём, пока AIRoute включён, и что после.
+fn antigravity_round_trip(body: &str) -> (String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "antigravity");
+    std::fs::write(&p, body).unwrap();
+    sync_antigravity(&s, &l, true, 18765).unwrap();
+    let on = std::fs::read_to_string(&p).unwrap();
+    let fields: serde_json::Value = serde_json::from_str(&strip_jsonc(on.trim_start_matches('\u{feff}'))).unwrap();
+    assert_eq!((&fields["http.proxy"], &fields["http.proxySupport"]), (&"http://127.0.0.1:18765".into(), &"override".into()), "{on}");
+    sync_antigravity(&s, &l, false, 18765).unwrap();
+    (on, std::fs::read_to_string(&p).unwrap())
+}
+
+/// Было: при записи терялись все комментарии и оформление файла.
+#[test]
+fn antigravity_comments_and_layout_survive() {
+    let body = "// мои настройки\n{\n    /* шрифт */\n    \"editor.fontSize\": 14, // крупнее\n    \"files.exclude\": { \"a}b\": true, /* , */ },\n\n    // конец\n}\n";
+    let (on, off) = antigravity_round_trip(body);
+    assert_eq!(on, body.replace("// конец\n}", "// конец\n    \"http.proxy\": \"http://127.0.0.1:18765\",\n    \"http.proxySupport\": \"override\",\n}"));
+    assert_eq!(off, body);
+}
+
+/// Своё значение пользователя меняется на месте и возвращается; остальной файл прежний до байта.
+#[test]
+fn antigravity_file_is_restored_byte_for_byte() {
+    for body in [
+        "{\r\n\t\"http.proxy\": \"http://corp:1\", // рабочий\r\n\t\"b\": [1, 2]\r\n}",
+        r#"{"a":1}"#,
+        r#"{ "a": 1, "b": 2, }"#,
+        "\u{feff}{\n  \"a\": 1 // последний\n}\n",
+        r#"{"http\u002eproxy":"x","z":"\\\"//{"}"#,
+        "{\n  \"http.proxySupport\": \"on\", \"a\": 1\n}\n/* хвост */",
+    ] {
+        assert_eq!(antigravity_round_trip(body).1, body);
+    }
+}
+
+/// Чужие правки, сделанные, пока AIRoute включён, остаются при возврате.
+#[test]
+fn antigravity_edits_made_meanwhile_are_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "antigravity");
+    std::fs::write(&p, "{\n  \"a\": 1\n}\n").unwrap();
+    sync_antigravity(&s, &l, true, 18765).unwrap();
+    let edited = std::fs::read_to_string(&p).unwrap().replace("\"override\"\n", "\"override\",\n  // новое\n  \"b\": 2\n");
+    std::fs::write(&p, edited).unwrap();
+    sync_antigravity(&s, &l, false, 18765).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\n  \"a\": 1,\n  // новое\n  \"b\": 2\n}\n");
+}
+
+/// Комментарий перед своим полем не должен закомментировать соседнее.
+#[test]
+fn removing_a_field_never_moves_its_neighbour_into_a_comment() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "antigravity");
+    sync_antigravity(&s, &l, true, 18765).unwrap();
+    std::fs::write(&p, "{ // прокси\n  \"http.proxy\": \"http://127.0.0.1:18765\", \"b\": 2, \"http.proxySupport\": \"override\" }").unwrap();
+    sync_antigravity(&s, &l, false, 18765).unwrap();
+    let left: serde_json::Value = serde_json::from_str(&strip_jsonc(&std::fs::read_to_string(&p).unwrap())).unwrap();
+    assert_eq!(left, serde_json::json!({"b": 2}));
+}

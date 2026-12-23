@@ -170,3 +170,23 @@ fn rapid_edits_and_relay_restart_during_start() {
     assert!(new.lock().unwrap().is_empty());
     assert!(files(d.path()).is_empty());
 }
+
+/// Релей ждёт запуска sing-box, поэтому об отказе он должен узнать: иначе каждое соединение стояло бы весь срок.
+#[test]
+fn failed_start_is_reported_to_the_relay() {
+    use airoute_core::config::Config;
+    use airoute_core::relay::Relay;
+    let d = tempfile::tempdir().unwrap();
+    std::env::set_var("AIROUTE_HOME", d.path());
+    let e = vless("0000000000aa", 1);
+    Config { active: e.id.clone(), proxies: vec![e.clone()], ..Config::default() }.save().unwrap();
+    for bin in [None, Some(d.path().join("нет такого файла.exe"))] {
+        let r = Relay::new(0, Arc::new(|_| {}));
+        let sb = SingBox::with_dir(bin, d.path().join("sb"));
+        sb.sync(std::slice::from_ref(&e), &r.vless_ports);
+        let t = std::time::Instant::now();
+        let error = tokio::runtime::Runtime::new().unwrap().block_on(r.tunnel("x.test:1")).err().unwrap();
+        assert_eq!(error, "VLESS ещё не запущен (sing-box не стартовал)");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+}

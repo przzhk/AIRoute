@@ -1,0 +1,257 @@
+//! Разговор с вышестоящим прокси: HTTP(S) CONNECT и SOCKS5.
+
+use super::streams::with_prefix;
+use crate::lock;
+use crate::proxy::{Kind, Proxy};
+use std::collections::HashMap;
+use std::fmt;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_rustls::rustls::{crypto::ring, pki_types::ServerName, ClientConfig, RootCertStore};
+
+pub const RELAY_UA: &str = "AIRoute/2.0";
+
+/// Ответ прокси на CONNECT длиннее этого — уже не ответ прокси.
+const REPLY_LIMIT: usize = 16 * 1024;
+
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+/// Почему не открылся туннель. От вида зависит код ответа клиенту.
+#[derive(Debug)]
+pub(super) enum TunnelError {
+    /// Прокси не принял или требует логин и пароль: клиенту — 407.
+    Auth(&'static str),
+    Other(String),
+}
+
+const BAD_LOGIN: TunnelError = TunnelError::Auth("Прокси не принял логин или пароль");
+
+impl TunnelError {
+    pub(super) fn status(&self) -> u16 {
+        match self {
+            TunnelError::Auth(_) => 407,
+            TunnelError::Other(_) => 502,
+        }
+    }
+}
+
+impl fmt::Display for TunnelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TunnelError::Auth(text) => f.write_str(text),
+            TunnelError::Other(text) => f.write_str(text),
+        }
+    }
+}
+
+impl From<String> for TunnelError {
+    fn from(text: String) -> Self {
+        TunnelError::Other(text)
+    }
+}
+
+impl From<&str> for TunnelError {
+    fn from(text: &str) -> Self {
+        TunnelError::Other(text.to_string())
+    }
+}
+
+fn io_text(e: std::io::Error) -> TunnelError {
+    TunnelError::Other(e.to_string())
+}
+
+fn no_reply(e: impl fmt::Display) -> TunnelError {
+    TunnelError::Other(format!("Прокси не ответил: {e}"))
+}
+
+/// Отправляет всё и проталкивает дальше: у TLS запись без flush может остаться в буфере.
+pub(super) async fn send(w: &mut (impl AsyncWrite + Unpin + ?Sized), data: &[u8]) -> std::io::Result<()> {
+    w.write_all(data).await?;
+    w.flush().await
+}
+
+/// Туннель через один прокси любого вида.
+pub async fn open_tunnel(p: &Proxy, vless_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, String> {
+    open(p, vless_ports, id, target, timeout).await.map_err(|e| e.to_string())
+}
+
+pub(super) async fn open(p: &Proxy, vless_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, TunnelError> {
+    let attempt = async {
+        match p.kind() {
+            Kind::Http | Kind::Https => http_connect(p, target).await,
+            Kind::Socks5 => socks5(&p.host, p.port, &p.user, &p.pass, target).await,
+            Kind::Vless => {
+                // vless ходит через локальный SOCKS своего sing-box
+                let port = lock(vless_ports).get(id).copied().ok_or("VLESS ещё не запущен (sing-box не стартовал)")?;
+                socks5("127.0.0.1", port, "", "", target).await
+            }
+        }
+    };
+    tokio::time::timeout(timeout, attempt).await.map_err(|_| TunnelError::from("Прокси не ответил вовремя"))?
+}
+
+/// Один на все соединения: так TLS-сессии с прокси возобновляются без полного рукопожатия.
+// ring без постквантовых алгоритмов помечен устаревшим; поставщик оставлен прежним намеренно
+#[allow(deprecated)]
+fn tls_config() -> Arc<ClientConfig> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let mut roots = RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let builder = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()));
+            let builder = builder.with_safe_default_protocol_versions().expect("ring поддерживает TLS 1.2 и 1.3");
+            Arc::new(builder.with_root_certificates(roots).with_no_client_auth())
+        })
+        .clone()
+}
+
+/// Соединение до вышестоящего прокси (с TLS, если он https://).
+async fn dial(p: &Proxy) -> Result<Box<dyn Stream>, TunnelError> {
+    let unreachable = |e: std::io::Error| TunnelError::Other(format!("нет связи с прокси {}: {e}", p.addr()));
+    let tcp = TcpStream::connect((p.host.as_str(), p.port)).await.map_err(unreachable)?;
+    let _ = tcp.set_nodelay(true);
+    if p.kind() != Kind::Https {
+        return Ok(Box::new(tcp));
+    }
+    let name = ServerName::try_from(p.host.clone()).map_err(|e| TunnelError::Other(e.to_string()))?;
+    let tls = tokio_rustls::TlsConnector::from(tls_config()).connect(name, tcp).await;
+    Ok(Box::new(tls.map_err(|e| TunnelError::Other(format!("нет связи с прокси {} (TLS): {e}", p.addr())))?))
+}
+
+/// Туннель CONNECT через HTTP(S)-прокси.
+async fn http_connect(p: &Proxy, target: &str) -> Result<Box<dyn Stream>, TunnelError> {
+    let mut up = dial(p).await?;
+    let auth = if p.user.is_empty() { String::new() } else { format!("Proxy-Authorization: {}\r\n", p.basic_auth()) };
+    let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nUser-Agent: {RELAY_UA}\r\n{auth}Proxy-Connection: Keep-Alive\r\n\r\n");
+    send(&mut up, request.as_bytes()).await.map_err(|e| TunnelError::Other(format!("Прокси закрыл соединение: {e}")))?;
+    let (head, early) = read_reply(&mut up).await?;
+    check_reply(&head)?;
+    Ok(with_prefix(up, early))
+}
+
+/// Читает ответ прокси порциями. Всё после пустой строки — уже начало туннеля, оно возвращается отдельно.
+async fn read_reply(up: &mut (impl AsyncRead + Unpin)) -> Result<(Vec<u8>, Vec<u8>), TunnelError> {
+    let mut head = Vec::with_capacity(1024);
+    loop {
+        let seen = head.len();
+        if up.read_buf(&mut head).await.map_err(no_reply)? == 0 {
+            return Err("Прокси закрыл соединение".into());
+        }
+        // пустая строка могла разорваться между порциями
+        let from = seen.saturating_sub(3);
+        match head[from..].windows(4).position(|w| w == b"\r\n\r\n").map(|i| from + i + 4) {
+            Some(end) if end <= REPLY_LIMIT => {
+                let early = head.split_off(end);
+                return Ok((head, early));
+            }
+            None if head.len() <= REPLY_LIMIT => {}
+            _ => return Err("Прокси прислал странный ответ".into()),
+        }
+    }
+}
+
+fn check_reply(head: &[u8]) -> Result<(), TunnelError> {
+    let mut headers = [httparse::EMPTY_HEADER; 32];
+    let mut reply = httparse::Response::new(&mut headers);
+    reply.parse(head).map_err(no_reply)?;
+    match reply.code.unwrap_or(0) {
+        200..=299 => Ok(()),
+        407 => Err(BAD_LOGIN),
+        code => Err(format!("Прокси отказал: {code} {}", reply.reason.unwrap_or("")).into()),
+    }
+}
+
+/// Соединение через SOCKS5 (с логином и паролем, если они есть).
+async fn socks5(host: &str, port: u16, user: &str, pass: &str, target: &str) -> Result<Box<dyn Stream>, TunnelError> {
+    let unreachable = |e: std::io::Error| TunnelError::Other(format!("нет связи с прокси {host}:{port}: {e}"));
+    let mut s = TcpStream::connect((host, port)).await.map_err(unreachable)?;
+    let _ = s.set_nodelay(true);
+    socks5_greet(&mut s, user, pass).await?;
+    s.write_all(&socks5_request(target)?).await.map_err(io_text)?;
+    socks5_reply(&mut s).await?;
+    Ok(Box::new(s))
+}
+
+/// Приветствие и, если прокси попросит, логин с паролем.
+async fn socks5_greet(s: &mut TcpStream, user: &str, pass: &str) -> Result<(), TunnelError> {
+    let auth = !user.is_empty();
+    let hello: &[u8] = if auth { &[5, 2, 0, 2] } else { &[5, 1, 0] };
+    s.write_all(hello).await.map_err(io_text)?;
+    let mut reply = [0u8; 2];
+    s.read_exact(&mut reply).await.map_err(no_reply)?;
+    if reply[0] != 5 {
+        return Err("это не SOCKS5-прокси".into());
+    }
+    match reply[1] {
+        0 => Ok(()),
+        2 => {
+            let (Ok(user_len), Ok(pass_len)) = (u8::try_from(user.len()), u8::try_from(pass.len())) else {
+                return Err(TunnelError::Auth("слишком длинный логин или пароль"));
+            };
+            let message = [&[1, user_len], user.as_bytes(), &[pass_len], pass.as_bytes()].concat();
+            s.write_all(&message).await.map_err(io_text)?;
+            s.read_exact(&mut reply).await.map_err(io_text)?;
+            if reply[1] != 0 {
+                return Err(BAD_LOGIN);
+            }
+            Ok(())
+        }
+        0xff if !auth => Err(TunnelError::Auth("Прокси требует логин и пароль")),
+        _ => Err(BAD_LOGIN),
+    }
+}
+
+/// Запрос «соедини с target»: адрес IPv4, IPv6 или имя.
+fn socks5_request(target: &str) -> Result<Vec<u8>, TunnelError> {
+    let (host, port) = target.rsplit_once(':').ok_or("плохой адрес")?;
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    let port: u16 = port.parse().map_err(|_| "плохой порт")?;
+    let mut request = vec![5, 1, 0];
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            request.push(1);
+            request.extend_from_slice(&ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            request.push(4);
+            request.extend_from_slice(&ip.octets());
+        }
+        Err(_) => {
+            let len = u8::try_from(host.len()).map_err(|_| "слишком длинный адрес")?;
+            request.extend_from_slice(&[3, len]);
+            request.extend_from_slice(host.as_bytes());
+        }
+    }
+    request.extend_from_slice(&port.to_be_bytes());
+    Ok(request)
+}
+
+/// Ответ на запрос соединения. Адрес в ответе не нужен, но его надо дочитать: дальше идёт туннель.
+async fn socks5_reply(s: &mut TcpStream) -> Result<(), TunnelError> {
+    let mut head = [0u8; 4];
+    s.read_exact(&mut head).await.map_err(no_reply)?;
+    if head[1] != 0 {
+        let why = match head[1] {
+            2 => "запрещено правилами прокси",
+            3 => "сеть недоступна",
+            4 => "сайт недоступен",
+            5 => "соединение отклонено",
+            _ => "ошибка",
+        };
+        return Err(format!("Прокси отказал: {why}").into());
+    }
+    let address = match head[3] {
+        1 => 4,
+        4 => 16,
+        3 => usize::from(s.read_u8().await.map_err(io_text)?),
+        _ => 0,
+    };
+    // адрес и порт
+    s.read_exact(&mut vec![0u8; address + 2]).await.map_err(io_text)?;
+    Ok(())
+}
