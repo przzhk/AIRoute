@@ -1,7 +1,7 @@
 //! Запуск локального релея и наблюдение за тем, что он поднялся.
 
 use crate::diag::{log_line, log_message, startup_log};
-use crate::lifecycle::shutdown;
+use crate::lifecycle::quit;
 use crate::pipeline::reconcile;
 use crate::state::{apply_guard, load, lock, notify, AppState, RelayState};
 use crate::view::push_state;
@@ -93,10 +93,7 @@ fn listen(app: &AppHandle, preferred: u16) -> Result<u16, String> {
 fn new_relay(app: &AppHandle, port: u16) -> Relay {
     let mut relay = Relay::new(port, Arc::new(log_message));
     let owner = app.clone();
-    relay.on_quit = Some(Arc::new(move || {
-        shutdown(&owner);
-        owner.exit(0);
-    }));
+    relay.on_quit = Some(Arc::new(move || quit(&owner)));
     let owner = app.clone();
     // вызывается из задачи релея: там только передаём работу потоку настроек
     relay.on_switch = Some(Arc::new(move |id| {

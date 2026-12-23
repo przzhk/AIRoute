@@ -25,6 +25,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 [dev-dependencies]
 tempfile = "3"
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_StationsAndDesktops",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [features]
 # Сборка с окном консоли для диагностики: видны все сообщения программы.
 console = []

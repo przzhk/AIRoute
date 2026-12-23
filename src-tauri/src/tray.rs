@@ -2,7 +2,7 @@
 
 use crate::commands::{diag::check_and_notify, proxies::set_active_now, settings::set_option_now};
 use crate::diag::log_line;
-use crate::lifecycle::shutdown;
+use crate::lifecycle::quit;
 use crate::pipeline::Applied;
 use crate::state::{apply_guard, load, lock, next_revision, AppState};
 use crate::view::{active_now, proxy_label};
@@ -100,8 +100,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             // в очереди: уже сделанные щелчки успеют примениться
             let owner = app.clone();
             app.state::<AppState>().settings.post(move || {
-                shutdown(&owner);
-                owner.exit(0);
+                quit(&owner);
             });
         }
         _ => {
