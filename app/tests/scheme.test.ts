@@ -5,7 +5,7 @@ import { layout, length, rounded } from "../src/components/scheme/geometry.ts";
 import { arrived, at, fraction, plan, samples } from "../src/components/scheme/scene.ts";
 import { exposed, stations } from "../src/components/scheme/stations.ts";
 import { accusative, explain, type Facts, stateWord } from "../src/components/scheme/words.ts";
-import { active } from "../src/lib/traffic.ts";
+import { active } from "../src/lib/activity.ts";
 import type { State } from "../src/ipc/types.ts";
 
 test("станции не наезжают друг на друга и на края при любом числе и размере", () => {
@@ -26,6 +26,15 @@ test("станции не наезжают друг на друга и на кр
         assert.ok(l.swX + 46 < l.barX, `выключатель не под преградой ${w}`);
         assert.ok(l.proxyX + l.proxyR < l.forkX);
         assert.ok(l.forkX < l.trunkX && l.trunkX < l.tileX);
+    }
+});
+
+test("в узком месте у станций остаются одни значки, и линия не заезжает сама на себя", () => {
+    for (const w of [480, 520, 556]) for (let n = 1; n <= 6; n++) {
+        const l = layout(w, 240, n);
+        assert.equal(l.labelW, 0);
+        assert.ok(l.tileX + l.tile <= w - l.pad);
+        assert.ok(l.swX + 46 < l.barX && l.proxyX + l.proxyR < l.forkX && l.forkX < l.tileX, `порядок узлов ${w}`);
     }
 });
 

@@ -14,11 +14,14 @@ import { useSize } from "./useSize";
 type Props = {
     st: State;
     onToggle: () => void;
-    onStation: (id: Station["id"]) => void;
-    onProxy: () => void;
+    /** Без них станции и прокси не нажимаются. */
+    onStation?: (id: Station["id"]) => void;
+    onProxy?: () => void;
+    quiet?: boolean;
+    className?: string;
 };
 
-export function Field({ st, onToggle, onStation, onProxy }: Props) {
+export function Field({ st, onToggle, onStation, onProxy, quiet, className }: Props) {
     const box = useRef<HTMLDivElement>(null);
     const capsules = useRef<HTMLDivElement>(null);
     const size = useSize(box);
@@ -29,23 +32,30 @@ export function Field({ st, onToggle, onStation, onProxy }: Props) {
     useCapsules(capsules, l, list, st.link.phase === "online");
 
     return (
-        <Canvas st={st} box={box} l={l} stations={list} onToggle={onToggle} onProxy={onProxy}
-            labels={(l, copy) => <Labels st={st} l={l} stations={list} copy={copy} />}>
+        <Canvas st={st} box={box} l={l} stations={list} onToggle={onToggle} onProxy={onProxy} className={className}
+            labels={(l, copy) => <Labels st={st} l={l} stations={list} quiet={quiet} copy={copy} />}>
             <div className="caps" ref={capsules} aria-hidden />
             {l && list.map((s, i) => {
                 const b = l.branches[i];
-                return (
-                    <button type="button" key={s.id} className="station" onClick={() => onStation(s.id)}
-                        data-on={s.on || undefined} data-frozen={s.frozen || undefined} title={s.name}
-                        aria-label={`${s.name}: ${s.status.toLowerCase()}. Открыть в «Программах»`}
-                        style={{ left: l.tileX - 8, top: b.y - l.tile / 2 - 5, width: l.tile + l.labelW + 26, height: l.tile + 10 }}>
-                        <span className="tile" style={{ width: l.tile, height: l.tile, ["--ring" as string]: `${l.ring}px`, transitionDelay: s.frozen ? undefined : `${i * 90}ms` }}>
-                            {s.on && <i className="ring" data-at={Math.hypot(l.tileX - l.pcX, b.y - l.base)} />}
-                            {s.id === "rest" ? <Ico d={I.proxy} /> : <AppIcon id={s.id} icon={icons[s.id]} size={Math.round(l.tile * 0.64)} />}
-                            <span className="ice" aria-hidden style={{ transitionDelay: s.frozen ? undefined : `${i * 90}ms` }}><Ico d={I.snow} /></span>
-                        </span>
-                    </button>
+                const shown = {
+                    className: "station",
+                    "data-on": s.on || undefined,
+                    "data-frozen": s.frozen || undefined,
+                    title: s.name,
+                    style: { left: l.tileX - 8, top: b.y - l.tile / 2 - 5, width: l.tile + (l.labelW ? l.labelW + 26 : 16), height: l.tile + 10 },
+                };
+                const delay = s.frozen ? undefined : `${i * 70}ms`;
+                const tile = (
+                    <span className="st-tile" data-settle={s.on ? Math.hypot(l.tileX - l.pcX, b.y - l.base) : undefined} style={{ width: l.tile, height: l.tile, ["--ring" as string]: `${l.ring}px`, transitionDelay: delay }}>
+                        {s.on && <i className="ring" data-at={Math.hypot(l.tileX - l.pcX, b.y - l.base)} />}
+                        {s.id === "rest" ? <Ico d={I.proxy} /> : <AppIcon id={s.id} icon={icons[s.id]} size={Math.round(l.tile * 0.64)} />}
+                        <span className="ice" aria-hidden style={{ transitionDelay: delay }}><Ico d={I.snow} /></span>
+                    </span>
                 );
+                const label = `${s.name}: ${s.status.toLowerCase()}`;
+                return onStation
+                    ? <button type="button" key={s.id} {...shown} onClick={() => onStation(s.id)} aria-label={`${label}. Открыть в «Программах»`}>{tile}</button>
+                    : <span key={s.id} {...shown} role="img" aria-label={label}>{tile}</span>;
             })}
         </Canvas>
     );

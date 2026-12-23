@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useRef } from "react";
 import { on } from "../../ipc/events";
 import type { HostStat } from "../../ipc/types";
 import { reducedMotion } from "../../lib/motion";
-import { active } from "../../lib/traffic";
+import { active } from "../../lib/activity";
 import { length, type Layout, type Pt } from "./geometry";
 import type { Station } from "./stations";
 

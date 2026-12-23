@@ -26,24 +26,31 @@ function Sentence({ st }: { st: State }) {
     return <p className="said-sub" title={text}>{text}</p>;
 }
 
-type Props = { st: State; l: Layout; stations: Station[]; copy?: boolean };
+type Props = {
+    st: State; l: Layout; stations: Station[];
+    /** Без слова состояния и фразы: там, где о состоянии уже сказано рядом. */
+    quiet?: boolean;
+    copy?: boolean;
+};
 
-export function Labels({ st, l, stations, copy }: Props) {
+export function Labels({ st, l, stations, quiet, copy }: Props) {
     const word = stateWord(st.link.phase, st.country);
     // длинное название страны не должно лезть на ветки
     const size = Math.min(l.word, Math.floor((l.textMax + 60) / (word.length * 0.8)));
     const under = l.base + l.proxyR + 8;
     return (
         <div className="labels" aria-hidden={copy || undefined}>
-            <div className="said" style={{ left: l.pad, top: l.wordTop, width: l.textMax }}>
-                <h1 style={{ fontSize: size }} role={copy ? undefined : "status"}>{word}</h1>
-                <Sentence st={st} />
-            </div>
+            {!quiet && (
+                <div className="said" style={{ left: l.pad, top: l.wordTop, width: l.textMax }}>
+                    <h1 style={{ fontSize: size }} role={copy ? undefined : "status"}>{word}</h1>
+                    <Sentence st={st} />
+                </div>
+            )}
             <span className="spot-name" style={{ left: l.pcX, top: under }}>Компьютер</span>
             <span className="spot-name" style={{ left: l.swX, top: under }}>AIRoute {st.on ? "включён" : "выключен"}</span>
             <span className="spot-name" style={{ left: l.proxyX, top: under }}>{proxyLabel(st.link.phase, countryName(st.country))}</span>
             <div aria-hidden>
-                {stations.map((s, i) => (
+                {l.labelW > 0 && stations.map((s, i) => (
                     <span className="st-label" key={s.id} style={{ left: l.tileX + l.tile + 14, top: l.branches[i].y, width: l.labelW }}>
                         <b title={s.name}>{s.name}</b>
                         <small title={s.id === "rest" ? listText(s.domains.slice(0, 12)) : undefined}>{s.status}</small>
