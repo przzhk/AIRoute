@@ -321,4 +321,27 @@ mod tests {
         assert_eq!(either(after(100, Err("a")), || after(0, Err("b")), hedge, || doubts += 1).await, Err("a".into()));
         assert_eq!(doubts, 4);
     }
+
+    /// Настоящие службы через настоящий прокси. Адрес выхода не печатается.
+    /// AIROUTE_TEST_PROXY=http://127.0.0.1:18765 cargo test -p airoute-core real_services -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "нужны сеть и прокси"]
+    async fn real_services_name_the_country() {
+        let proxy = std::env::var("AIROUTE_TEST_PROXY").expect("AIROUTE_TEST_PROXY");
+        let way = Way { entry: ProxyEntry { id: "x".into(), name: "x".into(), proxy: crate::proxy::parse_proxy(&proxy).unwrap() }, ports: Ports::default() };
+        let targets = Targets::default();
+        let mut silent = vec![];
+        for source in targets.ai.iter().chain(&targets.others) {
+            let started = Instant::now();
+            let answer = ask(way.clone(), source.clone(), true, Duration::from_secs(10)).await;
+            println!("{:22} {:?} {} мс", source.host, answer.as_ref().map(|a| &a.country), started.elapsed().as_millis());
+            if answer.is_none() {
+                silent.push(&source.host);
+            }
+        }
+        for _ in 0..3 {
+            println!("живость {:?}", alive(&way, &targets, &Kept::default(), Duration::from_secs(5), Duration::from_millis(500), || {}).await);
+        }
+        assert!(silent.is_empty(), "не ответили: {silent:?}");
+    }
 }

@@ -405,7 +405,8 @@ fn a_service_never_goes_through_an_unchecked_backup() {
 fn real_traffic_replaces_the_liveness_probe() {
     let _home = home();
     let proxy = Proxy::start(Mode::Up("DE"));
-    let w = start(&[&proxy], quick());
+    // редкая проба для графика в это время не попадёт
+    let w = start(&[&proxy], Timing { live_idle: 60_000, ..quick() });
     w.wait(LinkPhase::Online, SECS(10));
     let (mut tunnel, _) = w.connect("api.anthropic.com:443");
     let probes = || proxy.asked.lock().unwrap().iter().filter(|t| *t == "live-a.example:443").count();
