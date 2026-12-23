@@ -9,6 +9,7 @@ mod pac;
 mod process;
 mod session;
 mod setup;
+mod signals;
 mod util;
 
 pub use discover::{installed_apps, machine_path, process_images};
@@ -21,4 +22,5 @@ pub use pac::{pac_active, set_system_pac, PacStore};
 pub use process::{running_apps, wait_own_copies};
 pub use session::on_session_end;
 pub use setup::{file_signer, free_space, kill_tree};
+pub use signals::watch_signals;
 pub use util::replace_file;

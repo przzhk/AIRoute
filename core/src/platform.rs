@@ -10,6 +10,15 @@ mod stub;
 #[cfg(not(windows))]
 pub use stub::*;
 
+/// Извещения системы, от которых зависит связь.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Signal {
+    /// Сменились адреса или пути в сеть. `up` — есть ли путь наружу вообще.
+    Network { up: bool },
+    Suspend,
+    Resume,
+}
+
 pub struct KnownApp {
     pub id: &'static str,
     pub name: &'static str,
