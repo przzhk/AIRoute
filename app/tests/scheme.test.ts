@@ -5,7 +5,7 @@ import { layout, length, rounded } from "../src/components/scheme/geometry.ts";
 import { arrived, at, fraction, plan, samples } from "../src/components/scheme/scene.ts";
 import { exposed, stations } from "../src/components/scheme/stations.ts";
 import { accusative, explain, type Facts, stateWord } from "../src/components/scheme/words.ts";
-import { active } from "../src/lib/traffic.ts";
+import { active } from "../src/lib/activity.ts";
 import type { State } from "../src/ipc/types.ts";
 
 test("станции не наезжают друг на друга и на края при любом числе и размере", () => {
