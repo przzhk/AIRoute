@@ -426,6 +426,26 @@ fn real_traffic_replaces_the_liveness_probe() {
     assert!(probes() - before >= 3, "в тишине пробы возвращаются: {}", probes() - before);
 }
 
+/// Неудавшееся настоящее соединение — повод проверить прокси сразу, не дожидаясь срока.
+#[test]
+fn a_failed_real_connect_is_checked_at_once() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let never = 600_000;
+    let w = start(&[&proxy], Timing { live: never, live_running: never, live_idle: never, geo_active: never, geo_quiet: never, ..quick() });
+    w.wait(LinkPhase::Online, SECS(10));
+    thread::sleep(SECS(1));
+    proxy.set(Mode::Refused);
+    thread::sleep(SECS(1));
+    assert_eq!(w.phase(), LinkPhase::Online, "по расписанию проверять ещё рано");
+    assert!(!w.connect("api.anthropic.com:443").1.contains("200"));
+    let t = Instant::now();
+    while w.phase() == LinkPhase::Online {
+        assert!(t.elapsed() < SECS(8), "связь не проверили после отказа");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Отказ прокси для одного сайта — не отказ прокси: ни перехода на запасной, ни перерыва связи.
 #[test]
 fn a_failure_of_one_site_does_not_switch_proxies() {
