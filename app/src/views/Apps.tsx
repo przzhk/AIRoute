@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../components/Button";
 import { I, Ico } from "../components/Ico";
 import { Panel } from "../components/Panel";
@@ -9,6 +9,7 @@ import type { State } from "../ipc/types";
 import { isInstalled, isRouted } from "../lib/routing";
 import { setOption } from "../lib/run";
 import { TOOL_NAME, TOOL_OF } from "../lib/tools";
+import { takeWantedApp } from "../lib/wantedApp";
 import { splitAddresses, splitTraffic } from "../lib/listTraffic";
 import { shortList, verdict } from "../lib/verdict";
 import { useInstalls, type Job } from "../store/installs";
@@ -52,6 +53,14 @@ function toolNote(st: State, id: string, job: (tool: "claudeCode" | "codexCli") 
 export default function Apps({ st }: { st: State }) {
     const icons = useAppIcons();
     const installed = useInstalled();
+    // пришли по станции со схемы: её строка раскрыта и видна
+    const [wanted] = useState(takeWantedApp);
+    const page = useRef<HTMLElement>(null);
+    useEffect(() => {
+        const box = page.current;
+        const el = wanted && box?.querySelector(wanted === "rest" ? ".sec.services" : ".dest.wanted");
+        if (box && el) box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 48;
+    }, []);
     const installs = useInstalls();
     const { stats, reload } = useStats();
     const programs = programDests(st);
@@ -73,7 +82,7 @@ export default function Apps({ st }: { st: State }) {
         const note = !app ? null : [!here ? "программа не установлена" : app.running ? "открыта" : null, toolNote(st, app.id, (t) => installs[t])].filter(Boolean);
         return (
             <DestRow key={dest.option} dest={dest} verdict={v} chosen={chosen} bytes={traffic?.bytes ?? 0} icon={app ? icons[app.id] : undefined}
-                size={compact ? 28 : 40} absent={!here} note={note?.map((n, i) => <span key={i}> · {n}</span>)}>
+                size={compact ? 28 : 40} absent={!here} open={!!app && app.id === wanted} note={note?.map((n, i) => <span key={i}> · {n}</span>)}>
                 {app && <Desktop app={app} here={here} />}
                 {tool && <ToolBlock st={st} tool={tool} program={dest.name} chosen={chosen} />}
                 {app?.id === "antigravity" && <AntigravityIde st={st} />}
@@ -89,7 +98,7 @@ export default function Apps({ st }: { st: State }) {
     );
 
     return (
-        <main className="page programs">
+        <main className="page programs" ref={page}>
             <header className="ph">
                 <div><h1>Программы</h1><p>{summary(st, [...programs, ...services], own.length)}</p></div>
                 <Button icon={<Ico d={I.refresh} />} onClick={() => refreshApps().then(() => toast("Список программ обновлён"))}>Обновить список</Button>
@@ -101,7 +110,7 @@ export default function Apps({ st }: { st: State }) {
                 {programs.map((d) => row(d, false))}
             </Panel>
 
-            <h2 className="sec">Остальные сервисы</h2>
+            <h2 className="sec services">Остальные сервисы</h2>
             <Panel aria-label="Остальные сервисы" className="compact">
                 {head("Сервис")}
                 {services.map((d) => row(d, true))}
