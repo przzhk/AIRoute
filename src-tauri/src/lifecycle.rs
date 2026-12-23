@@ -1,15 +1,15 @@
 //! Закрытие программы и удаление: настройки Windows и программ возвращаются на место.
 
 use crate::diag::{log_line, startup_log};
+use crate::pac_guard;
 use crate::relay_host::{bring_up, stop_listener};
 use crate::state::{apply_guard, load, AppState, RelayState};
 use airoute_core::apply::suspend;
 use airoute_core::config::Config;
 use airoute_core::platform;
 use airoute_core::relay::request_quit;
-use std::net::TcpListener;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Manager, RunEvent};
 
 /// Программа закрывается: пора вернуть настройки. При выходе из Windows и выключении компьютера приходит только Exit.
@@ -35,6 +35,7 @@ pub(crate) fn shutdown(app: &AppHandle) -> bool {
         log_line(&format!("при закрытии: {m}"));
     }
     stop_listener(app);
+    pac_guard::dismiss();
     st.singbox.stop_all();
     true
 }
@@ -86,10 +87,7 @@ pub(crate) fn resume_after_update(app: &AppHandle) {
     show_tray(app, true);
     let port = load().map(|c| c.relay_port).unwrap_or_default();
     // прежний слушатель мог ещё не отпустить порт, а сменится порт — сменятся и настройки программ
-    let started = Instant::now();
-    while port > 0 && TcpListener::bind(("127.0.0.1", port)).is_err() && started.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    pac_guard::wait_port(port);
     bring_up(app, port);
 }
 

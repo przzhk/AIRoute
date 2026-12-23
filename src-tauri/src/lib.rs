@@ -5,6 +5,7 @@ mod commands;
 mod diag;
 mod lifecycle;
 mod options;
+mod pac_guard;
 mod pipeline;
 mod queue;
 mod relay_host;
@@ -22,6 +23,7 @@ use tauri::{AppHandle, Manager};
 
 pub use diag::{error_box, install_crash_guard, startup_log};
 pub use lifecycle::release_system;
+pub use pac_guard::run_pac_guard;
 
 pub fn run() {
     let hidden = std::env::args().any(|a| a == "--hidden");

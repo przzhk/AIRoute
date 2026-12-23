@@ -18,7 +18,8 @@ impl Relay {
                 reply(&mut client, "200 OK", headers, &build_pac(&now.rules, self.port)).await
             }
             "/health" => {
-                let body = format!("airoute ok port={} proxy={}\n", self.port, !now.cfg.proxies.is_empty());
+                let who = if self.pac_only { "guard" } else { "ok" };
+                let body = format!("airoute {who} port={} proxy={}\n", self.port, !now.cfg.proxies.is_empty());
                 respond(&mut client, 200, &body).await
             }
             "/quit" => self.quit(client, req, &now.cfg).await,
@@ -80,8 +81,17 @@ pub fn request_quit(port: u16, token: &str) -> bool {
     local_request(port, &request).is_some_and(|r| r.starts_with("HTTP/1.1 200") && r.contains("bye"))
 }
 
+fn health_says(port: u16, what: &str) -> bool {
+    let request = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    port != 0 && local_request(port, request).is_some_and(|r| r.contains(what))
+}
+
 /// Отвечает ли наш релей на порту.
 pub fn relay_alive(port: u16) -> bool {
-    let request = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-    port != 0 && local_request(port, request).is_some_and(|r| r.contains("airoute ok"))
+    health_says(port, "airoute ok")
+}
+
+/// Держит ли порт сторож, оставшийся после сбоя программы.
+pub fn guard_serves(port: u16) -> bool {
+    health_says(port, "airoute guard")
 }

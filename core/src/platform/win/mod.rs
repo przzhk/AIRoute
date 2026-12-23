@@ -7,6 +7,7 @@ mod icon;
 mod launch;
 mod pac;
 mod process;
+mod session;
 mod util;
 
 pub use discover::installed_apps;
@@ -17,4 +18,5 @@ pub use icon::app_icon_png;
 pub use launch::{launch_app, open_path, restart_app};
 pub use pac::{pac_active, set_system_pac, PacStore};
 pub use process::{running_apps, wait_own_copies};
+pub use session::on_session_end;
 pub use util::replace_file;

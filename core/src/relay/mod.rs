@@ -1,12 +1,14 @@
 //! Локальный релей: HTTP-прокси на 127.0.0.1 без пароля, который передаёт
 //! соединения вышестоящему прокси с логином и паролем и отдаёт /proxy.pac.
 
+mod guard;
 mod local;
 mod server;
 mod streams;
 mod upstream;
 
-pub use local::{relay_alive, request_quit};
+pub use guard::stand_in;
+pub use local::{guard_serves, relay_alive, request_quit};
 pub use upstream::{open_tunnel, Stream, RELAY_UA};
 
 use crate::config::{config_path, Config, ProxyEntry};
@@ -55,6 +57,8 @@ pub struct Relay {
     pub on_switch: Option<Callback>,
     /// Завершение проходит через владельца релея, чтобы вернуть настройки Windows.
     pub on_quit: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Отдавать только PAC, а соединения не открывать: так работает сторож.
+    pac_only: bool,
     pub stats: Arc<crate::stats::Stats>,
     /// Локальные порты sing-box для прокси vless: id -> порт.
     pub vless_ports: Ports,
@@ -69,6 +73,7 @@ impl Relay {
             log,
             on_switch: None,
             on_quit: None,
+            pac_only: false,
             stats: Default::default(),
             vless_ports: Default::default(),
         }
