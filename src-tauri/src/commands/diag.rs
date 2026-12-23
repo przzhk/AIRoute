@@ -3,7 +3,7 @@
 use crate::diag::startup_log;
 use crate::state::{load, lock, notify, AppState};
 use crate::view::push_state_off_worker;
-use crate::window::{create_mini_in_background, pause_if_hidden};
+use crate::window::page_ready;
 use airoute_core::check::{self, CheckItem, Status};
 use airoute_core::stats::{Snapshot, Stats};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,11 +89,10 @@ pub(crate) fn get_latency(state: State<AppState>) -> Vec<(i64, Option<u64>)> {
 #[tauri::command]
 pub(crate) fn ui_ready(window: tauri::WebviewWindow) {
     startup_log(&format!("интерфейс загрузился ({})", window.label()));
-    pause_if_hidden(&window);
     if window.label() == "main" {
         UI_READY.store(true, Ordering::SeqCst);
-        create_mini_in_background(window.app_handle().clone());
     }
+    page_ready(&window);
 }
 
 #[tauri::command]

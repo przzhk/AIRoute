@@ -199,6 +199,8 @@ pub(crate) async fn install_update(app: AppHandle) -> Result<(), String> {
 }
 
 async fn download_and_restart(app: &AppHandle) -> Result<(), String> {
+    // окно с ходом загрузки не должно исчезнуть из памяти, пока она идёт
+    let _window = crate::window::hold();
     let u = find_update(app).await?.update.ok_or("Обновлений нет")?;
     let mut downloaded = Downloaded::default();
     let window = app.clone();

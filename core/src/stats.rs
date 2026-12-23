@@ -23,6 +23,13 @@ pub struct ConnLog {
     pub error: Option<String>,
 }
 
+impl ConnLog {
+    /// Строка об этом адресе на сейчас; остальное пусто.
+    fn now(target: &str) -> ConnLog {
+        ConnLog { ts: chrono::Utc::now().timestamp_millis(), host: target.to_string(), via: String::new(), up: 0, down: 0, ms: 0, error: None }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct HostStat {
     pub host: String,
@@ -109,39 +116,22 @@ impl Stats {
         self.total_down.fetch_add(down, Ordering::Relaxed);
         self.count_site(site_of(target), up, down, error.is_some());
         // строка собирается до блокировки: под ней только вставка
-        let row = ConnLog {
-            ts: chrono::Utc::now().timestamp_millis(),
-            host: target.to_string(),
-            via: via.to_string(),
-            up,
-            down,
-            ms: dur.as_millis() as u64,
-            error,
-        };
-        let mut log = lock(&self.log);
-        log.push_front(row);
-        log.truncate(LOG_ROWS);
-        drop(log);
-        self.changed();
+        let row = ConnLog { via: via.to_string(), up, down, ms: dur.as_millis() as u64, error, ..ConnLog::now(target) };
+        self.add_row(&mut lock(&self.log), row);
     }
 
     /// Адрес, который релей отклонил сам. Это не сбой и не сайт, прошедший через прокси, поэтому в счётчики
     /// сайтов не идёт, а в журнале у адреса одна строка: бесконечные повторы телеметрии не вытесняют настоящие.
     pub fn refused(&self, target: &str, why: &str) {
-        let row = ConnLog {
-            ts: chrono::Utc::now().timestamp_millis(),
-            host: target.to_string(),
-            via: String::new(),
-            up: 0,
-            down: 0,
-            ms: 0,
-            error: Some(why.to_string()),
-        };
+        let row = ConnLog { error: Some(why.to_string()), ..ConnLog::now(target) };
         let mut log = lock(&self.log);
         log.retain(|old| old.host != row.host || old.error != row.error);
+        self.add_row(&mut log, row);
+    }
+
+    fn add_row(&self, log: &mut VecDeque<ConnLog>, row: ConnLog) {
         log.push_front(row);
         log.truncate(LOG_ROWS);
-        drop(log);
         self.changed();
     }
 
