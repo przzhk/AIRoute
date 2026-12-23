@@ -67,8 +67,8 @@ fn domains_are_sorted_deduplicated_and_normalised() {
         "accounts.x.ai", "agent-stores.s3.amazonaws.com", "agent-stores.s3.us-east-1.amazonaws.com", "agent.cvm.dev", "anthropic.com",
         "anysphere-binaries.s3.us-east-1.amazonaws.com", "auth.grokipedia.com", "auth.grokusercontent.com", "auth.x.ai", "clau.de",
         "claude.ai", "claude.app", "claude.com", "claude.dev", "claude.new", "claude.site", "claudemcpcontent.com", "claudepages.dev",
-        "claudeusercontent.com", "cursor-cdn.com", "cursor.blob.core.windows.net", "cursor.com", "cursor.sh", "cursorapi.com",
-        "cursorusercontent.com", "cursorvm.com", "grok.com", "spacexsi.com", "zed.dev",
+        "claudeusercontent.com", "cursor-cdn.com", "cursor-marketplace.com", "cursor.blob.core.windows.net", "cursor.com", "cursor.sh",
+        "cursor.so", "cursorapi.com", "cursorusercontent.com", "cursorvm.com", "grok.com", "spacexsi.com", "status.x.ai", "zed.dev",
     ]);
 }
 

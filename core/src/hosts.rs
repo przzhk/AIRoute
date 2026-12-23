@@ -137,16 +137,24 @@ pub const PRESETS: &[Group] = &[
         domains: &[
             "cursor.sh", "cursor.com", "cursorapi.com", "cursor-cdn.com", "cursorvm.com", "cursorusercontent.com",
             "agent.cvm.dev",
+            // магазин и прежний адрес из собственного списка доменов Cursor
+            "cursor-marketplace.com", "cursor.so",
             // после переименования редактор ходит и на адреса xAI
             "spacexsi.com", "grok.com",
             "accounts.x.ai", "auth.x.ai", "auth.grokusercontent.com", "auth.grokipedia.com",
+            // состояние служб xAI: редактор спрашивает при каждом запуске
+            "status.x.ai",
             // свои корзины в чужих облаках
             "anysphere-binaries.s3.us-east-1.amazonaws.com",
             "agent-stores.s3.us-east-1.amazonaws.com",
             "agent-stores.s3.amazonaws.com",
             "cursor.blob.core.windows.net",
         ],
-        blocked: &["metrics.cursor.sh", "ss-gtm.cursor.com"],
+        blocked: &[
+            "metrics.cursor.sh", "ss-gtm.cursor.com",
+            // запись сеансов Datadog в окне редактора; тот же адрес запрещён у Claude
+            "browser-intake-us5-datadoghq.com",
+        ],
         blocked_in_relay: &[],
     },
     plain("perplexity", "Perplexity", "поиск с ИИ", &["perplexity.ai", "perplexity.com", "pplx.ai"]),

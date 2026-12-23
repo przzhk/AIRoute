@@ -104,6 +104,21 @@ fn a_switched_off_set_takes_its_blocks_with_it() {
 }
 
 #[test]
+fn a_host_blocked_by_two_sets_stays_blocked_while_either_is_on() {
+    let host = "browser-intake-us5-datadoghq.com";
+    assert_eq!(every_set().filter(|g| g.blocked.contains(&host)).map(|g| g.id).collect::<Vec<_>>(), ["claude", "cursor"]);
+    for (claude, cursor, want) in [(true, true, Some(Route::Block)), (true, false, Some(Route::Block)), (false, true, Some(Route::Block)), (false, false, None)] {
+        let mut c = Config::default();
+        c.groups.insert("claude".into(), claude);
+        c.presets.insert("cursor".into(), cursor);
+        check(&c, want, &[host]);
+        // свой адрес главнее, сколько бы наборов его ни запрещало
+        c.extra_domains = vec![host.into()];
+        check(&c, Some(Route::Proxy), &[host]);
+    }
+}
+
+#[test]
 fn window_list_has_only_proxied_addresses() {
     let d = Config::default().domains();
     assert!(d.windows(2).all(|w| w[0] < w[1]), "по алфавиту и без повторов");
