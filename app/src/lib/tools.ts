@@ -1,5 +1,5 @@
 // Claude Code и Codex CLI: что про них сказать и можно ли сейчас ставить. Без DOM: проверяется тестами.
-import type { InstallStage, LinkPhase, Tool } from "../ipc/types";
+import type { AppId, InstallStage, LinkPhase, Tool, ToolId } from "../ipc/types";
 import type { Verdict } from "./verdict.ts";
 
 export const STAGE: Record<InstallStage, string> = {
@@ -25,3 +25,7 @@ export function toolVerdict(tool: Tool, on: boolean, chosen: boolean, program: s
     if (!chosen) return { tone: "idle", word: "Установлен", why: `Подключится, когда включите переключатель «${program}».` };
     return { tone: "warn", word: "Не подключён", why: `Выключите и снова включите переключатель «${program}».` };
 }
+
+export const TOOL_NAME: Record<ToolId, string> = { claudeCode: "Claude Code", codexCli: "Codex CLI" };
+/** Инструмент для терминала, который идёт вместе с программой. */
+export const TOOL_OF: Partial<Record<AppId, ToolId>> = { claude: "claudeCode", chatgpt: "codexCli" };

@@ -25,3 +25,5 @@ const subscribe = (listener: () => void) => {
 };
 
 export const useUpdate = () => useSyncExternalStore(subscribe, () => snapshot);
+/** Загрузка не удалась: линию хода больше не показывать. */
+export const clearProgress = () => set({ percent: null });

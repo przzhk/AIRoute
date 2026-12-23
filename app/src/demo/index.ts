@@ -3,6 +3,7 @@
 // /?demo=reconnecting&theme=light&view=apps&rail=open&update=2.5.1
 // Ещё: apps=claude,chatgpt · running= · routed= · tools=claudeCode,codexCli · long=1 · noproxy=1 · setup=1 ·
 // released=1 · freeze=0 · protect=0 · backup=1 · relay=1 · checks=warn|fail · live=1 · #mini
+// fail=1 (установка не удаётся) · many=1 (60 адресов в группе) · proxies=12 · notraffic=1
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { LinkPhase, Options, Result, State, ToolId } from "../ipc/types";
@@ -57,6 +58,7 @@ export function installDemo() {
             await wait(ms);
         };
         await stage("prepare", null, 700);
+        if (params.has("fail")) throw "Не получилось скачать: сервер не ответил.";
         for (let p = 0; p <= 100; p += 10) await stage("download", p, 180);
         await stage("install", null, 1200);
         await stage("connect", null, 500);
@@ -67,9 +69,12 @@ export function installDemo() {
     const routeOf = (address: string) => {
         const host = address.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").split(/[/?#:]/)[0];
         if (!/^[a-zа-я0-9-]+(\.[a-zа-я0-9-]+)+$/.test(host)) throw "Это не похоже на адрес сайта";
-        const group = state.groups.find((g) => g.domains.some((d) => host === d || host.endsWith("." + d)));
-        const routed = !!group && !!state.groupsOn[group.id] && state.on;
-        return { host, group: group?.name ?? null, route: !routed ? "direct" : state.link.phase === "online" ? "proxy" : "blocked" };
+        // как в программе: ответ по спискам (id списка), без учёта главного выключателя и связи
+        const list = [...state.groups.filter((g) => state.groupsOn[g.id]), ...state.presets.filter((p) => state.presetsOn[p.id])]
+            .find((g) => g.domains.some((d) => host === d || host.endsWith("." + d)));
+        const own = state.extraDomains.split("\n").includes(host);
+        const tracker = host.startsWith("a.") && !!list;
+        return { host, group: list?.id ?? null, route: tracker ? "blocked" : list || own ? "proxy" : "direct" };
     };
 
     const commands: Record<string, (a: any) => unknown> = {
@@ -77,7 +82,7 @@ export function installDemo() {
         set_option: (a) => setOption(a.name, a.value),
         get_latency: () => latency(Date.now()),
         get_events: () => events(Date.now()),
-        get_stats: () => stats(Date.now()),
+        get_stats: () => (params.has("notraffic") ? { active: 0, total_up: 0, total_down: 0, hosts: [], log: [] } : stats(Date.now())),
         get_app_icons: () => ({}),
         get_installed_apps: () => start.installed,
         route_of: (a) => routeOf(a.address),
@@ -107,7 +112,12 @@ export function installDemo() {
             if (proxies[j]) [proxies[i], proxies[j]] = [proxies[j], proxies[i]];
             return result({ proxies });
         },
-        set_extra_domains: (a) => result({ extraDomains: a.text }, ["Список сохранён"]),
+        set_extra_domains: (a) => {
+            const all = String(a.text).split(/[\s,;]+/).filter(Boolean);
+            const good = all.filter((x) => x.includes("."));
+            const bad = all.filter((x) => !x.includes("."));
+            return result({ extraDomains: good.join("\n") }, bad.length ? [`Пропустил, не похоже на адрес: ${bad.join(", ")}`] : []);
+        },
         turn_off: () => { power(false); return result(); },
         retry_link: () => { phase("checking"); wait(1200).then(() => phase("online")); },
         release_frozen: () => result({ guard: { ...state.guard, released: true, frozen: [] } }),
@@ -117,7 +127,7 @@ export function installDemo() {
             next({ lastUpdateCheck: Date.now() });
             send();
             const version = params.get("update");
-            return version ? { available: true, version, notes: "Защита от утечки и новый вид." } : { available: false };
+            return version ? { available: true, version, notes: "Защита от утечки, установка Claude Code и Codex CLI из программы и новый вид." } : { available: false };
         }),
         install_update: async () => {
             for (let p = 0; p <= 100; p += 5) { await emit("update_progress", { percent: p }); await wait(120); }

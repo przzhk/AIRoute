@@ -1,6 +1,6 @@
 /* Только для прежних страниц (главная до новой схемы, программы, адреса, настройки, мастер, мини-окно).
    Каждый блок уходит вместе со своей страницей. */
-.row.idle .app-ico,.applist .idle .app-ico{opacity:.6}
+.applist .idle .app-ico{opacity:.6}
 
 .pf-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .pf-grid .wide{grid-column:1/-1}.pf-grid .host{grid-column:span 3}.pf-grid .half{grid-column:span 2}
@@ -14,13 +14,6 @@
 .pick .t{display:block}
 .pick:first-child{border-radius:var(--r-panel) var(--r-panel) 0 0}.pick:last-child{border-radius:0 0 var(--r-panel) var(--r-panel)}.pick:only-child{border-radius:var(--r-panel)}
 
-/* значки */
-.app-ico{display:grid;place-items:center;flex:none}
-.app-ico img{width:100%;height:100%;object-fit:contain}
-.app-ico.none{border-radius:24%;background:var(--raised);color:var(--soft)}
-.app-ico.none .ico{width:52%;height:52%}
-.app-ico.plate{border-radius:24%;background:#fff;box-shadow:inset 0 0 0 1px rgba(20,22,18,.1)}
-.app-ico.plate img{width:64%;height:64%}
 .flag{position:relative;flex:none;display:inline-block;border-radius:50%;overflow:hidden}
 .flag svg{position:absolute;height:100%;left:50%;transform:translateX(-50%)}
 .flag.none{display:inline-grid;place-items:center;background:var(--raised);color:var(--soft)}

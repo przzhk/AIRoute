@@ -11,23 +11,26 @@ type Facts = {
     chosen: boolean;
     phase: LinkPhase;
     frozen?: boolean;
+    /** Защита включена: без связи выход закрыт. Без неё обещать это нельзя. */
+    protect?: boolean;
     /** Программа сейчас открыта: тогда «напрямую» заметнее. */
     running?: boolean;
 };
 
 /** Куда сейчас идёт программа или набор адресов. */
-export function verdict({ on, chosen, phase, frozen, running }: Facts): Verdict {
+export function verdict({ on, chosen, phase, frozen, running, protect = true }: Facts): Verdict {
     if (frozen) return { tone: "frost", word: "на паузе", why: "ждёт связь с прокси" };
     if (!chosen) return { tone: on && running ? "warn" : "idle", word: "напрямую", why: "переключатель выключен" };
     if (!on) return { tone: "idle", word: "напрямую", why: "AIRoute выключен" };
+    const shut = protect ? "выход закрыт" : "нет связи";
     switch (phase) {
         case "online": return { tone: "good", word: "через прокси" };
         case "off":
         case "starting":
         case "checking": return { tone: "idle", word: "подключается", why: "проверяем прокси" };
-        case "reconnecting": return { tone: "warn", word: "выход закрыт", why: "прокси не отвечает" };
-        case "offline": return { tone: "warn", word: "выход закрыт", why: "нет сети" };
-        case "blocked": return { tone: "danger", word: "выход закрыт", why: "страна прокси не подходит" };
+        case "reconnecting": return { tone: "warn", word: shut, why: "прокси не отвечает" };
+        case "offline": return { tone: "warn", word: shut, why: "нет сети" };
+        case "blocked": return { tone: "danger", word: shut, why: "страна прокси не подходит" };
     }
 }
 

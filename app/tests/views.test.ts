@@ -42,6 +42,7 @@ test("строка программы говорит, куда она идёт �
     assert.equal(verdict({ ...base, chosen: false, running: true }).tone, "warn");
     assert.equal(verdict({ ...base, on: false, phase: "off" }).why, "AIRoute выключен");
     assert.equal(verdict({ ...base, phase: "reconnecting" }).word, "выход закрыт");
+    assert.equal(verdict({ ...base, phase: "reconnecting", protect: false }).word, "нет связи");
     assert.equal(verdict({ ...base, phase: "blocked" }).tone, "danger");
     assert.equal(verdict({ ...base, phase: "blocked", frozen: true }).word, "на паузе");
 });

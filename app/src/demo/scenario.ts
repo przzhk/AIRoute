@@ -1,6 +1,6 @@
 // Состояние программы, собранное из адреса страницы. Без времени и без DOM: часы передаются снаружи.
 import type { AppId, AppView, LinkPhase, State, ToolId } from "../ipc/types";
-import { GROUPS, LONG_PROXIES, PRESETS, PROXIES } from "./data";
+import { GROUPS, LONG_PROXIES, manyDomains, manyProxies, PRESETS, PROXIES } from "./data";
 
 export const PHASES: LinkPhase[] = ["off", "starting", "online", "checking", "reconnecting", "offline", "blocked"];
 export const APP_IDS: AppId[] = ["claude", "chatgpt", "antigravity", "cursor"];
@@ -50,7 +50,8 @@ export function scenario(params: URLSearchParams, now: number): Scenario {
     const empty = params.has("noproxy");
     const theme = params.get("theme");
     const apps: AppView[] = APP_IDS.map((id) => ({ id, name: (long ? LONG_NAMES : NAMES)[id], running: running.includes(id), routed: false }));
-    const proxies = empty ? [] : long ? LONG_PROXIES : PROXIES;
+    const count = Number(params.get("proxies"));
+    const proxies = empty ? [] : count > 0 ? manyProxies(count) : long ? LONG_PROXIES : PROXIES;
     const tool = (id: ToolId) => ({ installed: tools.includes(id), connected: tools.includes(id) && phase !== "off", running: false });
 
     const base: State = {
@@ -60,7 +61,7 @@ export function scenario(params: URLSearchParams, now: number): Scenario {
         antigravity: false, antigravityInstalled: installedIds.includes("antigravity"), envVars: false,
         autostart: true, autoCheckMin: 10, notify: true, theme: theme === "dark" || theme === "light" ? theme : "system",
         setupDone: !params.has("setup"),
-        groups: GROUPS, groupsOn: { claude: routed.includes("claude"), openai: routed.includes("chatgpt"), antigravity: routed.includes("antigravity"), other: false },
+        groups: params.has("many") ? manyDomains(GROUPS) : GROUPS, groupsOn: { claude: routed.includes("claude"), openai: routed.includes("chatgpt"), antigravity: routed.includes("antigravity"), other: false },
         presets: PRESETS, presetsOn: { cursor: routed.includes("cursor"), perplexity: true },
         extraDomains: "", domains: ["claude.ai", "anthropic.com", "chatgpt.com", "openai.com", "antigravity.google"],
         apps, country: "", ip: "", version: "2.5.0", configDir: "C:\\Users\\demo\\AppData\\Roaming\\AIRoute",

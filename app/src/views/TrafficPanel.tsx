@@ -1,39 +1,25 @@
 import { useState } from "react";
+import { Button } from "../components/Button";
+import { Panel } from "../components/Panel";
 import { api } from "../ipc/api";
-import type { ConnLog, HostStat } from "../ipc/types";
+import type { ConnLog, Stats } from "../ipc/types";
 import { fmtBytes } from "../lib/format";
 import { quietly } from "../lib/quietly";
-import { useStats } from "../store/stats";
-
-function Hosts({ hosts }: { hosts: HostStat[] }) {
-    const max = Math.max(1, ...hosts.map((h) => h.up + h.down));
-    return (
-        <table className="tbl">
-            <thead><tr><th>Сайт</th><th className="n">Трафик</th><th className="n">Соединений</th></tr></thead>
-            <tbody>
-                {hosts.slice(0, 9).map((h) => (
-                    <tr key={h.host}>
-                        <td>
-                            <span className="mono clip">{h.host}</span>{h.errors > 0 && <span className="bad"> ошибок: {h.errors}</span>}
-                            <span className="bar" style={{ transform: `scaleX(${Math.max(0.01, (h.up + h.down) / max)})` }} />
-                        </td>
-                        <td className="n">{fmtBytes(h.up + h.down)}</td><td className="n">{h.conns}</td>
-                    </tr>
-                ))}
-            </tbody>
-        </table>
-    );
-}
+import type { Traffic } from "../lib/traffic";
+import { SiteTable } from "./Sites";
 
 function Journal({ log }: { log: ConnLog[] }) {
     return (
-        <table className="tbl log">
+        <table className="sites journal">
             <thead><tr><th>Время</th><th>Сайт</th><th>Прокси</th><th className="n">Трафик</th><th className="n">Длилось</th></tr></thead>
             <tbody>
                 {log.slice(0, 80).map((l, i) => (
-                    <tr key={i} className={l.error ? "bad" : ""}>
-                        <td>{new Date(l.ts).toLocaleTimeString("ru-RU")}</td><td className="mono clip">{l.host}</td><td>{l.error ?? l.via}</td>
-                        <td className="n">{fmtBytes(l.up + l.down)}</td><td className="n">{l.ms < 1000 ? `${l.ms} мс` : `${Math.round(l.ms / 1000)} с`}</td>
+                    <tr key={i}>
+                        <td>{new Date(l.ts).toLocaleTimeString("ru-RU")}</td>
+                        <td><span className="mono clip" title={l.host}>{l.host}</span></td>
+                        <td><span className={l.error ? "bad clip" : "clip"} title={l.error ?? l.via}>{l.error ?? l.via}</span></td>
+                        <td className="n">{fmtBytes(l.up + l.down)}</td>
+                        <td className="n">{l.ms < 1000 ? `${l.ms} мс` : `${Math.round(l.ms / 1000)} с`}</td>
                     </tr>
                 ))}
             </tbody>
@@ -41,23 +27,33 @@ function Journal({ log }: { log: ConnLog[] }) {
     );
 }
 
-export function TrafficPanel() {
-    const { stats, reload } = useStats();
+/** Всё вместе с запуска программы. Сайты по спискам показаны в их строках, здесь только остальные. */
+export function TrafficPanel({ stats, reload, rest }: { stats: Stats | null; reload: () => void; rest: Traffic }) {
     const [showLog, setShowLog] = useState(false);
-    const reset = () => quietly(api.resetStats(), reload);
     return (
         <>
-            <div className="sec-row"><h2 className="sec">Трафик с запуска AIRoute</h2><button className="btn" onClick={reset}>Сбросить счётчики</button></div>
-            <section className="panel pad">
-                <dl className="reads">
-                    <div><dt>Скачано</dt><dd><b>{fmtBytes(stats?.total_down ?? 0)}</b></dd></div>
-                    <div><dt>Отправлено</dt><dd><b>{fmtBytes(stats?.total_up ?? 0)}</b></dd></div>
-                    <div><dt>Соединений сейчас</dt><dd><b>{stats?.active ?? 0}</b></dd></div>
+            <div className="sec-row">
+                <h2 className="sec">Трафик с запуска AIRoute</h2>
+                <Button size="s" onClick={() => quietly(api.resetStats(), reload)}>Сбросить счётчики</Button>
+            </div>
+            <Panel pad>
+                <dl className="totals">
+                    <div><dt>Скачано</dt><dd>{fmtBytes(stats?.total_down ?? 0)}</dd></div>
+                    <div><dt>Отправлено</dt><dd>{fmtBytes(stats?.total_up ?? 0)}</dd></div>
+                    <div><dt>Соединений сейчас</dt><dd>{stats?.active ?? 0}</dd></div>
                 </dl>
-                {!stats?.hosts.length ? <p className="hint">Здесь появятся сайты, которые прошли через прокси.</p> : <Hosts hosts={stats.hosts} />}
-                <button className="link" aria-expanded={showLog} onClick={() => setShowLog(!showLog)}>{showLog ? "Скрыть журнал соединений" : "Показать журнал соединений"}</button>
+                {!stats?.hosts.length && <p className="hint">Здесь появятся сайты, которые прошли через прокси.</p>}
+                {rest.hosts.length > 0 && (
+                    <>
+                        <h3 className="rest-title">Сайты вне списков</h3>
+                        <SiteTable hosts={rest.hosts} />
+                    </>
+                )}
+                <button type="button" className="link" aria-expanded={showLog} onClick={() => setShowLog(!showLog)}>
+                    {showLog ? "Скрыть журнал соединений" : "Показать журнал соединений"}
+                </button>
                 {showLog && (stats?.log.length ? <Journal log={stats.log} /> : <p className="hint">Соединений пока не было.</p>)}
-            </section>
+            </Panel>
         </>
     );
 }
