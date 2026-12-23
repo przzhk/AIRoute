@@ -1,6 +1,7 @@
 //! Закрытие программы и удаление: настройки Windows и программ возвращаются на место.
 
 use crate::diag::{log_line, startup_log};
+use crate::link_host::link;
 use crate::pac_guard;
 use crate::relay_host::{bring_up, stop_listener};
 use crate::state::{apply_guard, load, AppState, RelayState};
@@ -25,7 +26,10 @@ pub(crate) fn shutdown(app: &AppHandle) -> bool {
         return false;
     }
     st.set_relay_state(RelayState::Stopped);
-    // первым делом отпустить замороженное: дальше остальное может занять секунды
+    // первым делом отпустить замороженное: дальше остальное может занять секунды. Сначала связь — иначе она заморозит снова
+    if let Some(link) = link(app) {
+        link.stop();
+    }
     pac_guard::thaw();
     let c = load().unwrap_or_else(|e| {
         log_line(&format!("при закрытии настройки не прочитаны: {e}"));
@@ -90,6 +94,9 @@ pub(crate) fn resume_after_update(app: &AppHandle) {
     let port = load().map(|c| c.relay_port).unwrap_or_default();
     // прежний слушатель мог ещё не отпустить порт, а сменится порт — сменятся и настройки программ
     pac_guard::wait_port(port);
+    if let Some(link) = link(app) {
+        link.start_again();
+    }
     bring_up(app, port);
 }
 

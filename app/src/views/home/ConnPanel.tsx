@@ -28,7 +28,7 @@ const NO_LINK: Partial<Record<LinkPhase, string>> = {
 export function ConnPanel({ st, active, checks, checking, checkedAt, onCheck, onDetails, speed }: Props) {
     const phase = st.link.phase;
     const live = phase === "online";
-    const { shown, after } = visibleLatency(useLatency(), phase, st.link.since, Date.now());
+    const shown = visibleLatency(useLatency(), phase, st.link.since);
     const last = shown.length ? shown[shown.length - 1][1] : undefined;
     const answered = shown.map((p) => p[1]).filter((v): v is number => v != null);
     const avg = answered.length ? Math.round(answered.reduce((a, b) => a + b, 0) / answered.length) : null;
@@ -55,7 +55,7 @@ export function ConnPanel({ st, active, checks, checking, checkedAt, onCheck, on
             </div>
 
             <div className="plotbox">
-                <LatencyChart points={shown} after={after} live={live} empty={phase === "off" ? "Замеры появятся после включения" : "Замеров пока нет"} />
+                <LatencyChart points={shown} live={live} empty={phase === "off" ? "Замеры появятся после включения" : "Замеров пока нет"} />
             </div>
 
             <footer>

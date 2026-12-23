@@ -148,14 +148,21 @@ test("капсулы только там, где счётчики выросли
 
 test("без связи нет свежих замеров, а график кончается там, где они кончились", () => {
     const points: [number, number | null][] = [[0, 80], [5000, 90], [10000, 85], [15000, null], [20000, 70]];
-    assert.deepEqual(visibleLatency(points, "online", 0, 25000), { shown: points, after: 0 });
-    const off = visibleLatency(points, "off", 10000, 40000);
-    assert.deepEqual([off.shown.map((p) => p[0]), off.after], [[0, 5000], 7]);
-    const lost = visibleLatency(points, "reconnecting", 10000, 25000);
-    assert.deepEqual([lost.shown.map((p) => p[1]), lost.after], [[80, 90, null], 2]);
+    assert.deepEqual(visibleLatency(points, "online", 0), points);
+    assert.deepEqual(visibleLatency(points, "off", 10000).map((p) => p[0]), [0, 5000]);
+    assert.deepEqual(visibleLatency(points, "reconnecting", 10000).map((p) => p[1]), [80, 90, null]);
 
-    const live = chartGeometry(points.slice(0, 3), 400, 100);
-    const ended = chartGeometry(points.slice(0, 3), 400, 100, 40);
+    const live = chartGeometry(points.slice(0, 3), 400, 100, 12000);
+    const ended = chartGeometry(points.slice(0, 3), 400, 100, 212000);
     assert.ok(live.head && !ended.head);
     assert.ok(ended.lines[0].at(-1)![0] < live.lines[0].at(-1)![0] - 100);
+});
+
+test("место точки на графике — её время, а не номер", () => {
+    // середина графика — пять минут назад, сколько бы замеров ни было после
+    const { lines, gaps } = chartGeometry([[300000, 80], [330000, 90], [345000, null], [360000, 85], [500000, 70], [600000, null]], 436, 100, 600000);
+    assert.equal(lines[0][0][0], 32 + 400 / 2);
+    assert.deepEqual(lines.map((l) => l.length), [2, 1, 1], "линия рвётся на обрыве и там, где замеров не было");
+    assert.deepEqual(gaps.map((g) => [Math.round(g.x), Math.round(g.width)]), [[252, 20], [432, 2]], "обрыв — от последнего ответа до следующего");
+    assert.deepEqual(chartGeometry([], 436, 100, 600000).lines, []);
 });

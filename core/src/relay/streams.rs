@@ -1,6 +1,7 @@
 //! Пересылка байтов между клиентом и прокси.
 
 use super::upstream::Stream;
+use std::future::Future;
 use std::io::Result;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -23,27 +24,46 @@ fn next_size(size: usize, got: usize) -> usize {
     }
 }
 
-/// Гоняет байты в обе стороны, пока обе не закончатся или одна не оборвётся. Возвращает, сколько отдал
-/// клиент и сколько получил: считается и то, что прошло до обрыва.
-pub(super) async fn copy_both(client: &mut TcpStream, up: Box<dyn Stream>) -> (u64, u64) {
+/// Гоняет байты в обе стороны, пока обе не закончатся, одна не оборвётся или не наступит `stop`. Возвращает, сколько
+/// отдал клиент и сколько получил: считается и то, что прошло до обрыва.
+/// `heard` зовётся, когда что-то пришло от прокси. Третье значение — обмен прервала ошибка на его стороне.
+pub(super) async fn copy_both(client: &mut TcpStream, up: Box<dyn Stream>, stop: impl Future<Output = ()>, heard: impl Fn()) -> (u64, u64, bool) {
     let (mut from_client, mut to_client) = client.split();
     let (mut from_up, mut to_up) = tokio::io::split(up);
     let (mut sent, mut received) = (0, 0);
-    let _ = tokio::try_join!(copy(&mut from_client, &mut to_up, &mut sent), copy(&mut from_up, &mut to_client, &mut received));
-    (sent, received)
+    let mut broken = false;
+    let both = async {
+        let up_side = async { copy(&mut from_client, &mut to_up, &mut sent, || {}).await.map_err(|failed| failed == Failed::Write) };
+        let down_side = async { copy(&mut from_up, &mut to_client, &mut received, &heard).await.map_err(|failed| failed == Failed::Read) };
+        if let Err(by_proxy) = tokio::try_join!(up_side, down_side) {
+            broken = by_proxy;
+        }
+    };
+    tokio::select! {
+        _ = both => {}
+        _ = stop => {}
+    }
+    (sent, received, broken)
+}
+
+#[derive(PartialEq)]
+enum Failed {
+    Read,
+    Write,
 }
 
 /// Одна сторона. Конец входа передаётся дальше, а вторая сторона продолжает работать.
-async fn copy(from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin), total: &mut u64) -> Result<()> {
+async fn copy(from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin), total: &mut u64, got_some: impl Fn()) -> std::result::Result<(), Failed> {
     let mut buf = vec![0; SMALL];
     loop {
-        let got = from.read(&mut buf).await?;
+        let got = from.read(&mut buf).await.map_err(|_| Failed::Read)?;
         if got == 0 {
-            return to.shutdown().await;
+            return to.shutdown().await.map_err(|_| Failed::Write);
         }
-        to.write_all(&buf[..got]).await?;
+        got_some();
+        to.write_all(&buf[..got]).await.map_err(|_| Failed::Write)?;
         // у TLS запись без flush может остаться в буфере
-        to.flush().await?;
+        to.flush().await.map_err(|_| Failed::Write)?;
         *total += got as u64;
         let size = next_size(buf.len(), got);
         if size != buf.len() {
@@ -136,7 +156,7 @@ mod tests {
         let mut client = TcpStream::connect(ln.local_addr().unwrap()).await.unwrap();
         let (mut side, _) = ln.accept().await.unwrap();
         let (near, mut site) = tokio::io::duplex(1024);
-        let relay = tokio::spawn(async move { copy_both(&mut side, Box::new(near)).await });
+        let relay = tokio::spawn(async move { copy_both(&mut side, Box::new(near), std::future::pending(), || {}).await });
         client.write_all(b"question").await.unwrap();
         client.shutdown().await.unwrap();
         let mut question = Vec::new();
@@ -151,6 +171,6 @@ mod tests {
         client.read_to_end(&mut got).await.unwrap();
         writer.await.unwrap();
         assert!(got == answer);
-        assert_eq!(relay.await.unwrap(), (8, 300_000));
+        assert_eq!(relay.await.unwrap(), (8, 300_000, false));
     }
 }

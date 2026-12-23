@@ -1,16 +1,15 @@
 //! Значок в трее и его меню.
 
-use crate::commands::{diag::check_and_notify, proxies::set_active_now, settings::set_option_now};
+use crate::commands::{diag::check_and_notify, link::release_now, proxies::set_active_now, settings::set_option_now};
 use crate::diag::log_line;
 use crate::lifecycle::quit;
 use crate::pipeline::Applied;
 use crate::state::{apply_guard, load, lock, next_revision, AppState};
-use crate::view::{active_now, proxy_label, push_state};
+use crate::view::{active_now, proxy_label};
 use crate::window::{hide, show_main_window, toggle_mini_window};
 use airoute_core::config::Config;
 use airoute_core::link::LinkPhase;
 use serde_json::Value;
-use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -155,12 +154,14 @@ fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
-/// «Разморозить»: программы работают, пока связь не восстановится; релей продолжает отклонять.
-/// При слиянии с веткой связи здесь должен вызываться тот же код, что у команды release_frozen.
+/// «Разморозить»: то же, что и кнопка в окне.
 fn release_frozen(app: &AppHandle) {
-    app.state::<AppState>().released.store(true, Ordering::SeqCst);
     let owner = app.clone();
-    tauri::async_runtime::spawn_blocking(move || push_state(&owner));
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = release_now(&owner) {
+            log_line(&format!("трей: {e}"));
+        }
+    });
 }
 
 /// Изменение настроек из меню. Если не получилось, возвращаем меню в настоящее состояние.

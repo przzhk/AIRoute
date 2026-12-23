@@ -2,6 +2,7 @@
 
 use crate::queue::SettingsQueue;
 use airoute_core::config::Config;
+use airoute_core::link::engine::Link;
 use airoute_core::link::{FrozenView, LinkEvent, LinkView};
 pub(crate) use airoute_core::lock;
 use airoute_core::relay::Relay;
@@ -9,7 +10,7 @@ use airoute_core::singbox::{Ports, SingBox};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
@@ -57,6 +58,11 @@ pub(crate) struct AppState {
     pub(crate) country: Mutex<String>,
     pub(crate) ip: Mutex<String>,
     pub(crate) link: Mutex<LinkView>,
+    /// Сама связь: создаётся при запуске, до релея.
+    pub(crate) engine: OnceLock<Link>,
+    /// Была ли включена защита, когда настройки читались в последний раз: если они испортятся, программы
+    /// не должны из-за этого пойти напрямую.
+    pub(crate) protect: AtomicBool,
     pub(crate) frozen: Mutex<Vec<FrozenView>>,
     /// Человек нажал «Разморозить»: не замораживаем снова, пока связь хотя бы раз не восстановится.
     pub(crate) released: AtomicBool,
@@ -78,6 +84,8 @@ impl AppState {
             country: Mutex::new(String::new()),
             ip: Mutex::new(String::new()),
             link: Mutex::new(LinkView::default()),
+            engine: OnceLock::new(),
+            protect: AtomicBool::new(false),
             frozen: Mutex::new(Vec::new()),
             released: AtomicBool::new(false),
             events: Mutex::new(VecDeque::new()),
@@ -120,6 +128,12 @@ impl AppState {
         self.relay_state() == RelayState::Ready(port) && self.listener_running()
     }
 
+    /// Оставить ли подключение программ, хотя релей не отвечает: при включённой защите они получают отказ,
+    /// а не идут напрямую, пока релей перезапускается.
+    pub(crate) fn keep_routes(&self, c: &Config) -> bool {
+        c.protect && c.relay_port > 0 && matches!(self.relay_state(), RelayState::Starting | RelayState::Failed(_))
+    }
+
     /// Локальные порты sing-box у работающего релея.
     pub(crate) fn vless_ports(&self) -> Option<Ports> {
         lock(&self.relay).as_ref().map(|r| r.vless_ports.clone())
@@ -153,6 +167,22 @@ mod tests {
     }
 
     /// Ошибка загрузки до остановки и выход пользователя во время загрузки ничего не запускают заново.
+    /// Релей перестал отвечать: с защитой PAC остаётся, без неё — снимается, как раньше.
+    #[test]
+    fn routes_stay_while_the_relay_is_down_only_with_protection() {
+        let st = AppState::new(None);
+        let c = Config { relay_port: 18765, protect: true, ..Config::default() };
+        for state in [RelayState::Starting, RelayState::Failed("порт занят".into())] {
+            st.set_relay_state(state);
+            assert!(st.keep_routes(&c));
+            assert!(!st.keep_routes(&Config { protect: false, ..c.clone() }));
+        }
+        for state in [RelayState::Ready(18765), RelayState::Stopped] {
+            st.set_relay_state(state);
+            assert!(!st.keep_routes(&c), "готовый релей и так подключён, остановленный — выход из программы");
+        }
+    }
+
     #[test]
     fn failed_update_does_not_revive_a_program_that_is_closing() {
         let st = AppState::new(None);

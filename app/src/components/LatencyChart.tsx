@@ -20,8 +20,6 @@ function useSize() {
 
 type Props = {
     points: LatencyPoint[];
-    /** Пустые места справа, когда замеры кончились раньше «сейчас». */
-    after?: number;
     /** Связь работает: у линии есть живой конец. */
     live?: boolean;
     /** Что написать, когда показывать нечего. */
@@ -29,9 +27,9 @@ type Props = {
 };
 
 /** График задержки за 10 минут: линия и отмеченные промежутки без связи. */
-export function LatencyChart({ points, after = 0, live = true, empty = "Первые замеры появятся через несколько секунд" }: Props) {
+export function LatencyChart({ points, live = true, empty = "Первые замеры появятся через несколько секунд" }: Props) {
     const [ref, { w: W, h: H }] = useSize();
-    const { values, cw, ch, y, lines, gaps, head, ticks } = chartGeometry(points, W, H, after);
+    const { values, cw, ch, y, lines, gaps, head, ticks } = chartGeometry(points, W, H, Date.now());
     const L = PAD.left;
     const times = [
         { text: "10 мин назад", x: L, anchor: "start" },

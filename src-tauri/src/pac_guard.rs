@@ -69,7 +69,6 @@ pub(crate) fn wait_gone(wait: Duration) {
 }
 
 /// Заморозка для связи (airoute_core::link).
-#[allow(dead_code)] // подключается там, где создаётся связь
 pub(crate) fn freezer() -> Arc<dyn Freeze> {
     #[cfg(windows)]
     {

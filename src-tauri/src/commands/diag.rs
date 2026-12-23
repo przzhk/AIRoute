@@ -1,6 +1,7 @@
 //! Проверки прокси, статистика, задержка и сообщения интерфейса о себе.
 
 use crate::diag::startup_log;
+use crate::link_host::link;
 use crate::state::{load, lock, notify, AppState};
 use crate::view::push_state_off_worker;
 use crate::window::page_ready;
@@ -27,6 +28,10 @@ async fn check_proxy(app: &AppHandle) -> Result<Vec<CheckItem>, String> {
         *lock(&st.ip) = ip;
     }
     push_state_off_worker(app).await;
+    // связь спрашивает о том же по-своему: пусть её ответ не отстаёт от увиденного человеком
+    if let Some(link) = link(app) {
+        link.recheck();
+    }
     Ok(items)
 }
 

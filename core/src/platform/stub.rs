@@ -83,6 +83,10 @@ pub fn wait_copies(_exe: &std::path::Path, _wait: Duration) -> bool {
     true
 }
 pub fn on_session_end(_f: impl Fn() + Send + Sync + 'static) {}
+pub fn watch_signals(_f: impl Fn(super::Signal) + Send + Sync + 'static) {}
+pub fn ai_running() -> bool {
+    false
+}
 pub fn open_path(_p: &std::path::Path) {}
 pub fn hide_console(_command: &mut std::process::Command) {}
 pub fn file_signer(_path: &std::path::Path) -> Result<String, String> {

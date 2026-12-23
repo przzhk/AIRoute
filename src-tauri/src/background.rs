@@ -1,17 +1,16 @@
-//! Фоновые задачи: сторож релея, задержка, статистика, обновления и автопроверка.
+//! Фоновые задачи: сторож релея, статистика, обновления и автопроверка. Связь с прокси ведёт airoute_core::link.
 
 use crate::commands::diag::{stats_snapshot, STATS_WANTED};
 use crate::diag::log_line;
+use crate::link_host::link;
 use crate::pac_guard;
 use crate::relay_host::relay_lost;
 use crate::state::{load, lock, notify, AppState, RelayState};
 use crate::updater::{find_update, Release};
-use crate::view::{push_state, push_state_off_worker};
-use airoute_core::check::{self, BLOCKED};
+use crate::view::push_state;
 use airoute_core::platform;
-use airoute_core::relay::{relay_alive, Relay};
+use airoute_core::relay::relay_alive;
 use airoute_core::stats::Stats;
-use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +19,6 @@ use tauri::{AppHandle, Emitter, Manager};
 pub(crate) fn start_background(app: &AppHandle) {
     let owner = app.clone();
     std::thread::spawn(move || watchdog(owner));
-    tauri::async_runtime::spawn(latency_loop(app.clone()));
     tauri::async_runtime::spawn(stats_loop(app.clone()));
     tauri::async_runtime::spawn(update_loop(app.clone()));
     tauri::async_runtime::spawn(autocheck_loop(app.clone()));
@@ -51,27 +49,6 @@ fn watchdog(app: AppHandle) {
                 relay_lost(&app, port, format!("релей на порту {port} перестал отвечать"));
             }
         }
-    }
-}
-
-/// Задержка каждые 5 секунд.
-async fn latency_loop(app: AppHandle) {
-    loop {
-        let relay = lock(&app.state::<AppState>().relay).clone();
-        if let Some(relay) = relay.filter(Relay::has_proxies) {
-            let point = (chrono::Utc::now().timestamp_millis(), check::latency(&relay).await.ok());
-            push_latency(&mut lock(&app.state::<AppState>().latency), point);
-            let _ = app.emit("latency", point);
-        }
-        tokio::time::sleep(Duration::from_secs(5)).await;
-    }
-}
-
-/// Кольцо последних измерений задержки: 120 точек — десять минут.
-fn push_latency(ring: &mut VecDeque<(i64, Option<u64>)>, point: (i64, Option<u64>)) {
-    ring.push_back(point);
-    while ring.len() > 120 {
-        ring.pop_front();
     }
 }
 
@@ -132,103 +109,23 @@ async fn update_loop(app: AppHandle) {
     }
 }
 
-/// Автопроверка: связь и страна.
+/// Автопроверка по своему расписанию: связь и страна, все службы разом. Когда AIRoute выключен, ничего не спрашивает.
+/// Уведомления о переменах шлёт сама связь.
 async fn autocheck_loop(app: AppHandle) {
-    tokio::time::sleep(Duration::from_secs(8)).await;
-    let mut last_ok = None;
     loop {
-        let c = load().unwrap_or_default();
-        if !c.proxies.is_empty() && c.auto_check_min > 0 {
-            autocheck(&app, c.relay_port, &mut last_ok).await;
-            push_state_off_worker(&app).await;
-        }
-        let mins = load().map(|c| c.auto_check_min).unwrap_or(10).max(1) as u64;
-        tokio::time::sleep(Duration::from_secs(mins * 60)).await;
-    }
-}
-
-async fn autocheck(app: &AppHandle, port: u16, last_ok: &mut Option<bool>) {
-    let result = check::ip_and_country(port).await;
-    let was_ok = last_ok.replace(result.is_ok());
-    let notices = match result {
-        Ok((ip, country)) => {
-            let st = app.state::<AppState>();
-            let prev = std::mem::replace(&mut *lock(&st.country), country.clone());
-            *lock(&st.ip) = ip;
-            autocheck_notices(&prev, was_ok, Ok(&country))
-        }
-        Err(e) => {
-            if was_ok != Some(false) {
-                log_line(&format!("автопроверка: {e}"));
-            }
-            autocheck_notices("", was_ok, Err(&e))
-        }
-    };
-    for (title, body) in notices {
-        notify(app, title, &body);
-    }
-}
-
-/// Какие уведомления показать после автопроверки. Ok — страна IP, Err — почему прокси не ответил.
-fn autocheck_notices(prev: &str, was_ok: Option<bool>, result: Result<&str, &str>) -> Vec<(&'static str, String)> {
-    let mut out = vec![];
-    match result {
-        Ok(country) => {
-            if was_ok == Some(false) {
-                out.push(("Прокси снова работает", format!("Страна IP: {country}")));
-            }
-            if !prev.is_empty() && !country.is_empty() && prev != country {
-                out.push(("Сменилась страна прокси", format!("Было {prev}, стало {country}.")));
-            }
-            if BLOCKED.contains(&country) && prev != country {
-                out.push(("Страна прокси не подходит", format!("{country}: Claude, ChatGPT и Google там не работают.")));
-            }
-        }
-        Err(e) => {
-            if was_ok != Some(false) {
-                out.push(("Прокси не отвечает", e.to_string()));
+        let mins = load().map(|c| c.auto_check_min).unwrap_or(10);
+        tokio::time::sleep(Duration::from_secs(u64::from(mins.max(1)) * 60)).await;
+        if mins > 0 {
+            if let Some(link) = link(&app) {
+                link.recheck();
             }
         }
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn titles(n: Vec<(&'static str, String)>) -> Vec<String> {
-        n.into_iter().map(|(t, b)| format!("{t}|{b}")).collect()
-    }
-
-    #[test]
-    fn autocheck_reports_only_changes() {
-        assert!(autocheck_notices("", None, Ok("DE")).is_empty());
-        assert!(autocheck_notices("DE", Some(true), Ok("DE")).is_empty());
-        assert!(autocheck_notices("DE", Some(true), Ok("")).is_empty());
-        assert_eq!(titles(autocheck_notices("", Some(false), Ok("DE"))), ["Прокси снова работает|Страна IP: DE"]);
-        assert_eq!(titles(autocheck_notices("DE", Some(true), Ok("NL"))), ["Сменилась страна прокси|Было DE, стало NL."]);
-        assert_eq!(titles(autocheck_notices("", None, Ok("RU"))), ["Страна прокси не подходит|RU: Claude, ChatGPT и Google там не работают."]);
-        assert!(autocheck_notices("RU", Some(true), Ok("RU")).is_empty());
-        assert_eq!(autocheck_notices("DE", Some(false), Ok("RU")).len(), 3);
-    }
-
-    #[test]
-    fn autocheck_reports_failure_once() {
-        for was in [None, Some(true)] {
-            assert_eq!(titles(autocheck_notices("DE", was, Err("нет связи"))), ["Прокси не отвечает|нет связи"]);
-        }
-        assert!(autocheck_notices("DE", Some(false), Err("нет связи")).is_empty());
-    }
-
-    #[test]
-    fn latency_ring_keeps_last_120_points() {
-        let mut ring = VecDeque::new();
-        for i in 0..125 {
-            push_latency(&mut ring, (i, Some(i as u64)));
-        }
-        assert_eq!((ring.len(), ring.front().unwrap().0, ring.back().unwrap().0), (120, 5, 124));
-    }
 
     #[test]
     fn stats_are_sent_only_when_something_changed() {
