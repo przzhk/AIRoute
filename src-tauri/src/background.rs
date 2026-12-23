@@ -2,6 +2,7 @@
 
 use crate::commands::diag::{stats_snapshot, STATS_WANTED};
 use crate::diag::log_line;
+use crate::pac_guard;
 use crate::relay_host::relay_lost;
 use crate::state::{load, lock, notify, AppState, RelayState};
 use crate::updater::{find_update, Release};
@@ -37,6 +38,7 @@ fn watchdog(app: AppHandle) {
             misses = 0;
             relay_lost(&app, port, "Локальный релей остановился".into());
         } else if relay_alive(port) {
+            pac_guard::keep();
             let pac = platform::pac_active(port);
             if last_pac.replace(pac) != Some(pac) {
                 push_state(&app);

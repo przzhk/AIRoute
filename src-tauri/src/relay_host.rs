@@ -1,7 +1,8 @@
 //! Запуск локального релея и наблюдение за тем, что он поднялся.
 
 use crate::diag::{log_line, log_message, startup_log};
-use crate::lifecycle::shutdown;
+use crate::lifecycle::quit;
+use crate::pac_guard;
 use crate::pipeline::reconcile;
 use crate::state::{apply_guard, load, lock, notify, AppState, RelayState};
 use crate::view::push_state;
@@ -55,13 +56,20 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
         }
         st.set_relay_state(RelayState::Starting);
     }
+    if let Ok(c) = load() {
+        pac_guard::take_port_back(preferred, &c.token);
+    }
     let result = listen(app, preferred).and_then(|port| wait_ready(app, port));
     let _guard = apply_guard();
     if st.stopped() {
         return Err("Запуск отменён".into());
     }
     match &result {
-        Ok(port) => st.set_relay_state(RelayState::Ready(*port)),
+        Ok(port) => {
+            // до того, как Windows начнёт указывать на PAC
+            pac_guard::keep();
+            st.set_relay_state(RelayState::Ready(*port));
+        }
         Err(e) => {
             stop_listener(app);
             st.set_relay_state(RelayState::Failed(e.clone()));
@@ -93,10 +101,7 @@ fn listen(app: &AppHandle, preferred: u16) -> Result<u16, String> {
 fn new_relay(app: &AppHandle, port: u16) -> Relay {
     let mut relay = Relay::new(port, Arc::new(log_message));
     let owner = app.clone();
-    relay.on_quit = Some(Arc::new(move || {
-        shutdown(&owner);
-        owner.exit(0);
-    }));
+    relay.on_quit = Some(Arc::new(move || quit(&owner)));
     let owner = app.clone();
     // вызывается из задачи релея: там только передаём работу потоку настроек
     relay.on_switch = Some(Arc::new(move |id| {

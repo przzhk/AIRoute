@@ -1,15 +1,15 @@
 //! Закрытие программы и удаление: настройки Windows и программ возвращаются на место.
 
 use crate::diag::{log_line, startup_log};
+use crate::pac_guard;
 use crate::relay_host::{bring_up, stop_listener};
 use crate::state::{apply_guard, load, AppState, RelayState};
 use airoute_core::apply::suspend;
 use airoute_core::config::Config;
 use airoute_core::platform;
 use airoute_core::relay::request_quit;
-use std::net::TcpListener;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Manager, RunEvent};
 
 /// Программа закрывается: пора вернуть настройки. При выходе из Windows и выключении компьютера приходит только Exit.
@@ -35,8 +35,38 @@ pub(crate) fn shutdown(app: &AppHandle) -> bool {
         log_line(&format!("при закрытии: {m}"));
     }
     stop_listener(app);
+    pac_guard::dismiss();
     st.singbox.stop_all();
     true
+}
+
+/// Закрывает программу совсем: из меню трея и по просьбе /quit. Вызывать не из главного потока.
+pub(crate) fn quit(app: &AppHandle) {
+    shutdown(app);
+    leave(app);
+}
+
+/// Завершает главный цикл, даже если открыто меню трея. Одного exit мало: пока меню открыто, цикл событий принимает
+/// просьбу о выходе, но не доходит до состояния, в котором её выполняет, а после закрытия меню ждёт следующего события.
+/// Поэтому закрываем меню сами и посылаем пустые события, пока цикл не закончится.
+fn leave(app: &AppHandle) {
+    app.exit(0);
+    while app.run_on_main_thread(close_menu).is_ok() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Закрывает меню, открытое этим потоком; если меню нет, ничего не делает.
+fn close_menu() {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn EndMenu() -> i32;
+        }
+        // SAFETY: у вызова нет условий, без меню он только возвращает ошибку
+        unsafe { EndMenu() };
+    }
 }
 
 /// Последний шаг перед запуском установщика обновления: после него программа сразу завершается.
@@ -57,10 +87,7 @@ pub(crate) fn resume_after_update(app: &AppHandle) {
     show_tray(app, true);
     let port = load().map(|c| c.relay_port).unwrap_or_default();
     // прежний слушатель мог ещё не отпустить порт, а сменится порт — сменятся и настройки программ
-    let started = Instant::now();
-    while port > 0 && TcpListener::bind(("127.0.0.1", port)).is_err() && started.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    pac_guard::wait_port(port);
     bring_up(app, port);
 }
 
@@ -97,5 +124,59 @@ mod tests {
     fn windows_session_end_restores_the_settings() {
         assert!(closes(&RunEvent::Exit));
         assert!(!closes(&RunEvent::Ready) && !closes(&RunEvent::Resumed) && !closes(&RunEvent::MainEventsCleared));
+    }
+
+    /// Было: POST /quit при открытом меню трея возвращал настройки, но процесс оставался. Меню открывается так же, как у
+    /// значка в трее, но на отдельном невидимом рабочем столе: на экране ничего не появляется.
+    #[cfg(windows)]
+    #[test]
+    fn program_ends_while_the_tray_menu_is_open() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+        use windows::core::w;
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop, DESKTOP_CONTROL_FLAGS};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+
+        static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+        unsafe extern "system" fn owner(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            match msg {
+                WM_APP => {
+                    let menu = CreatePopupMenu().unwrap();
+                    AppendMenuW(menu, MF_STRING, 1, w!("x")).unwrap();
+                    let _ = TrackPopupMenu(menu, TPM_LEFTALIGN, 0, 0, None, window, None);
+                }
+                WM_ENTERIDLE => MENU_OPEN.store(true, Ordering::SeqCst),
+                _ => {}
+            }
+            DefWindowProcW(window, msg, wparam, lparam)
+        }
+
+        let (tx, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: стол, класс и окно живут до конца процесса и принадлежат этому потоку
+            let window = unsafe {
+                let desktop = CreateDesktopW(w!("airoute-test-menu"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
+                SetThreadDesktop(desktop).unwrap();
+                let class = WNDCLASSW { lpfnWndProc: Some(owner), lpszClassName: w!("airoute-test-menu"), ..Default::default() };
+                RegisterClassW(&class);
+                CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, w!(""), WS_OVERLAPPED, 0, 0, 0, 0, None, None, None, None).unwrap()
+            };
+            let app = tauri::Builder::default().any_thread().build(tauri::generate_context!()).unwrap();
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                while !MENU_OPEN.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                leave(&handle);
+            });
+            // SAFETY: своё окно
+            unsafe { PostMessageW(Some(window), WM_APP, WPARAM(0), LPARAM(0)).unwrap() };
+            let code = app.run_return(|_, _| {});
+            tx.send(code).unwrap();
+        });
+        let ended = ended.recv_timeout(Duration::from_secs(10));
+        assert!(MENU_OPEN.load(Ordering::SeqCst), "меню не открылось");
+        assert_eq!(ended, Ok(0), "главный цикл не закончился");
     }
 }

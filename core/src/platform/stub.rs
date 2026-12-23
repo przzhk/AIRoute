@@ -76,6 +76,7 @@ pub fn running_apps() -> std::collections::HashSet<&'static str> {
 pub fn wait_own_copies(_wait: Duration) -> bool {
     true
 }
+pub fn on_session_end(_f: impl Fn() + Send + Sync + 'static) {}
 pub fn open_path(_p: &std::path::Path) {}
 pub fn replace_file(new: &std::path::Path, old: &std::path::Path) -> std::io::Result<()> {
     if let Ok(m) = std::fs::metadata(old) {

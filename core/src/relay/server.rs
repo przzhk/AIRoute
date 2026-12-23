@@ -14,6 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\nProxy-Agent: airoute\r\n\r\n";
 const HEAD_LIMIT: usize = 64 * 1024;
 const BLOCKED: &str = "AIRoute отклонил адрес: телеметрия или реклама";
+const CLOSED: &str = "AIRoute закрылся из-за сбоя. Откройте программу снова.";
 
 /// Пауза после сбоя accept. Обрыв одного клиента ждать не заставляет; остальные ошибки (кончились
 /// сокеты или память) повторяются сразу же, и без паузы цикл занял бы целое ядро.
@@ -54,7 +55,10 @@ impl Relay {
         req.parse(&head).map_err(|e| format!("плохой запрос: {e}"))?;
         let target = req.path.unwrap_or("");
 
-        if req.method == Some("CONNECT") {
+        if self.pac_only && !target.starts_with('/') {
+            reject(client.get_mut(), 502, CLOSED).await;
+            Ok(())
+        } else if req.method == Some("CONNECT") {
             self.connect(client, target).await
         } else if target.starts_with("http://") {
             self.forward_http(client, &req, target).await
@@ -102,13 +106,7 @@ impl Relay {
     /// В service.log ничего не пишется — программы повторяют такие запросы без конца; в окне они видны в журнале.
     async fn deny(&self, client: &mut TcpStream, target: &str) -> Result<(), String> {
         self.stats.refused(target, BLOCKED);
-        // клиент мог уже уйти: это тоже не повод для строки в журнале
-        let _ = respond(client, 403, BLOCKED).await;
-        // Тело запроса дочитывается и выбрасывается: если закрыть соединение с непрочитанными данными,
-        // Windows обрывает его, и клиент вместо ответа видит сброс.
-        let _ = client.shutdown().await;
-        let mut rest = client.take(1024 * 1024);
-        let _ = tokio::time::timeout(Duration::from_secs(1), tokio::io::copy(&mut rest, &mut tokio::io::sink())).await;
+        reject(client, 403, BLOCKED).await;
         Ok(())
     }
 
@@ -141,6 +139,16 @@ impl Relay {
         self.stats.record(target, via, first.len() as u64 + sent, received, started.elapsed(), None);
         Ok(())
     }
+}
+
+/// Отказ без попытки соединиться. Клиент мог уже уйти: это не повод для строки в журнале.
+async fn reject(client: &mut TcpStream, code: u16, text: &str) {
+    let _ = respond(client, code, text).await;
+    // Тело запроса дочитывается и выбрасывается: если закрыть соединение с непрочитанными данными,
+    // Windows обрывает его, и клиент вместо ответа видит сброс.
+    let _ = client.shutdown().await;
+    let mut rest = client.take(1024 * 1024);
+    let _ = tokio::time::timeout(Duration::from_secs(1), tokio::io::copy(&mut rest, &mut tokio::io::sink())).await;
 }
 
 /// Запрос в абсолютной форме → адрес «сайт:порт» и тот же запрос в обычной форме, без заголовков для прокси.
