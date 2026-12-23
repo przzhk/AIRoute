@@ -5,6 +5,8 @@ use super::local::respond;
 use super::streams::copy_both;
 use super::upstream::{send, Stream, TunnelError};
 use super::Relay;
+use crate::config::ProxyEntry;
+use crate::proxy::Kind;
 use crate::route::{host_of, Route};
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -80,14 +82,18 @@ impl Relay {
             return self.hold_back(client.get_mut(), target).await;
         }
         let started = Instant::now();
+        let route = self.gate.route();
         match self.dial(target).await {
             Ok((up, via)) => {
+                if guard.is_some() {
+                    self.opened(&via, route, started);
+                }
                 // пока открывался туннель, заслонка могла закрыться, а релей — перейти на непроверенный запасной
                 if guard.is_some() && !self.admit().await {
                     return self.hold_back(client.get_mut(), target).await;
                 }
                 client.get_mut().write_all(ESTABLISHED).await.map_err(|e| e.to_string())?;
-                self.pipe(client, up, Vec::new(), (target, &via.name), started, guard).await
+                self.pipe(client, up, Vec::new(), (target, &via.name), started, guard.map(|mark| (mark, route))).await
             }
             Err(e) => {
                 self.logf(format!("CONNECT {target}: {e}"));
@@ -107,14 +113,28 @@ impl Relay {
         if guard.is_some() && !self.admit().await {
             return self.hold_back(client.get_mut(), &host_port).await;
         }
+        let route = self.gate.route();
+        let dialing = Instant::now();
         match self.dial(&host_port).await {
             Ok((up, via)) => {
+                if guard.is_some() {
+                    self.opened(&via, route, dialing);
+                }
                 if guard.is_some() && !self.admit().await {
                     return self.hold_back(client.get_mut(), &host_port).await;
                 }
-                self.pipe(client, up, request, (&host_port, &via.name), started, guard).await
+                self.pipe(client, up, request, (&host_port, &via.name), started, guard.map(|mark| (mark, route))).await
             }
             Err(e) => self.refuse(client.get_mut(), &host_port, e, started).await,
+        }
+    }
+
+    /// Настоящее соединение открылось — прокси ответил. У vless его открывает местный sing-box, ещё не связавшись
+    /// с сервером, и это ни о чём не говорит: там считаются только пришедшие данные.
+    fn opened(&self, via: &ProxyEntry, route: u64, started: Instant) {
+        if via.proxy.kind() != Kind::Vless {
+            self.gate.received(route);
+            self.gate.report(Report::Opened(started.elapsed().as_millis() as u64));
         }
     }
 
@@ -169,7 +189,8 @@ impl Relay {
         // куда и через какой прокси
         (target, via): (&str, &str),
         started: Instant,
-        guard: Option<u64>,
+        // для соединения с сервисом ИИ: отметка заслонки и номер прокси
+        guard: Option<(u64, u64)>,
     ) -> Result<(), String> {
         first.extend_from_slice(client.buffer());
         if !first.is_empty() {
@@ -179,12 +200,17 @@ impl Relay {
         // ошибка здесь — обычный обрыв со стороны клиента или прокси: не пишется, но трафик считается
         let closed = async {
             match guard {
-                Some(mark) => self.gate.closed(mark).await,
+                Some((mark, _)) => self.gate.closed(mark).await,
                 None => std::future::pending().await,
             }
         };
         let held = guard.is_some().then(|| self.gate.hold_open());
-        let (sent, received, broken) = copy_both(&mut client.into_inner(), up, closed).await;
+        let heard = || {
+            if let Some((_, route)) = guard {
+                self.gate.received(route);
+            }
+        };
+        let (sent, received, broken) = copy_both(&mut client.into_inner(), up, closed, heard).await;
         drop((open, held));
         // открытое соединение оборвалось со стороны прокси — повод проверить связь сразу
         if broken {

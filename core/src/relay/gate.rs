@@ -39,6 +39,8 @@ pub enum Report {
     Failure,
     /// К сервисам ИИ снова пошли после долгой тишины.
     Traffic,
+    /// Прокси открыл настоящее соединение за столько миллисекунд: это и есть задержка, пробовать отдельно незачем.
+    Opened(u64),
 }
 
 /// Сколько после соединения считается, что сервисами ИИ пользуются.
@@ -58,6 +60,10 @@ pub struct Gate {
     position: watch::Sender<Position>,
     /// Когда последний раз проходило соединение с сервисом ИИ, мс от `born`; 0 — ни разу.
     used: AtomicU64,
+    /// Когда последний раз что-то пришло от прокси по соединению с сервисом ИИ, мс от `born`; 0 — ни разу.
+    heard: AtomicU64,
+    /// Номер выбранного прокси: соединения, открытые через прежний, о новом ничего не говорят.
+    route: AtomicU64,
     /// Открытые туннели к сервисам ИИ.
     open: AtomicUsize,
     born: Instant,
@@ -70,6 +76,8 @@ impl Default for Gate {
             fast: AtomicU8::new(GateState::Open as u8),
             position: watch::Sender::new(Position { state: GateState::Open, shuts: 0 }),
             used: AtomicU64::new(0),
+            heard: AtomicU64::new(0),
+            route: AtomicU64::new(0),
             open: AtomicUsize::new(0),
             born: Instant::now(),
             hook: Mutex::new(None),
@@ -133,6 +141,31 @@ impl Gate {
         if quiet {
             self.report(Report::Traffic);
         }
+    }
+
+    /// Номер прокси для `received`: берётся до открытия соединения.
+    pub(super) fn route(&self) -> u64 {
+        self.route.load(Ordering::Relaxed)
+    }
+
+    /// Выбран другой прокси.
+    pub fn new_route(&self) {
+        self.route.fetch_add(1, Ordering::Relaxed);
+        self.heard.store(0, Ordering::Relaxed);
+    }
+
+    /// Прокси прислал данные по соединению, открытому при номере `route`: он жив.
+    pub(super) fn received(&self, route: u64) {
+        self.touch();
+        if route == self.route() {
+            self.heard.store(self.born.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+        }
+    }
+
+    /// Сколько прошло с последних данных от прокси.
+    pub fn heard_ago(&self) -> Option<Duration> {
+        let at = self.heard.load(Ordering::Relaxed);
+        (at > 0).then(|| Duration::from_millis((self.born.elapsed().as_millis() as u64 + 1).saturating_sub(at)))
     }
 
     /// Туннель к сервису ИИ открыт, пока жив возвращённый сторож.

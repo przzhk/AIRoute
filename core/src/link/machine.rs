@@ -9,8 +9,10 @@ use std::collections::HashMap;
 /// Все сроки, мс.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
-    /// Проверка живости, пока программы ИИ работают или их соединения открыты, и пока их нет.
+    /// Проверка живости: пока к сервисам ИИ ходят (и после опасности), пока программа лишь запущена и без программ.
+    /// Мёртвый прокси сам по себе ничего не выпускает (напрямую релей не ходит), поэтому в тишине можно реже.
     pub live: i64,
+    pub live_running: i64,
     pub live_idle: i64,
     /// Проверка страны, пока к сервисам ИИ ходят, и пока программы лишь запущены. Без них по расписанию не
     /// спрашивают: только по событиям.
@@ -35,7 +37,8 @@ impl Default for Timing {
     fn default() -> Self {
         Timing {
             live: 3_000,
-            live_idle: 20_000,
+            live_running: 10_000,
+            live_idle: 30_000,
             geo_active: 60_000,
             geo_quiet: 300_000,
             geo_unknown: 30_000,
@@ -91,8 +94,9 @@ pub enum Input {
     /// Проверить сейчас (ручная проверка и автопроверка).
     Recheck,
     Release,
-    /// Подошло время или изменилось то, как пользуются сервисами ИИ.
-    Tick { activity: Activity },
+    /// Подошло время или изменилось то, как пользуются сервисами ИИ. `heard` — сколько мс назад настоящее
+    /// соединение получило что-то от прокси.
+    Tick { activity: Activity, heard: Option<i64> },
 }
 
 /// Пользуются ли сейчас сервисами ИИ.
@@ -191,6 +195,8 @@ pub struct Machine {
     home_first: i64,
     last_suspicion: i64,
     activity: Activity,
+    /// Когда прокси в последний раз отвечал настоящему соединению.
+    heard_at: Option<i64>,
     /// Страна выхода сейчас; пусто — не известна.
     country: String,
     /// Последняя подтверждённая страна каждого прокси.
@@ -378,8 +384,9 @@ impl Machine {
                 LinkPhase::Online => (self.danger, self.samples) = (Danger::None, 0),
                 _ => self.released = true,
             },
-            Input::Tick { activity } => {
+            Input::Tick { activity, heard } => {
                 self.activity = activity;
+                self.heard_at = heard.map(|ago| now - ago);
                 // программы появились: не ждать конца редкой паузы
                 let soon = now + self.pace();
                 self.next_live = self.next_live.map(|at| at.min(soon));
@@ -422,10 +429,13 @@ impl Machine {
 
     /// Пауза до следующей проверки живости.
     fn pace(&self) -> i64 {
-        if self.activity == Activity::None {
-            self.timing.live_idle
-        } else {
-            self.timing.live
+        if self.danger != Danger::None {
+            return self.timing.live;
+        }
+        match self.activity {
+            Activity::Traffic => self.timing.live,
+            Activity::Running => self.timing.live_running,
+            Activity::None => self.timing.live_idle,
         }
     }
 
@@ -818,7 +828,12 @@ impl Machine {
         match self.phase {
             Online => {
                 if due(self.next_live) {
-                    self.live(out);
+                    // настоящий обмен — лучшая проба: пока от прокси что-то приходит, отдельно его не спрашивать
+                    let after_traffic = self.heard_at.filter(|&at| at >= self.since && self.danger == Danger::None);
+                    match after_traffic.map(|at| at + self.pace()) {
+                        Some(next) if next > now => self.next_live = Some(next),
+                        _ => self.live(out),
+                    }
                 }
                 if now >= self.geo_due() {
                     // дешёвый вопрос службе на адресе сервиса ИИ; после молчания — всем

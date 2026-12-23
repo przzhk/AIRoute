@@ -194,6 +194,7 @@ impl Link {
             match what {
                 Report::Failure => link.suspect(),
                 Report::Traffic => link.tick(),
+                Report::Opened(ms) => link.core.host.latency(Some(ms)),
             }
         });
         link
@@ -208,7 +209,13 @@ impl Link {
     pub fn refresh(&self) {
         let Some(snapshot) = self.core.host.snapshot() else { return };
         let setup = snapshot.setup.clone();
-        lock(&self.core.state).snapshot = snapshot;
+        {
+            let mut state = lock(&self.core.state);
+            if state.snapshot.setup.proxy != setup.proxy {
+                self.core.gate.new_route();
+            }
+            state.snapshot = snapshot;
+        }
         self.feed(Input::Setup(setup));
         // сразу узнать, пользуются ли сервисами: от этого зависит, как часто проверять
         self.tick();
@@ -346,7 +353,8 @@ impl Link {
 
     fn tick(&self) {
         let activity = self.activity();
-        self.feed(Input::Tick { activity });
+        let heard = self.core.gate.heard_ago().map(|ago| ago.as_millis() as i64);
+        self.feed(Input::Tick { activity, heard });
     }
 
     fn activity(&self) -> Activity {

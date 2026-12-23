@@ -278,7 +278,7 @@ impl World {
 }
 
 fn quick() -> Timing {
-    Timing { live: 200, live_idle: 200, geo_active: 500, geo_quiet: 500, confirm: 200, settle: 50, home: 200, home_rarely: 200, home_steady: 500, blocked: [200; 5], ..Timing::default() }
+    Timing { live: 200, live_running: 200, live_idle: 200, geo_active: 500, geo_quiet: 500, confirm: 200, settle: 50, home: 200, home_rarely: 200, home_steady: 500, blocked: [200; 5], ..Timing::default() }
 }
 
 const SECS: fn(u64) -> Duration = Duration::from_secs;
@@ -400,6 +400,32 @@ fn a_service_never_goes_through_an_unchecked_backup() {
     assert_eq!(Config::load().unwrap().active, "p0");
 }
 
+/// Пока по настоящим соединениям приходят данные, отдельных проб живости нет.
+#[test]
+fn real_traffic_replaces_the_liveness_probe() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], quick());
+    w.wait(LinkPhase::Online, SECS(10));
+    let (mut tunnel, _) = w.connect("api.anthropic.com:443");
+    let probes = || proxy.asked.lock().unwrap().iter().filter(|t| *t == "live-a.example:443").count();
+    let mut ping = |for_: Duration| {
+        let t = Instant::now();
+        while t.elapsed() < for_ {
+            tunnel.write_all(b"ping").unwrap();
+            assert_eq!(read_exactly(&mut tunnel, 4), b"ping");
+            thread::sleep(Duration::from_millis(30));
+        }
+    };
+    ping(Duration::from_millis(400));
+    let before = probes();
+    ping(SECS(2));
+    assert!(probes() - before <= 1, "проб при обмене: {}", probes() - before);
+    let before = probes();
+    thread::sleep(SECS(2));
+    assert!(probes() - before >= 3, "в тишине пробы возвращаются: {}", probes() - before);
+}
+
 /// Отказ прокси для одного сайта — не отказ прокси: ни перехода на запасной, ни перерыва связи.
 #[test]
 fn a_failure_of_one_site_does_not_switch_proxies() {
@@ -426,14 +452,17 @@ fn measure_time_to_shut_the_gate() {
     let proxy = Proxy::start(Mode::Up("DE"));
     let w = start(&[&proxy], Timing::default());
     w.wait(LinkPhase::Online, SECS(20));
-    println!("| поломка | замеров | мин, с | медиана, с | макс, с |\n|---|---|---|---|---|");
+    println!("| поломка | программы ИИ | замеров | мин, с | медиана, с | макс, с |\n|---|---|---|---|---|---|");
     let run = |name: &str, mode: Mode, trials: u32, busy: bool| {
         let mut times = vec![];
         for trial in 0..trials {
             // поломка в разные моменты между проверками
-            thread::sleep(Duration::from_millis(1_000 + 700 * u64::from(trial)));
+            thread::sleep(Duration::from_millis(1_000 + 1_700 * u64::from(trial)));
             if busy {
-                let _ = w.connect("api.anthropic.com:443");
+                // настоящий обмен прямо перед поломкой; соединение закрыто, чтобы его обрыв не подсказал о ней
+                let (mut tunnel, _) = w.connect("api.anthropic.com:443");
+                tunnel.write_all(b"ping").unwrap();
+                read_exactly(&mut tunnel, 4);
             }
             proxy.set(mode);
             let t = Instant::now();
@@ -445,15 +474,21 @@ fn measure_time_to_shut_the_gate() {
             proxy.set(Mode::Up("DE"));
             w.link.retry();
             w.wait(LinkPhase::Online, SECS(30));
+            // дождаться второго ответа о стране: замер начинается из спокойного состояния
+            thread::sleep(SECS(6));
         }
-        eprintln!("{name}: {times:.2?}");
+        eprintln!("{name}, обмен {busy}: {times:.2?}");
         times.sort_by(f64::total_cmp);
-        println!("| {name} | {} | {:.2} | {:.2} | {:.2} |", times.len(), times[0], times[times.len() / 2], times[times.len() - 1]);
+        let how = if busy { "идёт обмен" } else { "только запущены" };
+        println!("| {name} | {how} | {} | {:.2} | {:.2} | {:.2} |", times.len(), times[0], times[times.len() / 2], times[times.len() - 1]);
     };
-    run("соединение отклонено", Mode::Refused, 6, false);
-    run("тишина (пакеты теряются)", Mode::Silent, 6, false);
-    run("прокси отвечает ошибкой", Mode::Errors, 6, false);
-    run("страна сменилась на RU, сервисами пользуются", Mode::Up("RU"), 2, true);
+    // сначала без обмена: после первого соединения связь пять минут считает, что сервисами пользуются
+    for busy in [false, true] {
+        run("соединение отклонено", Mode::Refused, 6, busy);
+        run("тишина (пакеты теряются)", Mode::Silent, 6, busy);
+        run("прокси отвечает ошибкой", Mode::Errors, 6, busy);
+    }
+    run("страна сменилась на RU", Mode::Up("RU"), 2, true);
 }
 
 /// Сколько стоит спокойная работа: соединения с прокси и время процессора за минуту (вместе с фальшивым прокси).
@@ -474,7 +509,7 @@ fn measure_idle_cost() {
     let proxy = Proxy::start(Mode::Up("DE"));
     let w = start(&[&proxy], Timing::default());
     w.wait(LinkPhase::Online, SECS(20));
-    for (title, closed) in [("программы запущены", false), ("программ нет", true)] {
+    for (title, closed) in [("программа запущена, обмена нет", false), ("программ нет", true)] {
         w.window.closed.store(closed, Ordering::SeqCst);
         thread::sleep(SECS(25));
         let (connections, spent) = (proxy.accepted.load(Ordering::SeqCst), cpu());
