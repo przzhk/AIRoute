@@ -15,6 +15,8 @@ use std::time::Duration;
 
 /// Первый проход по правилам спрашивает путь каждого процесса, поэтому запас большой.
 const ANSWER: Duration = Duration::from_secs(10);
+/// Первый запуск только что установленного exe антивирус может держать дольше.
+const START: Duration = Duration::from_secs(30);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct Line {
@@ -81,7 +83,7 @@ impl GuardClient {
         // запускающая копия выходит сразу
         let _ = launcher.wait();
         requests.send(serde_json::to_string(&Request::Hello { restart: self.restart.clone() }).unwrap_or_default()).map_err(|e| e.to_string())?;
-        let hello: Reply = replies.recv_timeout(ANSWER).ok().and_then(|l| serde_json::from_str(&l).ok()).ok_or("сторож не ответил")?;
+        let hello: Reply = replies.recv_timeout(START).ok().and_then(|l| serde_json::from_str(&l).ok()).ok_or("сторож не ответил")?;
         let process = Watched::open(hello.pid).ok_or("сторож не ответил")?;
         Ok(Line { requests, replies, process, pid: hello.pid })
     }

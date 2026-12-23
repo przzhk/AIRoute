@@ -3,6 +3,8 @@ name = "airoute"
 version = "2.4.1"
 edition = "2021"
 description = "AIRoute — ИИ-программы через прокси"
+# в пакете два exe: программа и сторож (src/bin/airoute-guard.rs)
+default-run = "airoute"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

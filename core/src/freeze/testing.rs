@@ -1,4 +1,4 @@
-//! Подставные программы для проверок заморозки: копия самого тестового exe, которая увеличивает счётчик в файле.
+//! Подставные программы для проверок заморозки: крошечная программа, которая увеличивает счётчик в файле.
 //! Живут только в своей временной папке `airoute-test-…`; настоящие программы проверки не трогают.
 
 use std::path::{Path, PathBuf};
@@ -6,6 +6,41 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const COUNTER: &str = "AIROUTE_TEST_COUNTER";
+
+/// Тело подставной программы. Сама завершается через минуту, если проверка упала и не убрала за собой.
+const SOURCE: &str = r#"
+use std::io::{Seek, Write};
+fn main() {
+    let Some(path) = std::env::var_os("AIROUTE_TEST_COUNTER") else { return };
+    let mut file = std::fs::File::create(path).unwrap();
+    for n in 1u64..12_000 {
+        file.seek(std::io::SeekFrom::Start(0)).unwrap();
+        file.write_all(&n.to_le_bytes()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+"#;
+
+/// Собирается один раз и остаётся во временной папке: тестовый exe для этого слишком велик (сотня мегабайт).
+fn program() -> &'static Path {
+    static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        SOURCE.hash(&mut hash);
+        let ready = std::env::temp_dir().join(format!("airoute-test-dummy-{:016x}.exe", hash.finish()));
+        if !ready.is_file() {
+            let build = Folder::new();
+            let (source, exe) = (build.path().join("dummy.rs"), build.path().join("dummy.exe"));
+            std::fs::write(&source, SOURCE).unwrap();
+            let done = Command::new("rustc").args(["--edition", "2021", "-C", "strip=symbols", "-C", "opt-level=s", "-o"]).arg(&exe).arg(&source).status().unwrap();
+            assert!(done.success(), "подставная программа не собралась");
+            // другой процесс проверок мог успеть раньше
+            let _ = std::fs::rename(&exe, &ready);
+        }
+        ready
+    })
+}
 
 pub struct Folder(pub tempfile::TempDir);
 
@@ -22,33 +57,37 @@ impl Folder {
         self.0.path()
     }
 
-    /// Копирует тестовый exe под именем `name` (можно с подпапками) и запускает его подставной программой.
+    /// Копирует подставную программу под именем `name` (можно с подпапками), запускает её и ждёт, пока она пойдёт.
     pub fn dummy(&self, name: &str) -> Dummy {
+        let dummy = self.dummy_without_waiting(name);
+        let started = Instant::now();
+        while dummy.count().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(30), "подставная программа не запустилась");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        dummy
+    }
+
+    /// То же без ожидания: программу могут заморозить раньше, чем она успеет начать.
+    pub fn dummy_without_waiting(&self, name: &str) -> Dummy {
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let exe = self.path().join(name);
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        // именно копия: у жёсткой ссылки Windows может назвать путь запущенного по другой ссылке на тот же файл
         if !exe.is_file() {
-            let me = std::env::current_exe().unwrap();
-            // ссылка вместо копии, если временная папка на том же диске: быстрее
-            std::fs::hard_link(&me, &exe).or_else(|_| std::fs::copy(&me, &exe).map(|_| ())).unwrap();
+            std::fs::copy(program(), &exe).unwrap();
         }
         let counter = self.path().join(format!("counter-{}", NEXT.fetch_add(1, Ordering::SeqCst)));
         let child = Command::new(&exe)
-            .args(["--exact", "freeze::testing::dummy_body", "--ignored", "--nocapture", "--test-threads=1"])
+            .arg("dummy_body")
             .env(COUNTER, &counter)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let dummy = Dummy { child, counter };
-        let started = Instant::now();
-        while dummy.count().is_none() {
-            assert!(started.elapsed() < Duration::from_secs(20), "подставная программа не запустилась");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        dummy
+        Dummy { child, counter }
     }
 }
 
@@ -74,12 +113,16 @@ impl Dummy {
 
     /// Идёт ли программа сейчас: сдвинулся ли счётчик. Замороженную ждём 150 мс.
     pub fn runs(&self) -> bool {
-        let before = self.count();
+        // чтение может попасть на середину записи и не дать числа: это ещё не «идёт»
+        let read = || (0..100).find_map(|_| self.count().or_else(|| {
+            std::thread::sleep(Duration::from_millis(2));
+            None
+        }));
+        let before = read();
         let started = Instant::now();
         while started.elapsed() < Duration::from_millis(150) {
             std::thread::sleep(Duration::from_millis(5));
-            let now = self.count();
-            if now.is_some() && now != before {
+            if self.count().is_some_and(|now| Some(now) != before) {
                 return true;
             }
         }
@@ -106,20 +149,5 @@ impl Drop for Dummy {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-/// Тело подставной программы; без переменной окружения ничего не делает.
-#[test]
-#[ignore = "не проверка: так работает подставная программа"]
-fn dummy_body() {
-    use std::io::{Seek, Write};
-    let Some(path) = std::env::var_os(COUNTER) else { return };
-    let mut file = std::fs::File::create(path).unwrap();
-    // сам завершается, если тест упал и не убрал за собой
-    for n in 1u64..12_000 {
-        file.seek(std::io::SeekFrom::Start(0)).unwrap();
-        file.write_all(&n.to_le_bytes()).unwrap();
-        std::thread::sleep(Duration::from_millis(5));
     }
 }

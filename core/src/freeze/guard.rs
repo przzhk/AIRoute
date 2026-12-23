@@ -70,6 +70,8 @@ fn serve(parent_pid: u32) {
     // номер не успеет достаться другому: программа только что запустила нас и ждёт ответа
     let parent = Watched::open(parent_pid);
     let image = parent.as_ref().map(Watched::image).unwrap_or_default();
+    let myself = Watched::open(std::process::id());
+    let own_image = myself.as_ref().map(Watched::image).unwrap_or_default();
     let state = Arc::new(Mutex::new(State { holder: Holder::default(), ending: false }));
     let standing_in = Arc::new(AtomicBool::new(false));
     watch_session(state.clone(), standing_in.clone());
@@ -97,7 +99,6 @@ fn serve(parent_pid: u32) {
         };
         match line {
             Ok(line) => {
-                heard = platform::awake_ms();
                 let Ok(request) = serde_json::from_str::<Request>(&line) else { continue };
                 let mut reply = Reply { pid: std::process::id(), ..Reply::default() };
                 let mut now = crate::lock(&state);
@@ -118,6 +119,8 @@ fn serve(parent_pid: u32) {
                 }
                 reply.frozen = now.holder.frozen().into_iter().map(|v| (v.id, v.name, v.processes, v.since)).collect();
                 drop(now);
+                // молчание считается с ответа: долгий первый проход — не молчание программы
+                heard = platform::awake_ms();
                 for problem in &reply.problems {
                     log(problem);
                 }
@@ -154,24 +157,41 @@ fn serve(parent_pid: u32) {
         now.holder.thaw();
         now.ending
     };
-    after(parent, &image, &restart, bye, ending, &standing_in);
+    // установщик переименовывает работающего сторожа перед заменой файлов: тогда программу запустит он сам
+    let replaced = myself.as_ref().is_some_and(|me| me.image() != own_image);
+    after(parent, &image, &restart, bye, ending || replaced, &standing_in);
 }
 
-/// Трубы закрылись: программа выходит, упала, её сняли — или сама закрыла сторожа.
-fn after(parent: Option<Watched>, image: &str, restart: &[String], bye: bool, ending: bool, standing_in: &AtomicBool) {
+/// Папка настроек проверки: только в отладочной сборке и только с AIROUTE_HOME. Сторож проверки не читает и не
+/// меняет настройки Windows: на что они указывают, говорит файл `announced` в этой папке.
+fn test_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("AIROUTE_HOME").filter(|_| cfg!(debug_assertions)).map(Into::into)
+}
+
+/// Указывает ли Windows на PAC этого порта.
+fn points_here(port: u16) -> bool {
+    match test_home() {
+        Some(home) => home.join("announced").exists(),
+        None => platform::pac_active(port),
+    }
+}
+
+/// Трубы закрылись: программа выходит, упала, её сняли — или сама закрыла сторожа. `stay` — запускать заново нельзя:
+/// кончается сеанс Windows или идёт обновление.
+fn after(parent: Option<Watched>, image: &str, restart: &[String], bye: bool, stay: bool, standing_in: &AtomicBool) {
     let ended = parent.as_ref().is_none_or(|p| p.ends_within(Duration::from_secs(5)));
     // жива и не прощалась: сама закрыла трубы, подменять и перезапускать некого
     if !ended && !bye {
         return;
     }
     let code = parent.as_ref().and_then(Watched::exit_code);
-    let again = !bye && !ending && !image.is_empty() && code.is_some_and(crashed) && allow_restart();
+    let again = !bye && !stay && !image.is_empty() && code.is_some_and(crashed) && allow_restart();
     if !bye {
         let code = code.map_or_else(|| "неизвестен".into(), |c| format!("0x{c:08X}"));
         log(&format!("AIRoute закрылся без прощания, код выхода {code}{}", if again { ": запускаю снова" } else { "" }));
     }
     let port = Config::load().unwrap_or_default().relay_port;
-    let announced = move || platform::pac_active(port);
+    let announced = move || points_here(port);
     let restarting = again.then(|| {
         let (image, restart) = (image.to_string(), restart.to_vec());
         std::thread::spawn(move || {
@@ -211,7 +231,7 @@ fn watch_session(state: Arc<Mutex<State>>, standing_in: Arc<AtomicBool>) {
         }
         SessionEnd::Cancelled => crate::lock(&state).ending = false,
         SessionEnd::Ending => {
-            if standing_in.load(Ordering::SeqCst) {
+            if standing_in.load(Ordering::SeqCst) && test_home().is_none() {
                 for m in crate::apply::suspend(&Config::load().unwrap_or_default()) {
                     log(&format!("конец сеанса Windows: {m}"));
                 }

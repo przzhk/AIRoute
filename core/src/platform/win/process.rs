@@ -70,8 +70,6 @@ pub(super) struct Entry {
     /// FILETIME создания.
     pub created: i64,
     pub session: u32,
-    /// Имя файла, под которым процесс запустили.
-    pub name: String,
 }
 
 windows::core::link!("ntdll.dll" "system" fn NtQuerySystemInformation(class: i32, out: *mut std::ffi::c_void, len: u32, ret: *mut u32) -> i32);
@@ -79,7 +77,8 @@ windows::core::link!("ntdll.dll" "system" fn NtQuerySystemInformation(class: i32
 const SYSTEM_PROCESS_INFORMATION: i32 = 5;
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
 
-/// Все процессы одним запросом (несколько миллисекунд). `buf` переиспользуется между опросами.
+/// Все процессы одним запросом (несколько миллисекунд). `buf` переиспользуется между опросами. Имён здесь нет:
+/// процесс опознаётся по полному пути, который спрашивают по описателю.
 /// Пусто, если Windows не ответила.
 pub(super) fn table(buf: &mut Vec<u64>) -> Vec<Entry> {
     // смещения записи SYSTEM_PROCESS_INFORMATION на 64-разрядной Windows
@@ -105,10 +104,7 @@ pub(super) fn table(buf: &mut Vec<u64>) -> Vec<Entry> {
             let entry = base.add(at);
             let u32_at = |offset: usize| entry.add(offset).cast::<u32>().read_unaligned();
             let u64_at = |offset: usize| entry.add(offset).cast::<u64>().read_unaligned();
-            let length = entry.add(56).cast::<u16>().read_unaligned() as usize / 2;
-            let pointer = u64_at(64) as *const u16;
-            let name = if pointer.is_null() { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(pointer, length)) };
-            out.push(Entry { pid: u64_at(80) as u32, parent: u64_at(88) as u32, created: u64_at(32) as i64, session: u32_at(100), name });
+            out.push(Entry { pid: u64_at(80) as u32, parent: u64_at(88) as u32, created: u64_at(32) as i64, session: u32_at(100) });
             match u32_at(0) {
                 0 => return out,
                 next => at += next as usize,
@@ -202,7 +198,7 @@ mod tests {
         let (me, it) = (of(std::process::id()).unwrap(), of(child.id()).unwrap());
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!((it.parent, it.session, it.name.as_str()), (me.pid, me.session, "airoute-test-table.exe"));
+        assert_eq!((it.parent, it.session), (me.pid, me.session));
         assert!(it.created >= me.created && me.created > 0);
         assert!(!table(&mut buf).iter().any(|e| e.pid == it.pid && e.created == it.created), "завершённый пропал из списка");
     }
