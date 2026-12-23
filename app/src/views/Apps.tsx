@@ -44,19 +44,10 @@ function ProgramRows({ st }: { st: State }) {
 
 /** Что именно настраивается в системе и программах, чтобы они шли через прокси. */
 function Connections({ st }: { st: State }) {
-    const codexMissing = st.codexCLI && !st.codexInstalled;
     return (
         <section className="panel rows">
             <Row title="Автонастройка прокси Windows" desc="Основной способ. Программы и браузеры подхватывают её сами">
                 <Switch label="Автонастройка прокси Windows" on={st.on} onChange={(v) => setOption("systemPAC", v)} />
-            </Row>
-            <Row title="Claude Code в терминале" desc={<>Прокси запишется в <code>.claude\settings.json</code>, прежний файл сохранится</>}>
-                <Switch label="Claude Code в терминале" on={st.claudeCode} onChange={(v) => setOption("claudeCode", v)} />
-            </Row>
-            <Row title="Codex CLI в терминале" desc={codexMissing
-                ? <span className="warn">Codex CLI не установлен: <code>npm i -g @openai/codex</code></span>
-                : <>Команда <code>codex</code> пойдёт через прокси, откройте терминал заново. Пока ChatGPT идёт через прокси, она идёт так и без переключателя</>}>
-                <Switch label="Codex CLI в терминале" on={st.codexCLI} onChange={(v) => setOption("codexCLI", v)} />
             </Row>
             <Row title="Настройки Antigravity IDE" desc={st.antigravityInstalled || st.antigravity
                 ? <>Для редактора: прокси запишется в <code>http.proxy</code>, он нужен для входа и агента</>

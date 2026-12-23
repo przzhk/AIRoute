@@ -4,5 +4,5 @@ import { useClock } from "../store/clock";
 /** Тикает сама: раз в секунду перерисовывается только эта строка. */
 export function Uptime({ since }: { since: number }) {
     const text = useClock(() => formatUptime(Math.max(0, Math.floor((Date.now() - since) / 1000))));
-    return <p className="uptime">Работает {text}</p>;
+    return <span className="uptime">Работает {text}</span>;
 }
