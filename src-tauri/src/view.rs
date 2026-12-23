@@ -261,7 +261,7 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> StateView {
 pub(crate) fn publish_state(app: &AppHandle, c: &Config) -> StateView {
     let s = state_view(app, c);
     let _ = app.emit("state", &s);
-    tray::post(app, tray::tray_model(c, s.on), s.revision);
+    tray::post(app, tray::tray_model(c, s.on, s.link.phase, !s.guard.frozen.is_empty()), s.revision);
     s
 }
 
