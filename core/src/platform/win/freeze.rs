@@ -9,7 +9,7 @@ use super::super::KnownApp;
 use super::discover::{candidates, entries, launchable, local_app_data, store_logo_dirs};
 use super::process::{image_of, table, Entry};
 use super::util::wide;
-use crate::freeze::rules::{normal, Seen};
+use crate::freeze::rules::Seen;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -208,10 +208,10 @@ fn succeeded(call: &str, status: Status) -> Result<(), Refusal> {
 /// `airoute-test…` внутри временной. Ни правило, ни ошибка в нём до настоящей программы отсюда не дотянутся.
 #[cfg(any(test, debug_assertions))]
 fn dummy_only(image: &str) -> bool {
-    let image = normal(image);
+    let image = crate::freeze::rules::normal(image);
     let temp = std::env::temp_dir();
     let temps = [Some(temp.clone()), std::fs::canonicalize(&temp).ok()];
-    temps.into_iter().flatten().any(|t| image.starts_with(&format!("{}\\", normal(&t.to_string_lossy())))) && image.contains("\\airoute-test")
+    temps.into_iter().flatten().any(|t| image.starts_with(&format!("{}\\", crate::freeze::rules::normal(&t.to_string_lossy())))) && image.contains("\\airoute-test")
 }
 
 #[cfg(not(any(test, debug_assertions)))]

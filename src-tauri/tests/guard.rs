@@ -27,8 +27,14 @@ use testing::{Dummy, Folder};
 
 const GUARD: &str = env!("CARGO_BIN_EXE_airoute-guard");
 
+/// Предохранители сторожа (только подставные программы, никаких настроек Windows) есть лишь в сборке с проверками.
+fn fenced() {
+    assert!(cfg!(debug_assertions), "только с CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true: без этого у сторожа нет предохранителей");
+}
+
 /// Журнал сторожа, запущенного прямо из теста, — во временной папке, а не в настоящей %APPDATA%.
 fn test_home() {
+    fenced();
     static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
     HOME.get_or_init(|| {
         let dir = tempfile::Builder::new().prefix("airoute-test-home-").tempdir().unwrap();
@@ -278,6 +284,7 @@ impl Host {
     }
 
     fn with_guard(announced: bool, guard: &Path, folder: Folder) -> Host {
+        fenced();
         let target = folder.dummy("app/a.exe");
         let home = folder.path().join("home");
         std::fs::create_dir_all(home.join("AIRoute")).unwrap();
@@ -411,7 +418,7 @@ fn killed_together_with_the_guard_is_still_thawed() {
     eventually("Windows разморозила сама", Duration::from_secs(2), || host.target.runs());
 }
 
-/// `cargo test --release -p airoute --test guard -- --ignored timings --nocapture`
+/// `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --release -p airoute --test guard -- --ignored timings --nocapture`
 #[test]
 #[ignore = "замер времени"]
 fn timings() {
