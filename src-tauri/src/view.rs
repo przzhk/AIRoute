@@ -361,7 +361,7 @@ mod tests {
                 {"id": "claude", "name": "Claude", "running": true, "routed": true},
                 {"id": "chatgpt", "name": "ChatGPT", "running": false, "routed": false},
                 {"id": "antigravity", "name": "Antigravity", "running": false, "routed": true},
-                {"id": "cursor", "name": "Cursor", "running": true, "routed": true},
+                {"id": "cursor", "name": "Grok Build", "running": true, "routed": true},
             ],
             "country": "DE",
             "ip": "1.2.3.4",

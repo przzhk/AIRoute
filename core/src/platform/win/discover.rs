@@ -27,8 +27,10 @@ pub(super) fn entries() -> Entries {
     LazyCell::new(uninstall_entries)
 }
 
-fn name_starts(name: &str, start_name: &str) -> bool {
-    name.to_lowercase().starts_with(&start_name.to_lowercase())
+fn name_starts(name: &str, start_names: &[&str]) -> bool {
+    let name = name.to_lowercase();
+    // «Grok Build CLI» — запись winget о программе для терминала, а не о редакторе
+    !name.ends_with(" cli") && start_names.iter().any(|s| name.starts_with(&s.to_lowercase()))
 }
 
 /// Только записи известных программ: остальные не нужны.
@@ -43,7 +45,7 @@ fn uninstall_entries() -> Vec<UninstallEntry> {
         for name in k.enum_keys().flatten() {
             let Ok(sk) = k.open_subkey(&name) else { continue };
             let display_name: String = sk.get_value("DisplayName").unwrap_or_default();
-            if APPS.iter().any(|a| name_starts(&display_name, a.start_name)) {
+            if APPS.iter().any(|a| name_starts(&display_name, a.start_names)) {
                 let display_icon = sk.get_value("DisplayIcon").ok();
                 out.push(UninstallEntry { display_name, display_icon, install_location: sk.get_value("InstallLocation").ok() });
             }
@@ -67,7 +69,7 @@ pub(super) fn candidates<'a>(
         .map(|dir| format!(r"{dir}\{exe}"));
     let registered = std::iter::once(entries)
         .flat_map(|e| e.iter())
-        .filter(|e| name_starts(&e.display_name, app.start_name))
+        .filter(|e| name_starts(&e.display_name, app.start_names))
         .flat_map(move |e| {
             // пустой InstallLocation дал бы путь от корня текущего диска
             let folder = e.install_location.as_deref().map(|l| l.trim_end_matches('\\')).filter(|l| !l.is_empty());
@@ -211,7 +213,7 @@ mod tests {
 
     #[test]
     fn candidate_paths_order() {
-        let app = KnownApp { id: "x", name: "X", exes: &["Xx.exe", "Old.exe"], cli_namesake: false, stub: r"C:\stub\Xx.exe", start_name: "Xx", appx: &[] };
+        let app = KnownApp { id: "x", name: "X", exes: &["Xx.exe", "Old.exe"], cli_namesake: false, stub: r"C:\stub\Xx.exe", start_names: &["Yy", "Xx"], appx: &[] };
         let list = vec![
             entry("xx Editor", Some(r"C:\i\icon.exe,0"), Some(r"C:\loc\")),
             entry("Not Xx", Some("no"), Some("no")),
@@ -223,6 +225,15 @@ mod tests {
         let got: Vec<String> = candidates(&app, [r"C:\run\Xx.exe".to_string()].into_iter(), r"C:\L", &entries).collect();
         assert_eq!(got, [r"C:\run\Xx.exe", r"C:\stub\Xx.exe", r"C:\L\Programs\Xx\Xx.exe", r"C:\L\Programs\xx\Xx.exe", r"C:\L\Xx\Xx.exe",
                          r"C:\Program Files\Xx\Xx.exe", r"C:\i\icon.exe,0", r"C:\loc\Xx.exe", r"D:\second\Xx.exe"]);
+    }
+
+    #[test]
+    fn renamed_editor_is_found_by_either_uninstall_name_but_not_the_terminal_one() {
+        let cursor = APPS.iter().find(|a| a.id == "cursor").unwrap();
+        for name in ["Cursor (User)", "Cursor", "Grok Build", "Grok Build (User)"] {
+            assert!(name_starts(name, cursor.start_names), "{name}");
+        }
+        assert!(!name_starts("Grok Build CLI", cursor.start_names));
     }
 
     #[test]

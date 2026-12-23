@@ -184,6 +184,11 @@ fn exe_icon(app: &KnownApp) -> Option<Vec<u8>> {
 
 /// Настоящий значок программы (PNG) или None, если программа не найдена.
 pub fn app_icon_png(id: &str) -> Option<Vec<u8>> {
+    // у ChatGPT и в exe, и в пакете Store значок прозрачный (в пакете — белый узел, на светлом фоне его не видно):
+    // окно показывает свою непрозрачную плитку
+    if id == "chatgpt" {
+        return None;
+    }
     let app = APPS.iter().find(|a| a.id == id)?;
     exe_icon(app).or_else(|| store_logo_dirs(app).iter().find_map(|dir| package_logo(dir)))
 }

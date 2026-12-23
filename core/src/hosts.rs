@@ -132,8 +132,8 @@ pub const GROUPS: &[Group] = &[
 pub const PRESETS: &[Group] = &[
     Group {
         id: "cursor",
-        name: "Cursor",
-        hint: "редактор Cursor (теперь называется Grok Build)",
+        name: "Grok Build",
+        hint: "редактор Grok Build (раньше Cursor)",
         domains: &[
             "cursor.sh", "cursor.com", "cursorapi.com", "cursor-cdn.com", "cursorvm.com", "cursorusercontent.com",
             "agent.cvm.dev",

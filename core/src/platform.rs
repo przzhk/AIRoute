@@ -18,19 +18,22 @@ pub struct KnownApp {
     /// Так же называется программа для командной строки: отличаем по файлам рядом с exe.
     pub cli_namesake: bool,
     pub stub: &'static str,
-    pub start_name: &'static str,
+    /// Начала имени в меню «Пуск» и в «Программы и компоненты»: сначала нынешнее, потом прежние.
+    pub start_names: &'static [&'static str],
     /// Части имени пакета Microsoft Store, где лежит логотип (по порядку).
     pub appx: &'static [&'static str],
 }
 
 /// claude.exe — это и Claude, и Claude Code, а Codex.exe — и старая программа Codex, и Codex CLI: их различает cli_namesake.
 pub const APPS: &[KnownApp] = &[
-    KnownApp { id: "claude", name: "Claude", exes: &["claude.exe"], cli_namesake: true, stub: r"%LOCALAPPDATA%\AnthropicClaude\claude.exe", start_name: "Claude", appx: &["Claude"] },
+    KnownApp { id: "claude", name: "Claude", exes: &["claude.exe"], cli_namesake: true, stub: r"%LOCALAPPDATA%\AnthropicClaude\claude.exe", start_names: &["Claude"], appx: &["Claude"] },
     // С июля 2026 ChatGPT и Codex — одно приложение «ChatGPT» (пакет OpenAI.Codex, процесс ChatGPT.exe).
     // Старая отдельная версия называется «ChatGPT Classic» (пакет OpenAI.ChatGPT-Desktop).
-    KnownApp { id: "chatgpt", name: "ChatGPT", exes: &["ChatGPT.exe", "ChatGPT Classic.exe", "Codex.exe"], cli_namesake: true, stub: "", start_name: "ChatGPT", appx: &["OpenAI.Codex", "OpenAI.ChatGPT"] },
-    KnownApp { id: "antigravity", name: "Antigravity", exes: &["Antigravity.exe"], cli_namesake: false, stub: r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe", start_name: "Antigravity", appx: &["Antigravity"] },
-    KnownApp { id: "cursor", name: "Cursor", exes: &["Cursor.exe"], cli_namesake: false, stub: r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe", start_name: "Cursor", appx: &["Cursor"] },
+    KnownApp { id: "chatgpt", name: "ChatGPT", exes: &["ChatGPT.exe", "ChatGPT Classic.exe", "Codex.exe"], cli_namesake: true, stub: "", start_names: &["ChatGPT"], appx: &["OpenAI.Codex", "OpenAI.ChatGPT"] },
+    KnownApp { id: "antigravity", name: "Antigravity", exes: &["Antigravity.exe"], cli_namesake: false, stub: r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe", start_names: &["Antigravity"], appx: &["Antigravity"] },
+    // Cursor с 30.11.2026 называется Grok Build. На диске всё по-старому (Cursor.exe, папка, запись об установке),
+    // новое имя только в «Пуске». Пакета в Store у него нет.
+    KnownApp { id: "cursor", name: "Grok Build", exes: &["Cursor.exe"], cli_namesake: false, stub: r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe", start_names: &["Grok Build", "Cursor"], appx: &[] },
 ];
 
 /// Переменные окружения пользователя как хранилище для учёта настроек.

@@ -75,10 +75,13 @@ fn start_apps() -> windows::core::Result<Vec<StartApp>> {
 }
 
 /// Пункт, имя которого начинается с названия программы: самый короткий («Claude», а не «Claude via Proxy»),
-/// из равных — первый по алфавиту.
-fn pick_start_app<'a>(apps: &'a [StartApp], start_name: &str) -> Option<&'a StartApp> {
-    let prefix = start_name.to_lowercase();
-    apps.iter().filter(|a| a.name.to_lowercase().starts_with(&prefix)).min_by_key(|a| (a.name.chars().count(), a.name.to_lowercase()))
+/// из равных — первый по алфавиту. Названия пробуются по порядку: прежнее — только когда нынешнего нет.
+fn pick_start_app<'a>(apps: &'a [StartApp], start_names: &[&str]) -> Option<&'a StartApp> {
+    start_names.iter().find_map(|start_name| {
+        let prefix = start_name.to_lowercase();
+        let named = |a: &&StartApp| a.name.to_lowercase().starts_with(&prefix) && !a.name.to_lowercase().ends_with(" cli");
+        apps.iter().filter(named).min_by_key(|a| (a.name.chars().count(), a.name.to_lowercase()))
+    })
 }
 
 /// Действие по умолчанию, как двойной щелчок. Вызывать в потоке с COM.
@@ -97,12 +100,12 @@ fn shell_open(target: &str) -> bool {
 }
 
 /// false — в «Пуске» программы нет или Windows не смогла её открыть.
-fn start_menu_launch(start_name: &str) -> bool {
+fn start_menu_launch(start_names: &[&str]) -> bool {
     // программу запустит Проводник со своими переменными: он должен успеть узнать об изменённых
     flush_env_notify(Duration::from_secs(3));
     let opened = on_com_thread(|| {
         let apps = start_apps().unwrap_or_default();
-        pick_start_app(&apps, start_name).is_some_and(|a| shell_open(&format!("shell:AppsFolder\\{}", a.id)))
+        pick_start_app(&apps, start_names).is_some_and(|a| shell_open(&format!("shell:AppsFolder\\{}", a.id)))
     });
     opened.unwrap_or(false)
 }
@@ -137,7 +140,7 @@ pub fn restart_app(id: &str) -> Result<String, String> {
     }
     std::thread::sleep(Duration::from_millis(1200));
     let direct = !path.is_empty() && !path.to_lowercase().contains("\\windowsapps\\") && spawn_detached(Path::new(&path));
-    if direct || start_menu_launch(app.start_name) {
+    if direct || start_menu_launch(app.start_names) {
         Ok(format!("{} перезапущена.", app.name))
     } else {
         Ok(format!("{} закрыта. Откройте её снова вручную.", app.name))
@@ -152,7 +155,7 @@ pub fn launch_app(id: &str) -> Result<String, String> {
     }
     let entries = entries();
     let direct = candidates(app, std::iter::empty(), &local_app_data(), &entries).filter_map(|p| launchable(&p)).any(|exe| spawn_detached(&exe));
-    if direct || start_menu_launch(app.start_name) {
+    if direct || start_menu_launch(app.start_names) {
         Ok(format!("{} запускается.", app.name))
     } else {
         Err(format!("{} не нашлась на этом компьютере.", app.name))
@@ -169,11 +172,17 @@ mod tests {
             .iter()
             .map(|n| StartApp { name: n.to_string(), id: format!("id of {n}") })
             .collect();
-        let pick = |n| pick_start_app(&apps, n).map(|a| a.id.as_str());
+        let pick = |n| pick_start_app(&apps, &[n]).map(|a| a.id.as_str());
         assert_eq!(pick("Claude"), Some("id of claude"));
         assert_eq!(pick("ChatGPT"), Some("id of ChatGPT"));
         assert_eq!(pick("Cursor"), Some("id of Cursor a"), "равные по длине: первый по алфавиту");
         assert_eq!(pick("Antigravity"), None);
+        // переименованный редактор: новое имя важнее прежнего, программа для терминала не в счёт
+        let entry = |n: &str| StartApp { name: n.to_string(), id: format!("id of {n}") };
+        let renamed = [entry("Cursor"), entry("Grok Build CLI"), entry("Grok Build")];
+        let both = ["Grok Build", "Cursor"];
+        assert_eq!(pick_start_app(&renamed, &both).map(|a| a.name.as_str()), Some("Grok Build"));
+        assert_eq!(pick_start_app(&renamed[..2], &both).map(|a| a.name.as_str()), Some("Cursor"));
     }
 
     /// Только чтение: печатает пункты «Пуска» и выбранные для известных программ, ничего не запуская.
@@ -186,7 +195,7 @@ mod tests {
                 println!("ENTRY\t{}\t{}", a.name, a.id);
             }
             for k in APPS {
-                println!("PICK {} => {:?}", k.start_name, pick_start_app(&apps, k.start_name).map(|a| (&a.name, &a.id)));
+                println!("PICK {:?} => {:?}", k.start_names, pick_start_app(&apps, k.start_names).map(|a| (&a.name, &a.id)));
             }
         })
         .unwrap();

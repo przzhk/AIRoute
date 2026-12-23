@@ -33,7 +33,7 @@ pub(crate) async fn get_app_icons(refresh: bool) -> HashMap<String, String> {
 
 fn load_app_icons(refresh: bool) -> HashMap<String, String> {
     use base64::Engine;
-    let dir = config::app_dir().join("icons-v2"); // v2: ChatGPT и Codex теперь одно приложение
+    let dir = config::app_dir().join("icons-v3"); // v3: прозрачный значок ChatGPT больше не берём
     let _ = std::fs::create_dir_all(&dir);
     let mut out = HashMap::new();
     for a in APPS {
