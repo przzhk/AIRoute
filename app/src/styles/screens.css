@@ -41,3 +41,21 @@
 
 @media (hover:hover) and (pointer:fine){ .px:not(.on) .node:hover{box-shadow:inset 0 0 0 3px var(--good)} }
 @media (prefers-reduced-motion:reduce){ .node{transition-property:background-color,box-shadow} .node:active{transform:none} }
+
+/* настройки */
+.settings .ph{margin-bottom:6px}
+.sec.first{margin-top:18px}
+.settings .row .d{max-width:62ch;text-wrap:pretty}
+.every{flex-wrap:wrap;row-gap:10px}
+.every .grow{flex-basis:100%}
+.every-pick{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.every-pick .num-in{width:5ch}
+.num-err{color:var(--danger);font-size:13px}
+.update{padding:12px 20px 14px;border-top:1px solid var(--line)}
+.update-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:34px}
+.update h3{font-size:14px;font-weight:650}
+.update p{color:var(--soft);font-size:13px}
+.update .notes{max-height:132px;overflow:hidden auto;margin-top:4px;max-width:66ch;white-space:pre-line;overflow-wrap:anywhere;user-select:text;scrollbar-width:thin}
+.update .progress{margin-top:8px}
+.update [role=status]{margin-top:10px}
+.source{padding:10px 20px 14px;border-top:1px solid var(--line);color:var(--faint);font-size:13px}
