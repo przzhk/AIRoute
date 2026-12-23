@@ -5,7 +5,7 @@ import { api } from "../ipc/api";
 import type { ConnLog, Stats } from "../ipc/types";
 import { fmtBytes } from "../lib/format";
 import { quietly } from "../lib/quietly";
-import type { Traffic } from "../lib/traffic";
+import type { Traffic } from "../lib/listTraffic";
 import { SiteTable } from "./Sites";
 
 function Journal({ log }: { log: ConnLog[] }) {

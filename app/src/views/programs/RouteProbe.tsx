@@ -5,7 +5,7 @@ import { api } from "../../ipc/api";
 import type { Group, Route, State } from "../../ipc/types";
 import { errText } from "../../lib/format";
 import { run } from "../../lib/run";
-import { covers, splitAddresses } from "../../lib/traffic";
+import { covers, splitAddresses } from "../../lib/listTraffic";
 import { routeAnswer } from "../../lib/verdict";
 
 type Seen = { q: string; route?: Route; error?: string };

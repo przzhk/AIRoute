@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { installBlock, toolVerdict } from "../src/lib/tools.ts";
-import { ownerOf, splitAddresses, splitTraffic } from "../src/lib/traffic.ts";
+import { ownerOf, splitAddresses, splitTraffic } from "../src/lib/listTraffic.ts";
 import { routeAnswer, shortList, verdict } from "../src/lib/verdict.ts";
 import { fmtWhen } from "../src/lib/when.ts";
 

@@ -9,7 +9,7 @@ import type { State } from "../ipc/types";
 import { isInstalled, isRouted } from "../lib/routing";
 import { setOption } from "../lib/run";
 import { TOOL_NAME, TOOL_OF } from "../lib/tools";
-import { splitAddresses, splitTraffic } from "../lib/traffic";
+import { splitAddresses, splitTraffic } from "../lib/listTraffic";
 import { shortList, verdict } from "../lib/verdict";
 import { useInstalls, type Job } from "../store/installs";
 import { refreshApps, useAppIcons, useInstalled } from "../store/native";
