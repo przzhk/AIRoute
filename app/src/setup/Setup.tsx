@@ -47,7 +47,7 @@ export default function Setup({ st, onClose }: { st: State; onClose: () => void 
     const mounted = useRef(false);
     useEffect(() => {
         if (!mounted.current) { mounted.current = true; return; }
-        box.current?.querySelector<HTMLElement>(`[data-step="${step}"] h1`)?.focus({ preventScroll: true });
+        box.current?.querySelector<HTMLElement>(`[data-step="${step}"] h1, [data-step="${step}"] [data-focus]`)?.focus({ preventScroll: true });
     }, [step]);
     const shift = still ? 0 : 24;
     const slide = {
@@ -69,7 +69,7 @@ export default function Setup({ st, onClose }: { st: State; onClose: () => void 
                     <motion.div key={step} data-step={step} className="setup-slide" custom={dir} variants={slide} initial="from" animate="here" exit="gone">
                         {step === 0 ? <ProxyStep {...p} />
                             : step === 1 ? <AppsStep {...p} />
-                            : <PowerStep st={st} back={back} fix={() => go(0)} done={onClose} />}
+                            : <PowerStep st={st} back={back} fix={() => go(0)} choose={() => go(1)} done={onClose} />}
                     </motion.div>
                 </AnimatePresence>
             </div>
