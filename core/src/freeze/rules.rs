@@ -95,21 +95,35 @@ fn name_matches(mask: &str, name: &str) -> bool {
     rest.ends_with(tail)
 }
 
-fn parts_match(mask: &[&str], path: &[&str]) -> bool {
+fn parts_match(mask: &[String], path: &[&str]) -> bool {
     match mask.first() {
         None => path.is_empty(),
         // `**` в конце — всё внутри папки, в середине — любое число папок, в том числе ни одной
-        Some(&"**") if mask.len() == 1 => !path.is_empty(),
-        Some(&"**") => (0..path.len()).any(|skip| parts_match(&mask[1..], &path[skip..])),
+        Some(first) if first == "**" && mask.len() == 1 => !path.is_empty(),
+        Some(first) if first == "**" => (0..path.len()).any(|skip| parts_match(&mask[1..], &path[skip..])),
         Some(first) => path.first().is_some_and(|name| name_matches(first, name)) && parts_match(&mask[1..], &path[1..]),
+    }
+}
+
+/// Маска, разобранная на имена один раз: правила проверяются на каждом процессе при каждом опросе.
+struct Mask(Vec<String>);
+
+impl Mask {
+    /// None — маска слишком широкая и не действует.
+    fn new(mask: &str) -> Option<Mask> {
+        let mask = normal(mask);
+        let parts: Vec<&str> = mask.split('\\').collect();
+        anchored(&parts).then(|| Mask(parts.into_iter().map(String::from).collect()))
+    }
+
+    fn matches(&self, path: &[&str]) -> bool {
+        parts_match(&self.0, path)
     }
 }
 
 /// Подходит ли путь (уже приведённый `normal`) под маску.
 pub fn matches(mask: &str, path: &str) -> bool {
-    let mask = normal(mask);
-    let mask: Vec<&str> = mask.split('\\').collect();
-    anchored(&mask) && parts_match(&mask, &path.split('\\').collect::<Vec<_>>())
+    Mask::new(mask).is_some_and(|m| m.matches(&path.split('\\').collect::<Vec<_>>()))
 }
 
 /// Аргументы командной строки по правилам Windows (как CommandLineToArgvW).
@@ -197,37 +211,51 @@ pub struct Picked {
     pub product: usize,
 }
 
-/// Правила вместе с тем, что не трогается никогда. `windows` — папка самой Windows.
-pub struct Judge<'a> {
-    rules: &'a Rules,
-    windows: String,
+/// Правила, разобранные для проверки, вместе с тем, что не трогается никогда.
+pub struct Judge {
+    /// По каждой программе: маски exe и маски скриптов.
+    products: Vec<(Vec<Mask>, Vec<Mask>)>,
+    /// Папки и файлы, внутри которых не трогается ничего: сама Windows и то, что назвали правила.
+    keep: Vec<String>,
 }
 
-impl<'a> Judge<'a> {
-    pub fn new(rules: &'a Rules, windows: &str) -> Judge<'a> {
-        Judge { rules, windows: normal(windows) }
+impl Judge {
+    pub fn new(rules: &Rules, windows: &str) -> Judge {
+        let compile = |masks: &[String]| masks.iter().filter_map(|m| Mask::new(m)).collect();
+        Judge {
+            products: rules.products.iter().map(|p| (compile(&p.images), compile(&p.scripts))).collect(),
+            keep: rules.keep.iter().map(String::as_str).chain([windows]).map(normal).filter(|k| !k.is_empty()).collect(),
+        }
     }
 
     fn forbidden(&self, image: &str) -> bool {
-        let inside = |dir: &str| !dir.is_empty() && image.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'));
-        image.is_empty() || NEVER.contains(&file_name(image)) || inside(&self.windows) || self.rules.keep.iter().any(|k| inside(&normal(k)))
+        let inside = |dir: &String| image.strip_prefix(dir.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'));
+        image.is_empty() || NEVER.contains(&file_name(image)) || self.keep.iter().any(inside)
     }
 
     /// Программа этого процесса по его собственным exe и командной строке, без оглядки на родителей.
-    /// Этим же проверяется открытый описатель перед самой заморозкой.
     pub fn own(&self, image: &str, command: Option<&str>) -> Option<usize> {
         let image = normal(image);
         if self.forbidden(&image) {
             return None;
         }
-        let by_image = self.rules.products.iter().position(|p| p.images.iter().any(|m| matches(m, &image)));
+        let path: Vec<&str> = image.split('\\').collect();
+        let by_image = self.products.iter().position(|(images, _)| images.iter().any(|m| m.matches(&path)));
         by_image.or_else(|| {
             if file_name(&image) != "node.exe" {
                 return None;
             }
             let script = normal(&node_script(command?)?);
-            self.rules.products.iter().position(|p| p.scripts.iter().any(|m| matches(m, &script)))
+            let path: Vec<&str> = script.split('\\').collect();
+            self.products.iter().position(|(_, scripts)| scripts.iter().any(|m| m.matches(&path)))
         })
+    }
+
+    /// Та же проверка по открытому описателю перед самой заморозкой: `image` прочитан с него.
+    /// Встроенный браузер принадлежит программе по родству, а оно установлено при выборе.
+    pub fn confirms(&self, product: usize, image: &str, command: Option<&str>) -> bool {
+        let path = normal(image);
+        self.own(image, command) == Some(product) || file_name(&path) == WEBVIEW && !self.forbidden(&path)
     }
 
     /// Встроенный браузер: его программа — у ближайшего предка, который сам не встроенный браузер.
@@ -357,6 +385,8 @@ mod tests {
         let mut wide = rules();
         wide.products.push(product("x", &[r"D:\Windows\System32\**", r"D:\u\AIRoute\**"]));
         let judge = Judge::new(&wide, r"D:\Windows");
+        assert!(judge.confirms(2, r"D:\u\Programs\cursor\a.exe", None) && !judge.confirms(0, r"D:\u\Programs\cursor\a.exe", None));
+        assert!(judge.confirms(0, r"D:\pf\msedgewebview2.exe", None) && !judge.confirms(0, r"D:\Windows\msedgewebview2.exe", None));
         assert_eq!(judge.own(r"D:\Windows\System32\notepad.exe", None), None, "часть Windows не трогается и по правилу");
         assert_eq!(judge.own(r"D:\u\AIRoute\tool.exe", None), None, "папка AIRoute не трогается и по правилу");
     }
