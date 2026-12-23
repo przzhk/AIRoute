@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { Button } from "../components/Button";
 import { I, Ico } from "../components/Ico";
+import { Panel } from "../components/Panel";
 import { ProxyFields } from "../components/ProxyFields";
 import { useProxyDraft } from "../components/useProxyDraft";
 import { api } from "../ipc/api";
@@ -14,12 +16,12 @@ const reason = (e: string) => capitalize(e.replace(/\s*\(os error \d+\)/g, "").t
 
 function SavedProxies({ proxies, onPick }: { proxies: ProxyView[]; onPick: (id: string) => void }) {
     return (
-        <div className="panel rows">
+        <Panel>
             {proxies.map((p) => (
                 <label key={p.id} className="row pick"><input type="radio" name="proxy" checked={p.active} onChange={() => onPick(p.id)} />
-                    <span className="grow"><span className="t">{p.name}</span><span className="d mono clip">{p.display}</span></span></label>
+                    <span className="grow"><span className="t clip">{p.name}</span><span className="d mono clip">{p.display}</span></span></label>
             ))}
-        </div>
+        </Panel>
     );
 }
 
@@ -43,6 +45,7 @@ export function ProxyStep({ st, next }: { st: State; next: () => void }) {
         if (id && r.state.active !== id) publish((await api.setActive(id)).state);
         return id;
     };
+
     const submit = async () => {
         if (busy || (adding && !draft.ok)) return;
         setBusy(true);
@@ -69,15 +72,14 @@ export function ProxyStep({ st, next }: { st: State; next: () => void }) {
                 ? "Скопируйте их из письма или личного кабинета сервиса, где вы взяли прокси. Можно вставить строку целиком."
                 : "Выберите один из сохранённых или добавьте новый."}
             actions={<>
-                {error && <button type="button" className="btn" onClick={next}>Продолжить без проверки</button>}
-                <button className="btn primary" disabled={busy || (adding && !draft.ok)}>
-                    {busy ? <><span className="spin" />Проверяю связь</> : error ? "Проверить ещё раз" : "Проверить и продолжить"}
-                </button>
+                {error && <Button variant="ghost" onClick={next}>Продолжить без проверки</Button>}
+                <Button type="submit" variant="primary" busy={busy} disabled={adding && !draft.ok}>{error ? "Проверить ещё раз" : "Проверить и продолжить"}</Button>
             </>}>
-            {adding ? <ProxyFields draft={draft} autoFocus /> : <SavedProxies proxies={st.proxies} onPick={pick} />}
+            {adding ? <Panel pad><ProxyFields draft={draft} autoFocus /></Panel> : <SavedProxies proxies={st.proxies} onPick={pick} />}
             {st.proxies.length > 0 && !mine.current && (
                 <button type="button" className="link" onClick={switchMode}>{adding ? "Выбрать из сохранённых" : "Добавить другой прокси"}</button>
             )}
+            {busy && <p className="hint" role="status">Проверяю связь с прокси…</p>}
             {error && <div className="callout" role="alert"><Ico d={I.alert} /><span><b>Прокси не отвечает.</b> {reason(error)} Проверьте адрес, логин и пароль.</span></div>}
         </Screen>
     );

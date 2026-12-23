@@ -59,7 +59,7 @@ export const stats = (now: number): Stats => ({
 
 export const checks = (result: string | null): CheckItem[] => [
     { id: "conn", name: "Прокси отвечает", status: result === "fail" ? "fail" : "ok", text: result === "fail" ? "Нет ответа за 10 секунд" : "Соединение есть", ms: result === "fail" ? null : 84 },
-    { id: "country", name: "Страна выхода", status: "ok", text: "Нидерланды", ms: null },
+    { id: "country", name: "Страна выхода", status: "ok", text: "NL", ms: null },
     { id: "claude", name: "Claude", status: result === "warn" ? "warn" : "ok", text: result === "warn" ? "Отвечает медленно" : "Открывается", ms: result === "warn" ? 940 : 130 },
     { id: "openai", name: "ChatGPT", status: "ok", text: "Открывается", ms: 164 },
 ];
