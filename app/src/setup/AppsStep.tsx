@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { AppIcon } from "../components/AppIcon";
+import { Button } from "../components/Button";
+import { Panel } from "../components/Panel";
 import { api } from "../ipc/api";
 import type { RouteOption, State } from "../ipc/types";
 import { isInstalled, isRouted, otherServices, ROUTE } from "../lib/routing";
@@ -7,6 +9,7 @@ import { toastError } from "../lib/run";
 import { publish } from "../store/appState";
 import { useAppIcons, useInstalled } from "../store/native";
 import { Screen } from "./Screen";
+import { ToolOffers } from "./ToolOffers";
 
 /** Отметки второго шага: что предлагает программа и что человек изменил. */
 function useChoice(st: State, installed: Record<string, boolean>) {
@@ -43,20 +46,21 @@ export function AppsStep({ st, next, back }: { st: State; next: () => void; back
         <Screen title="Что пустить через прокси" text="Отмеченные программы и их сайты в браузере пойдут через прокси. Всё остальное не изменится." onSubmit={submit} back={back}
             actions={<>
                 {!any && <span className="hint">Отметьте хотя бы одну программу</span>}
-                <button className="btn primary" disabled={busy || !any}>{busy && <span className="spin" />}Продолжить</button>
+                <Button type="submit" variant="primary" busy={busy} disabled={!any}>Продолжить</Button>
             </>}>
-            <div className="panel rows">
+            <Panel>
                 {st.apps.map((a) => (
                     <label key={a.id} className="row pick">
-                        <AppIcon id={a.id} icon={icons[a.id]} size={36} />
+                        <AppIcon id={a.id} icon={icons[a.id]} size={32} />
                         <span className="grow">
                             <span className="t">{a.name}</span>
-                            {known && <span className="d">{isInstalled(a, installed) ? "Есть на этом компьютере" : "Не установлена. Можно отметить заранее"}</span>}
+                            {known && <span className="d">{isInstalled(a, installed) ? "Есть на этом компьютере" : "Не установлен. Можно отметить заранее"}</span>}
                         </span>
                         <input type="checkbox" checked={on[ROUTE[a.id]]} onChange={() => flip(ROUTE[a.id])} />
                     </label>
                 ))}
-            </div>
+            </Panel>
+            <ToolOffers st={st} apps={st.apps.filter((a) => on[ROUTE[a.id]])} later="Установить можно на следующем шаге, когда заработает связь." />
             <h2 className="sec">Ещё сервисы</h2>
             <div className="chips">
                 {otherServices(st).map((p) => (

@@ -44,7 +44,6 @@
 
 /* страница */
 .page{flex:1;min-height:0;overflow:hidden auto;/* справа место уже отнимает полоса прокрутки (10px): вместе с отступом выходит столько же, сколько слева */padding:2px calc(var(--gutter) - 10px) var(--gutter) var(--gutter);scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--raised-2) transparent}
-.page.stack>.page{flex:none;overflow:visible;padding:0;margin-bottom:28px;scrollbar-gutter:auto}
 .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin:2px 4px 18px}
 .ph p,.start p,.lead{margin-top:6px;color:var(--soft);max-width:62ch;text-wrap:pretty}
 .sec{margin:26px 4px 10px}

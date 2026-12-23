@@ -25,6 +25,15 @@ export const PROXIES: ProxyView[] = [
 
 export const LONG_PROXIES: ProxyView[] = PROXIES.map((p, i) => i ? p : { ...p, name: "Амстердам, домашний сервер у брата (основной)", display: "very-long-subdomain.amsterdam-home.example.net:443" });
 
+/** Для проверки на прочность: 60 адресов в одной группе и сколько угодно прокси. */
+export const manyDomains = (groups: Group[]) => groups.map((g) => (g.id === "claude" || g.id === "other"
+    ? { ...g, domains: [...g.domains, ...Array.from({ length: 58 }, (_, i) => `${g.id}-long-subdomain-number-${i + 1}.example-content-delivery.com`)] }
+    : g));
+export const manyProxies = (n: number): ProxyView[] => Array.from({ length: n }, (_, i) => ({
+    id: `p${i + 1}`, name: i === 3 ? "Очень длинное название прокси, который купили для поездки и забыли переименовать" : `Сервер ${i + 1}`,
+    scheme: "socks5", display: `proxy-${i + 1}.example.net:1080`, active: i === 0,
+}));
+
 export const events = (now: number): LinkEvent[] => [
     { ts: now - 4 * 60_000, kind: "back", text: "Связь с прокси восстановлена" },
     { ts: now - 5 * 60_000, kind: "frozen", text: "Прокси не ответил, Claude и ChatGPT заморожены" },
@@ -53,7 +62,7 @@ export const stats = (now: number): Stats => ({
 
 export const checks = (result: string | null): CheckItem[] => [
     { id: "conn", name: "Прокси отвечает", status: result === "fail" ? "fail" : "ok", text: result === "fail" ? "Нет ответа за 10 секунд" : "Соединение есть", ms: result === "fail" ? null : 84 },
-    { id: "country", name: "Страна выхода", status: "ok", text: "Нидерланды", ms: null },
+    { id: "country", name: "Страна выхода", status: "ok", text: "NL", ms: null },
     { id: "claude", name: "Claude", status: result === "warn" ? "warn" : "ok", text: result === "warn" ? "Отвечает медленно" : "Открывается", ms: result === "warn" ? 940 : 130 },
     { id: "openai", name: "ChatGPT", status: "ok", text: "Открывается", ms: 164 },
 ];

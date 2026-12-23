@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { AppIcon } from "../components/AppIcon";
+import { Button } from "../components/Button";
 import { I, Ico } from "../components/Ico";
+import { Panel } from "../components/Panel";
 import { Row } from "../components/Row";
 import { api } from "../ipc/api";
 import type { AppView } from "../ipc/types";
@@ -26,22 +28,16 @@ export function RestartList({ apps, restarted, restart }: { apps: AppView[] } & 
         <>
             <h2 className="sec">Перезапустите открытые программы</h2>
             <p className="hint under">Они пойдут через прокси только после перезапуска. Сначала сохраните в них работу.</p>
-            <div className="panel rows">
+            <Panel>
                 {apps.map((a) => {
                     const state = restarted[a.id];
                     return (
-                        <Row key={a.id} lead={<AppIcon id={a.id} icon={icons[a.id]} size={32} />} title={a.name} desc={state === "done" && "Перезапущена"}>
-                            {state === "done"
-                                ? <Ico d={I.check} className="good" />
-                                : (
-                                    <button type="button" className="btn" disabled={state === "busy"} onClick={() => restart(a.id)}>
-                                        {state === "busy" && <span className="spin" />}Перезапустить
-                                    </button>
-                                )}
+                        <Row key={a.id} lead={<AppIcon id={a.id} icon={icons[a.id]} size={32} />} title={a.name} desc={state === "done" && "Перезапущен"}>
+                            {state === "done" ? <Ico d={I.check} className="good" /> : <Button busy={state === "busy"} onClick={() => restart(a.id)}>Перезапустить</Button>}
                         </Row>
                     );
                 })}
-            </div>
+            </Panel>
         </>
     );
 }

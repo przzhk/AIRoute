@@ -1,28 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 233" width="256" height="233"><g>
-        <rect fill="#000000" x="186.181818" y="0" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#F7D046" x="209.454545" y="0" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#000000" x="0" y="0" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#000000" x="0" y="46.5454545" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#000000" x="0" y="93.0909091" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#000000" x="0" y="139.636364" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#000000" x="0" y="186.181818" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#F7D046" x="23.2727273" y="0" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#F2A73B" x="209.454545" y="46.5454545" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#F2A73B" x="23.2727273" y="46.5454545" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#000000" x="139.636364" y="46.5454545" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#F2A73B" x="162.909091" y="46.5454545" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#F2A73B" x="69.8181818" y="46.5454545" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EE792F" x="116.363636" y="93.0909091" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EE792F" x="162.909091" y="93.0909091" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EE792F" x="69.8181818" y="93.0909091" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#000000" x="93.0909091" y="139.636364" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EB5829" x="116.363636" y="139.636364" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EE792F" x="209.454545" y="93.0909091" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EE792F" x="23.2727273" y="93.0909091" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#000000" x="186.181818" y="139.636364" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EB5829" x="209.454545" y="139.636364" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#000000" x="186.181818" y="186.181818" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EB5829" x="23.2727273" y="139.636364" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EA3326" x="209.454545" y="186.181818" width="46.5454545" height="46.5454545"></rect>
-        <rect fill="#EA3326" x="23.2727273" y="186.181818" width="46.5454545" height="46.5454545"></rect>
-    </g></svg>
+<svg viewBox="0 0 21 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M6 0H3V3H6V0Z" fill="#FFAF01"/>
+<path d="M6 9H3V12H6V9Z" fill="#E61300"/>
+<path d="M9 12H0V15H9V12Z" fill="#C4001D"/>
+<path d="M9 3H3V6H9V3Z" fill="#FF8204"/>
+<path d="M12 9H9V12H12V9Z" fill="#E61300"/>
+<path d="M18 6H3V9H18V6Z" fill="#FA500F"/>
+<path d="M18 3H12V6H18V3Z" fill="#FF8204"/>
+<path d="M18 0H15V3H18V0Z" fill="#FFAF01"/>
+<path d="M18 9H15V12H18V9Z" fill="#E61300"/>
+<path d="M21 12H12V15H21V12Z" fill="#C4001D"/>
+</svg>

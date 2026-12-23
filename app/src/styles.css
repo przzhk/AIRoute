@@ -1,5 +1,5 @@
 /* AIRoute 2.5, «Схема линий»: два цвета, толстые чернильные линии на поле ровного цвета; цвет поля — это состояние.
-   Здесь только порядок файлов: сначала переменные и основа, потом общие части, в конце то, что нужно прежним страницам. */
+   Здесь только порядок файлов: сначала переменные и основа, потом общие части, в конце страницы. */
 @import "./styles/fonts.css";
 @import "./styles/tokens.css";
 @import "./styles/base.css";
@@ -8,6 +8,9 @@
 @import "./styles/pill.css";
 @import "./styles/status.css";
 @import "./styles/field.css";
-@import "./styles/legacy.css";
+@import "./styles/parts.css";
+@import "./styles/programs.css";
+@import "./styles/screens.css";
+@import "./styles/setup.css";
 @import "./styles/shell.css";
 @import "./styles/home.css";

@@ -9,7 +9,6 @@ import Apps from "../views/Apps";
 import Home from "../views/home/Home";
 import Proxies from "../views/Proxies";
 import Settings from "../views/Settings";
-import Sites from "../views/Sites";
 import { Rail } from "./Rail";
 import type { Tab } from "./sections";
 import { Titlebar } from "./Titlebar";
@@ -21,8 +20,7 @@ function Page({ tab, st, go, openSetup }: { tab: Tab; st: State; go: (tab: Tab) 
     switch (tab) {
         case "home": return <Home st={st} go={go} openSetup={openSetup} />;
         case "proxies": return <Proxies st={st} />;
-        // пока две прежние страницы стоят одна под другой; их заменяет один раздел «Программы»
-        case "apps": return <div className="page stack"><Apps st={st} /><Sites st={st} /></div>;
+        case "apps": return <Apps st={st} />;
         case "settings": return <Settings st={st} openSetup={openSetup} />;
     }
 }

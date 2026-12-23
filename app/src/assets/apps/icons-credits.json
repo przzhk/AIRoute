@@ -12,6 +12,19 @@
     "markUrl": "https://antigravity.google"
   },
   {
+    "file": "chatgpt.png",
+    "icon": "app:ChatGPT.app",
+    "name": "ChatGPT",
+    "kind": "colour",
+    "source": "ChatGPT-darwin-arm64-26.1218.51550, cropped to the tile",
+    "author": "OpenAI",
+    "licence": "trademark, used to identify the product",
+    "url": "https://persistent.oaistatic.com/codex-app-prod/appcast.xml",
+    "trademark": true,
+    "markUrl": "https://openai.com/brand/",
+    "note": "cropped to the tile (box 100..924), resized to 128 px"
+  },
+  {
     "file": "claude.svg",
     "icon": "logos:claude-icon",
     "name": "Claude",
@@ -22,18 +35,6 @@
     "url": "https://github.com/gilbarbara/logos",
     "trademark": true,
     "markUrl": "https://claude.ai/"
-  },
-  {
-    "file": "cursor.svg",
-    "icon": "logos:cursor-icon",
-    "name": "Cursor",
-    "kind": "colour",
-    "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
-    "author": "Gil Barbara",
-    "licence": "CC0-1.0",
-    "url": "https://github.com/gilbarbara/logos",
-    "trademark": true,
-    "markUrl": "https://cursor.com/"
   },
   {
     "file": "elevenlabs.svg",
@@ -61,15 +62,29 @@
   },
   {
     "file": "github-copilot.svg",
-    "icon": "logos:github-copilot",
+    "icon": "octicon:mark-github",
     "name": "GitHub Copilot",
-    "kind": "colour",
-    "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
-    "author": "Gil Barbara",
-    "licence": "CC0-1.0",
-    "url": "https://github.com/gilbarbara/logos",
+    "kind": "mono",
+    "source": "primer/octicons icons/mark-github-24.svg",
+    "author": "GitHub",
+    "licence": "code MIT, logo trademark",
+    "url": "https://raw.githubusercontent.com/primer/octicons/main/icons/mark-github-24.svg",
     "trademark": true,
-    "markUrl": "https://copilot.github.com/"
+    "markUrl": "https://brand.github.com/brand-identity/copilot",
+    "note": "GitHub shows Copilot with the Invertocat"
+  },
+  {
+    "file": "grok-build.png",
+    "icon": "app:Cursor.exe",
+    "name": "Grok Build",
+    "kind": "colour",
+    "source": "GrokBuildUserSetup-x64-3.36.4.exe",
+    "author": "Anysphere / SpaceXSI",
+    "licence": "trademark, used to identify the product",
+    "url": "https://grok.com/product/download",
+    "trademark": true,
+    "markUrl": "https://cursor.com/brand",
+    "note": "icon of Cursor.exe, resized from 256 to 128 px"
   },
   {
     "file": "grok.svg",
@@ -97,15 +112,15 @@
   },
   {
     "file": "mistral.svg",
-    "icon": "logos:mistral-ai-icon",
+    "icon": "brand:mistral-m",
     "name": "Mistral AI",
     "kind": "colour",
-    "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
-    "author": "Gil Barbara",
-    "licence": "CC0-1.0",
-    "url": "https://github.com/gilbarbara/logos",
+    "source": "inline SVG on mistral.ai/brand, 2026-12",
+    "author": "Mistral AI",
+    "licence": "property of Mistral, not to be modified",
+    "url": "https://mistral.ai/brand",
     "trademark": true,
-    "markUrl": "https://mistral.ai/"
+    "markUrl": "https://mistral.ai/brand"
   },
   {
     "file": "notion.svg",
@@ -136,24 +151,13 @@
     "icon": "logos:perplexity-icon",
     "name": "perplexity",
     "kind": "colour",
-    "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
+    "source": "gilbarbara/logos with fill-rule=evenodd added",
     "author": "Gil Barbara",
     "licence": "CC0-1.0",
     "url": "https://github.com/gilbarbara/logos",
     "trademark": true,
-    "markUrl": "https://www.perplexity.ai/"
-  },
-  {
-    "file": "suno.svg",
-    "icon": "si:suno",
-    "name": "Suno",
-    "kind": "mono",
-    "source": "simple-icons@16.30.0",
-    "author": "Simple Icons Collaborators",
-    "licence": "CC0-1.0",
-    "url": "https://github.com/simple-icons/simple-icons",
-    "trademark": true,
-    "colour": "one-colour fallback in the brand hex"
+    "markUrl": "https://www.perplexity.ai/",
+    "note": "without fill-rule one half of the mark was filled"
   },
   {
     "file": "spotify.svg",
@@ -166,5 +170,18 @@
     "url": "https://github.com/gilbarbara/logos",
     "trademark": true,
     "markUrl": "https://www.spotify.com/"
+  },
+  {
+    "file": "suno.png",
+    "icon": "favicon:suno.com",
+    "name": "Suno",
+    "kind": "colour",
+    "source": "https://cdn-o.suno.com/favicon-512x512.png",
+    "author": "Suno",
+    "licence": "trademark, used to identify the product",
+    "url": "https://cdn-o.suno.com/favicon-512x512.png",
+    "trademark": true,
+    "markUrl": "https://suno.com/",
+    "note": "resized from 512 to 128 px"
   }
 ]

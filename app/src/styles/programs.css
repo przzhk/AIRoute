@@ -1,0 +1,95 @@
+/* значки программ: настоящий из exe как есть, готовая плитка или диск во весь размер, прочие знаки на белой подложке */
+.app-ico{display:grid;place-items:center;flex:none}
+.app-ico img{width:100%;height:100%;object-fit:contain}
+.app-ico.none{border-radius:24%;background:var(--raised);color:var(--soft)}
+.app-ico.none .ico{width:52%;height:52%}
+.app-ico.plate{border-radius:24%;background:#fff;box-shadow:inset 0 0 0 1px rgba(20,22,18,.1)}
+.app-ico.plate img{width:64%;height:64%}
+.app-ico.tile img{border-radius:22.5%;box-shadow:0 0 0 1px rgba(128,134,118,.34)}
+.app-ico.disc img{border-radius:50%}
+
+/* «Куда идёт адрес?» */
+.probe{margin-bottom:14px}
+.probe-field{position:relative;display:block}
+.probe-field .ico{position:absolute;left:15px;top:14px;width:18px;height:18px;color:var(--faint);pointer-events:none}
+.probe-field .input{height:46px;padding-left:44px;border-radius:14px;background:var(--surface);font-size:14.5px}
+.probe-answer{display:grid;justify-items:start;gap:3px;padding:12px 16px 2px;transition:opacity var(--t-quick) var(--ease-out),transform var(--t-quick) var(--ease-out)}
+@starting-style{.probe-answer{opacity:0;transform:translateY(-4px)}}
+.probe-answer p{max-width:100%;text-wrap:pretty}
+.probe-answer p:first-child{display:flex;align-items:baseline;gap:10px;min-width:0}
+.probe-answer .st{flex:none;font-size:15px;font-weight:700}
+.probe-host{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft)}
+.probe-answer .why{color:var(--soft);font-size:13px}
+.probe-answer .btn{margin-top:6px}
+
+.st-frost{color:var(--frost)}
+:root[data-theme="light"] .st-frost{color:var(--frost-ink)}
+.st-warn{color:var(--warn)}.st-good{color:var(--good)}.st-danger{color:var(--danger)}
+
+/* список: подписи колонок один раз сверху, дальше строки */
+.dest-cols{display:flex;align-items:center;gap:14px;padding:12px 20px 2px;color:var(--faint);font-size:12px;font-weight:600;white-space:nowrap}
+.dest-cols span:first-child{flex:1}
+.dest-cols span:nth-child(2){width:72px;text-align:right}
+.dest-cols span:nth-child(3){width:86px;text-align:right}
+.panel>.dest-cols+.disc .disc-btn::after{border-radius:0}
+.dest .disc-head{min-height:64px}
+.dest .disc-head .t{display:block;min-width:0}
+.dest .disc-head .d{overflow-wrap:anywhere}
+.dest .disc-head .d .st{font-size:13px;white-space:normal}
+.dest .note{color:var(--faint)}
+.dest .disc-btn{min-width:0}
+.dest-ico{position:relative;display:flex;flex:none;pointer-events:none}
+.dest-ico.absent .app-ico{opacity:.45}
+.frost-mark{position:absolute;right:-5px;bottom:-5px;display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--frost);color:var(--frost-ink);box-shadow:0 0 0 2px var(--surface)}
+.frost-mark .ico{width:12px;height:12px;stroke-width:2.4}
+.dest-traffic{width:72px;flex:none;text-align:right;color:var(--soft);font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}
+.compact .dest .disc-head{min-height:52px;padding-top:8px;padding-bottom:8px}
+
+/* раскрытая строка: всё под названием, части разделены воздухом */
+.dest .disc-body{padding:0 20px 18px 74px}
+.compact .dest .disc-body{padding-left:62px}
+.dest-body{display:grid;gap:18px;min-width:0;padding-top:6px}
+.dest-body>*{min-width:0}
+.about{color:var(--soft);font-size:13px}
+.block-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:28px;margin-bottom:3px}
+.block-head h3,.rest-title{font-size:13px;font-weight:650}
+.block p{color:var(--soft);font-size:13px;max-width:62ch;text-wrap:pretty}
+.block p .st{font-size:13px}
+.block .progress{margin-top:8px}
+.num-val{margin-left:8px;color:var(--text);font-variant-numeric:tabular-nums}
+.domains{display:flex;flex-wrap:wrap;gap:3px 14px;color:var(--soft);user-select:text}
+.domains li{overflow-wrap:anywhere;font-size:12.5px}
+.block>.link,.dest-body .sites+.link,.pad .sites+.link{margin-top:6px;font-size:13px}
+
+/* таблицы сайтов и журнал */
+.sites{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px}
+.sites th{padding:0 0 5px;text-align:left;font-size:12px;font-weight:600;color:var(--faint)}
+.sites td{padding:6px 12px 6px 0;border-top:1px solid var(--line);vertical-align:top;font-variant-numeric:tabular-nums}
+.sites .n{width:92px;padding-right:0;text-align:right;white-space:nowrap}
+.sites .host{display:flex;align-items:baseline;gap:10px;min-width:0}
+.sites .host .mono{min-width:0;user-select:text}
+.sites .host .bad{flex:none;font-size:12px}
+.sites .bar{display:block;height:3px;margin-top:4px;border-radius:3px;background:var(--control);transform-origin:left}
+.sites.journal{margin-top:10px}
+.sites.journal th:first-child{width:74px}
+.sites.journal th:nth-child(3){width:128px}
+.sites.journal .n{width:74px}
+
+.own-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px}
+.own-foot p{font-size:13px;min-width:0;overflow-wrap:anywhere}
+.pad form+.sites,.pad>form~.sites{margin-top:16px}
+
+.totals{display:flex;flex-wrap:wrap;gap:10px 34px;margin-bottom:14px}
+.totals dt{color:var(--soft);font-size:13px}
+.totals dd{font-size:19px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.rest-title{margin:4px 0 8px}
+.pad>.sites+.link{display:block;width:fit-content;margin-bottom:14px}
+
+.ways{margin-top:26px}
+.ways .disc-body{padding:0 0 6px}
+.ways .disc-body .row{border-top:1px solid var(--line)}
+
+@media (prefers-reduced-motion:reduce){
+  .probe-answer{transition-property:opacity}
+  @starting-style{.probe-answer{transform:none}}
+}

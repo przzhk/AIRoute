@@ -131,7 +131,7 @@ pub fn restart_app(id: &str) -> Result<String, String> {
     let app = known_app(id)?;
     let pids = Snapshot::take().of(app);
     if pids.is_empty() {
-        return Ok(format!("{} не запущена. Откройте её — она сразу пойдёт через прокси.", app.name));
+        return Ok(format!("{} не запущен. Откройте его — он сразу пойдёт через прокси.", app.name));
     }
     let path = relaunch_path(app, &pids);
     kill(&pids);
@@ -141,9 +141,9 @@ pub fn restart_app(id: &str) -> Result<String, String> {
     std::thread::sleep(Duration::from_millis(1200));
     let direct = !path.is_empty() && !path.to_lowercase().contains("\\windowsapps\\") && spawn_detached(Path::new(&path));
     if direct || start_menu_launch(app.start_names) {
-        Ok(format!("{} перезапущена.", app.name))
+        Ok(format!("{} перезапущен.", app.name))
     } else {
-        Ok(format!("{} закрыта. Откройте её снова вручную.", app.name))
+        Ok(format!("{} закрыт. Откройте его снова вручную.", app.name))
     }
 }
 
@@ -161,7 +161,7 @@ pub fn close_app(id: &str) -> Result<(), String> {
 pub fn launch_app(id: &str) -> Result<String, String> {
     let app = known_app(id)?;
     if Snapshot::take().runs(app) {
-        return Ok(format!("{} уже запущена.", app.name));
+        return Ok(format!("{} уже запущен.", app.name));
     }
     let entries = entries();
     let direct = candidates(app, std::iter::empty(), &local_app_data(), &entries).filter_map(|p| launchable(&p)).any(|exe| spawn_detached(&exe));

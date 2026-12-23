@@ -3,6 +3,7 @@
 // /?demo=reconnecting&theme=light&view=apps&rail=open&update=2.5.1
 // Ещё: apps=claude,chatgpt · running= · routed= · tools=claudeCode,codexCli · long=1 · noproxy=1 · setup=1 ·
 // released=1 · freeze=0 · protect=0 · backup=1 · relay=1 · checks=warn|fail · live=1 · #mini
+// fail=1 (установка не удаётся) · many=1 (60 адресов в группе) · proxies=12 · notraffic=1
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { LinkPhase, Options, Result, State, ToolId } from "../ipc/types";
@@ -10,6 +11,17 @@ import { checks, events, latency, stats } from "./data";
 import { APP_IDS, scenario, withPhase } from "./scenario";
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+const NOTES = [
+    "## Что нового",
+    "- Защита от утечки: без прокси сервисы ИИ не выходят в сеть напрямую",
+    "- Программы замирают при обрыве и продолжают с того же места",
+    "- Claude Code и Codex CLI ставятся прямо из AIRoute",
+    "- Новый вид: схема линий на главной и в мини-окне",
+    "- Свой промежуток проверки, от минуты до суток",
+    "- Адреса и трафик переехали в «Программы»",
+    "- Исправлены значки Grok Build и ChatGPT",
+].join("\n");
 
 export function installDemo() {
     const params = new URLSearchParams(location.search);
@@ -57,6 +69,7 @@ export function installDemo() {
             await wait(ms);
         };
         await stage("prepare", null, 700);
+        if (params.has("fail")) throw "Не получилось скачать: сервер не ответил.";
         for (let p = 0; p <= 100; p += 10) await stage("download", p, 180);
         await stage("install", null, 1200);
         await stage("connect", null, 500);
@@ -67,9 +80,12 @@ export function installDemo() {
     const routeOf = (address: string) => {
         const host = address.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").split(/[/?#:]/)[0];
         if (!/^[a-zа-я0-9-]+(\.[a-zа-я0-9-]+)+$/.test(host)) throw "Это не похоже на адрес сайта";
-        const group = state.groups.find((g) => g.domains.some((d) => host === d || host.endsWith("." + d)));
-        const routed = !!group && !!state.groupsOn[group.id] && state.on;
-        return { host, group: group?.name ?? null, route: !routed ? "direct" : state.link.phase === "online" ? "proxy" : "blocked" };
+        // как в программе: ответ по спискам (id списка), без учёта главного выключателя и связи
+        const list = [...state.groups.filter((g) => state.groupsOn[g.id]), ...state.presets.filter((p) => state.presetsOn[p.id])]
+            .find((g) => g.domains.some((d) => host === d || host.endsWith("." + d)));
+        const own = state.extraDomains.split("\n").includes(host);
+        const tracker = host.startsWith("a.") && !!list;
+        return { host, group: list?.id ?? null, route: tracker ? "blocked" : list || own ? "proxy" : "direct" };
     };
 
     const commands: Record<string, (a: any) => unknown> = {
@@ -83,7 +99,7 @@ export function installDemo() {
             return latency(now).flatMap(([ts, ms]): [number, number | null][] => (ts < since ? [[ts, ms]] : lost ? [[ts, null]] : []));
         },
         get_events: () => events(Date.now()),
-        get_stats: () => stats(Date.now()),
+        get_stats: () => (params.has("notraffic") ? { active: 0, total_up: 0, total_down: 0, hosts: [], log: [] } : stats(Date.now())),
         // настоящих значков в обычном браузере нет; скрипт снимков может подложить свои в window.__icons
         get_app_icons: () => (window as unknown as { __icons?: Record<string, string> }).__icons ?? {},
         get_installed_apps: () => start.installed,
@@ -114,7 +130,12 @@ export function installDemo() {
             if (proxies[j]) [proxies[i], proxies[j]] = [proxies[j], proxies[i]];
             return result({ proxies });
         },
-        set_extra_domains: (a) => result({ extraDomains: a.text }, ["Список сохранён"]),
+        set_extra_domains: (a) => {
+            const all = String(a.text).split(/[\s,;]+/).filter(Boolean);
+            const good = all.filter((x) => x.includes("."));
+            const bad = all.filter((x) => !x.includes("."));
+            return result({ extraDomains: good.join("\n") }, bad.length ? [`Пропустил, не похоже на адрес: ${bad.join(", ")}`] : []);
+        },
         turn_off: () => { power(false); return result(); },
         retry_link: () => { phase("checking"); wait(1200).then(() => phase("online")); },
         close_apps: (a) => {
@@ -127,20 +148,26 @@ export function installDemo() {
         install_tool: (a) => install(a.tool),
         cancel_install: (a) => { installs.set(a.tool, true); },
         check_update: () => wait(700).then(() => {
+            if (params.get("updatefail") === "check") throw "Не получилось связаться с GitHub. Проверьте интернет и прокси.";
             next({ lastUpdateCheck: Date.now() });
             send();
             const version = params.get("update");
-            return version ? { available: true, version, notes: "Защита от утечки и новый вид." } : { available: false };
+            return version ? { available: true, version, notes: NOTES } : { available: false };
         }),
         install_update: async () => {
-            for (let p = 0; p <= 100; p += 5) { await emit("update_progress", { percent: p }); await wait(120); }
+            for (let p = 0; p <= 100; p += 5) {
+                // nosize=1: сервер не назвал размер; updatefail=install: обрыв на середине
+                await emit("update_progress", { percent: params.has("nosize") ? null : p });
+                await wait(120);
+                if (p === 40 && params.get("updatefail") === "install") throw "Соединение оборвалось во время загрузки.";
+            }
         },
-        restart_app: (a) => wait(800).then(() => `${state.apps.find((x) => x.id === a.id)?.name} перезапущена`),
+        restart_app: (a) => wait(800).then(() => `${state.apps.find((x) => x.id === a.id)?.name} перезапущен.`),
         launch_app: (a) => wait(800).then(() => {
             running.add(a.id);
             next({ apps: state.apps.map((x) => ({ ...x, running: running.has(x.id) })) });
             send();
-            return `${state.apps.find((x) => x.id === a.id)?.name} запущена`;
+            return `${state.apps.find((x) => x.id === a.id)?.name} запущен.`;
         }),
         export_settings: () => "Настройки сохранены",
         import_settings: () => result({}, ["Настройки загружены"]),
@@ -151,7 +178,7 @@ export function installDemo() {
     // остальное (окно, диалоги, журнал ошибок) молча ничего не делает
     mockIPC((cmd, args) => commands[cmd]?.(args), { shouldMockEvents: true });
 
-    if (params.has("update")) wait(300).then(() => emit("update", { version: params.get("update"), notes: null }));
+    if (params.has("update")) wait(300).then(() => emit("update", { version: params.get("update"), notes: NOTES }));
     if (params.has("live")) {
         setInterval(() => {
             const [ts, ms] = latency(Date.now()).slice(-1)[0];

@@ -1,0 +1,105 @@
+/* «Прокси» и «Настройки» */
+.ph>div:first-child{min-width:0}
+.ph-btns{display:flex;flex:none;gap:8px}
+
+/* прокси по порядку: номера на одной линии, рабочий залит цветом своего состояния */
+.chain{padding-top:6px}
+.px{position:relative;display:flex;align-items:center;gap:14px;min-height:64px;padding:9px 14px 9px 20px}
+.px::before{content:"";position:absolute;left:33px;top:0;bottom:0;width:4px;background:var(--line-2)}
+.px:first-child::before{top:50%}.px:last-child::before{bottom:50%}.px:only-child::before,.chain.solo .px::before{display:none}
+.px+.px::after{content:"";position:absolute;left:64px;right:0;top:0;border-top:1px solid var(--line)}
+.px .node{position:relative;z-index:1;display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 3px var(--line-2);
+  font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;transition:transform var(--t-press) var(--ease-out),background-color var(--t-quick) ease,box-shadow var(--t-quick) ease}
+.px .node:active{transform:scale(.94)}
+.px.on .node{background:var(--rest);color:var(--rest-ink);box-shadow:inset 0 0 0 3px var(--control);cursor:default}
+.px.on.online .node{background:var(--lime);color:var(--ink);box-shadow:inset 0 0 0 3px var(--ink)}
+.px.on.reconnecting .node,.px.on.offline .node{background:var(--amber);color:var(--ink);box-shadow:inset 0 0 0 3px var(--ink)}
+.px.on.blocked .node{background:var(--coral);color:var(--ink);box-shadow:inset 0 0 0 3px var(--ink)}
+.px-name{display:flex;align-items:baseline;gap:10px;min-width:0;font-weight:600}
+/* название и адрес переносятся, а не обрываются: по началу два прокси часто не различить, а порт стоит в конце */
+.px-title,.px-addr{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;min-width:0;overflow-wrap:anywhere}
+.px-addr{-webkit-line-clamp:3}
+.px-role{flex:none;color:var(--faint);font-size:12.5px;font-weight:600}
+.px.on .px-role{color:var(--text)}
+.px-addr{color:var(--soft);font-size:12.5px;user-select:text}
+.px-state{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:2px;color:var(--soft);font-size:13px}
+.px-state.warn{color:var(--warn)}
+.px-note{flex-basis:100%}
+.px .input{height:32px;margin-bottom:2px}
+.pping{flex:none;width:62px;text-align:right;color:var(--soft);font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.px .icons{flex:none;gap:0}
+.px .ib{width:30px}
+.chain+.row{border-top:1px solid var(--line)}
+
+/* поля нового прокси */
+.pf-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.pf-grid .wide{grid-column:1/-1}.pf-grid .host{grid-column:span 3}.pf-grid .half{grid-column:span 2}
+.pf-note{display:flex;justify-content:space-between;gap:16px;margin-top:9px;font-size:13px;color:var(--soft)}
+.pf-note>span{display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+.pf-note .good{color:var(--good)}.pf-note .bad{color:var(--danger)}
+.pf-note .link{flex:none;align-self:flex-start}
+.addrow{display:flex;align-items:flex-end;gap:12px;margin-top:14px}
+.addrow .btn{height:38px}
+
+@media (hover:hover) and (pointer:fine){ .px:not(.on) .node:hover{box-shadow:inset 0 0 0 3px var(--good)} }
+@media (prefers-reduced-motion:reduce){ .px .node{transition-property:background-color,box-shadow} .px .node:active{transform:none} }
+
+/* настройки */
+.settings .ph{margin-bottom:6px}
+.sec.first{margin-top:18px}
+.settings .row .d{max-width:62ch;text-wrap:pretty}
+.every{flex-wrap:wrap;row-gap:10px}
+.every .grow{flex-basis:100%}
+.every-pick{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.every-pick .num-in{width:5ch}
+.num-err{color:var(--danger);font-size:13px}
+/* обновления: две версии как станции на линии; найденная заливает панель цветом, как включение на главной */
+.upd{--wire:var(--raised-2);--fill:var(--lime);position:relative;isolation:isolate;overflow:hidden;padding:20px 20px 12px;transition:color 200ms ease}
+.upd::before{content:"";position:absolute;inset:0;z-index:-1;background:var(--fill);clip-path:circle(0 at calc(100% - 32px) 32px);
+  transition:clip-path var(--t-drain) var(--ease-out),background-color var(--t-danger) ease}
+.upd[data-look=new],.upd[data-look=warn]{--wire:rgb(20 26 2 / .22);color:var(--ink)}
+.upd[data-look=warn]{--fill:var(--amber)}
+.upd[data-look=new]::before,.upd[data-look=warn]::before{clip-path:circle(150% at calc(100% - 32px) 32px);transition-duration:var(--t-flood),var(--t-danger)}
+.upd-map{display:flex;align-items:center}
+.upd .node{flex:none;width:24px;height:24px;border-radius:50%;box-shadow:inset 0 0 0 5px var(--good)}
+.upd .node.have{background:var(--good)}
+.upd[data-look=plain][data-step=uncheckable] .node.have{box-shadow:inset 0 0 0 5px var(--warn);background:none}
+.upd:is([data-look=new],[data-look=warn]) .node{background:var(--fill);box-shadow:inset 0 0 0 5px var(--ink)}
+.upd:is([data-look=new],[data-look=warn]) .node.have,.upd .node.next[data-on]{background:var(--ink)}
+.upd-track{position:relative;flex:1;height:var(--line-w);background:var(--wire)}
+.upd-track .fill{position:absolute;inset:0;background:var(--ink);transform-origin:left;transition:transform 200ms linear}
+.upd-track .run{position:absolute;left:0;top:50%;width:calc(100% - 30px);height:0;animation:upd-run 900ms var(--ease-in-out) infinite}
+.upd-track .run i{position:absolute;left:0;top:-6px;width:30px;height:12px;border-radius:6px;background:var(--good)}
+.upd:is([data-look=new],[data-look=warn]) .run i{background:var(--ink)}
+@keyframes upd-run{from{transform:translateX(0);opacity:0}15%,85%{opacity:1}to{transform:translateX(100%);opacity:0}}
+/* обрыв: от линии остаются два конца */
+.upd-track[data-broken]{background:linear-gradient(90deg,var(--wire) calc(50% - 14px),transparent 0 calc(50% + 14px),var(--wire) 0)}
+.upd[data-step=uncheckable] .upd-track[data-broken]{background:linear-gradient(90deg,var(--warn) calc(50% - 14px),transparent 0 calc(50% + 14px),var(--warn) 0)}
+.upd[data-step=failed] .upd-track[data-broken]{background:linear-gradient(90deg,var(--ink) calc(50% - 14px),transparent 0 calc(50% + 14px),var(--ink) 0)}
+.upd-map .btn{margin-left:14px}
+.upd-versions{display:flex;align-items:flex-start;justify-content:space-between;margin-top:8px}
+.upd-versions>span:last-child{text-align:right}
+.upd-versions b,.upd-now{display:block;font-size:24px;line-height:30px;font-weight:750;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.upd-versions small{display:block;font-size:12.5px;font-weight:600;opacity:.75}
+.upd-say{display:flex;align-items:flex-start;gap:20px;margin-top:10px}
+.upd[data-look=plain] .upd-say{min-height:44px}
+.upd-say h3{font-size:15px;font-weight:700}
+.upd-say .upd-now+[role=status]{padding-top:4px}
+.upd-say p{margin-top:2px;max-width:62ch;font-size:13px;color:var(--soft);overflow-wrap:anywhere;text-wrap:pretty}
+.upd:is([data-look=new],[data-look=warn]) .upd-say p{color:inherit}
+.upd-notes{margin-top:8px;max-width:66ch;font-size:13.5px;user-select:text}
+.upd-notes li{position:relative;padding:2px 0 2px 16px;overflow-wrap:anywhere}
+.upd-notes li::before{content:"";position:absolute;left:1px;top:9px;width:6px;height:6px;border-radius:50%;background:currentColor}
+.upd .link{margin-top:4px;color:inherit;font-size:13px}
+.upd .btn.upd-go{display:flex;margin-top:14px;height:38px;padding:0 22px;background:var(--ink);color:#fff}
+.upd :focus-visible{outline-color:currentColor}
+.upd .source{margin-top:12px;font-size:12px;color:var(--faint)}
+.upd:is([data-look=new],[data-look=warn]) .source{color:inherit;opacity:.72}
+@media (hover:hover) and (pointer:fine){ .upd .btn.upd-go:hover:not(:disabled){background:#2a3506} }
+@media (prefers-reduced-motion:reduce){
+  .upd::before{clip-path:none;opacity:0;transition:opacity 200ms ease,background-color 200ms ease}
+  .upd[data-look=new]::before,.upd[data-look=warn]::before{clip-path:none;opacity:1}
+  .upd-track .fill{transition:none}
+  .upd-track .run{animation:none}
+  .upd-track .run i{display:none}
+}

@@ -60,3 +60,8 @@
 [data-window=mini] .sheet h2{font-size:15px;margin-bottom:4px}
 [data-window=mini] .sheet .btns{flex-direction:column-reverse;align-items:stretch;gap:5px;margin-top:8px}
 [data-window=mini] .sheet .btn{height:30px}
+
+/* ещё нет ни одного прокси */
+.start{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:0 64px 60px}
+.start h1{font-size:34px;letter-spacing:-.03em}
+.start p{margin-top:12px;font-size:15px;max-width:56ch}
