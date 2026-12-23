@@ -1,0 +1,43 @@
+/* «Прокси» и «Настройки» */
+.ph>div:first-child{min-width:0}
+.ph-btns{display:flex;flex:none;gap:8px}
+
+/* прокси по порядку: номера на одной линии, рабочий залит цветом своего состояния */
+.chain{padding-top:6px}
+.px{position:relative;display:flex;align-items:center;gap:14px;min-height:64px;padding:9px 14px 9px 20px}
+.px::before{content:"";position:absolute;left:33px;top:0;bottom:0;width:4px;background:var(--line-2)}
+.px:first-child::before{top:50%}.px:last-child::before{bottom:50%}.px:only-child::before,.chain.solo .px::before{display:none}
+.px+.px::after{content:"";position:absolute;left:64px;right:0;top:0;border-top:1px solid var(--line)}
+.node{position:relative;z-index:1;display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 3px var(--line-2);
+  font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;transition:transform var(--t-press) var(--ease-out),background-color var(--t-quick) ease,box-shadow var(--t-quick) ease}
+.node:active{transform:scale(.94)}
+.px.on .node{background:var(--rest);color:var(--rest-ink);box-shadow:inset 0 0 0 3px var(--control);cursor:default}
+.px.on.online .node{background:var(--lime);color:var(--ink);box-shadow:inset 0 0 0 3px var(--ink)}
+.px.on.reconnecting .node,.px.on.offline .node{background:var(--amber);color:var(--ink);box-shadow:inset 0 0 0 3px var(--ink)}
+.px.on.blocked .node{background:var(--coral);color:var(--ink);box-shadow:inset 0 0 0 3px var(--ink)}
+.px-name{display:flex;align-items:baseline;gap:10px;min-width:0;font-weight:600}
+.px-name .clip{min-width:0}
+.px-role{flex:none;color:var(--faint);font-size:12.5px;font-weight:600}
+.px.on .px-role{color:var(--text)}
+.px-addr{color:var(--soft);font-size:12.5px;user-select:text}
+.px-state{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:2px;color:var(--soft);font-size:13px}
+.px-state.warn{color:var(--warn)}
+.px-note{flex-basis:100%}
+.px .input{height:32px;margin-bottom:2px}
+.pping{flex:none;width:62px;text-align:right;color:var(--soft);font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.px .icons{flex:none;gap:0}
+.px .ib{width:30px}
+.chain+.row{border-top:1px solid var(--line)}
+
+/* поля нового прокси */
+.pf-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.pf-grid .wide{grid-column:1/-1}.pf-grid .host{grid-column:span 3}.pf-grid .half{grid-column:span 2}
+.pf-note{display:flex;justify-content:space-between;gap:16px;margin-top:9px;font-size:13px;color:var(--soft)}
+.pf-note>span{display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+.pf-note .good{color:var(--good)}.pf-note .bad{color:var(--danger)}
+.pf-note .link{flex:none;align-self:flex-start}
+.addrow{display:flex;align-items:flex-end;gap:12px;margin-top:14px}
+.addrow .btn{height:38px}
+
+@media (hover:hover) and (pointer:fine){ .px:not(.on) .node:hover{box-shadow:inset 0 0 0 3px var(--good)} }
+@media (prefers-reduced-motion:reduce){ .node{transition-property:background-color,box-shadow} .node:active{transform:none} }

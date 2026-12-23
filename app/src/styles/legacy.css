@@ -2,14 +2,6 @@
    Каждый блок уходит вместе со своей страницей. */
 .applist .idle .app-ico{opacity:.6}
 
-.pf-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-.pf-grid .wide{grid-column:1/-1}.pf-grid .host{grid-column:span 3}.pf-grid .half{grid-column:span 2}
-.pf-note{display:flex;justify-content:space-between;gap:16px;margin-top:9px;font-size:13px;color:var(--soft)}
-.pf-note>span{display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
-.pf-note .good{color:var(--good)}.pf-note .bad{color:var(--danger)}
-.pf-note .link{flex:none;align-self:flex-start}
-.addrow{display:flex;align-items:flex-end;gap:12px;margin-top:14px}
-.addrow .btn{height:38px}
 .pick{cursor:pointer;transition:background-color .15s ease}
 .pick .t{display:block}
 .pick:first-child{border-radius:var(--r-panel) var(--r-panel) 0 0}.pick:last-child{border-radius:0 0 var(--r-panel) var(--r-panel)}.pick:only-child{border-radius:var(--r-panel)}
@@ -51,7 +43,6 @@
 .start{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:0 64px 60px}
 .start h1{font-size:34px;letter-spacing:-.03em}
 .start p{margin-top:12px;font-size:15px;max-width:56ch}
-.pping{min-width:64px;text-align:right;color:var(--soft);font-variant-numeric:tabular-nums}
 
 /* проверка */
 .checks li{display:grid;grid-template-columns:20px minmax(120px,170px) 1fr auto;gap:12px;align-items:center;padding:8px 0}
@@ -59,15 +50,6 @@
 .ck{display:grid;color:var(--good)}.ck.warn{color:var(--warn)}.ck.fail{color:var(--danger)}
 .checks .nm{font-weight:550}.checks .tx{color:var(--soft);overflow-wrap:anywhere}
 .checks .ms{color:var(--faint);font-variant-numeric:tabular-nums}
-
-/* таблицы трафика */
-.tbl{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:12px;table-layout:fixed}
-.tbl th{text-align:left;font-weight:500;color:var(--faint);padding:4px 0 7px}
-.tbl td{padding:8px 0;border-top:1px solid var(--line);padding-right:12px}
-.tbl .n{text-align:right;width:110px;padding-right:0;font-variant-numeric:tabular-nums}
-.tbl.log{margin-top:12px}.tbl.log th:first-child{width:80px}.tbl.log th:nth-child(3){width:150px}.tbl.log .n{width:82px}
-.tbl.log td.clip{display:table-cell}
-.bar{display:block;height:3px;margin-top:6px;border-radius:3px;background:var(--faint);transform-origin:left}
 
 /* мини-окно */
 .mini{flex:1;display:flex;flex-direction:column;gap:8px;padding:20px}
