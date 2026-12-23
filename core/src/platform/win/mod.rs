@@ -3,6 +3,7 @@
 mod discover;
 mod dpapi;
 mod env;
+mod freeze;
 mod icon;
 mod launch;
 mod pac;
@@ -14,6 +15,7 @@ mod util;
 pub use discover::{installed_apps, machine_path, process_images};
 pub use dpapi::{try_protect, unprotect};
 pub(crate) use env::{env_batch, flush_env_notify};
+pub use freeze::{awake_ms, creation_time, hold, install_dirs, windows_dir, Held, Method, Refusal, Scanner};
 pub use env::{expand_vars, get_user_env_opt, get_user_path, set_user_env_opt, set_user_path};
 pub use icon::app_icon_png;
 pub use launch::{hide_console, launch_app, open_path, restart_app};
