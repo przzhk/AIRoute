@@ -4,6 +4,7 @@ mod background;
 mod commands;
 mod diag;
 mod lifecycle;
+mod link_host;
 mod options;
 mod pac_guard;
 mod pipeline;
@@ -72,6 +73,9 @@ pub fn run() {
             commands::diag::get_latency,
             commands::diag::ui_ready,
             commands::diag::ui_error,
+            commands::link::retry_link,
+            commands::link::release_frozen,
+            commands::link::get_events,
             commands::apps::restart_app,
             commands::apps::close_apps,
             commands::apps::launch_app,

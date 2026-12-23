@@ -2,10 +2,12 @@
 
 use crate::diag::{log_line, log_message, startup_log};
 use crate::lifecycle::quit;
+use crate::link_host::{self, link};
 use crate::pac_guard;
 use crate::pipeline::reconcile;
 use crate::state::{apply_guard, load, lock, notify, AppState, RelayState};
 use crate::view::push_state;
+use airoute_core::link::backoff;
 use airoute_core::config::Config;
 use airoute_core::relay::{pick_port, relay_alive, Relay};
 use std::path::PathBuf;
@@ -23,6 +25,7 @@ pub(crate) fn find_singbox() -> Option<PathBuf> {
 pub(crate) fn start_in_background(app: AppHandle, preferred: u16) {
     std::thread::spawn(move || {
         startup_log("этап 2: релей, sing-box и системные настройки");
+        link_host::start(&app);
         bring_up(&app, preferred);
     });
 }
@@ -36,8 +39,13 @@ pub(crate) fn bring_up(app: &AppHandle, preferred: u16) {
         }
         Err(e) => {
             startup_log(&format!("релей не запустился: {e}"));
-            // снимаем всё, что AIRoute мог оставить, чтобы система не смотрела на мёртвый порт
+            // без защиты снимаем всё, что AIRoute мог оставить, чтобы система не смотрела на мёртвый порт
             reconcile(app);
+            // с защитой подключение остаётся, и релей поднимают дальше
+            if load().is_ok_and(|c| c.protect) && !app.state::<AppState>().stopped() {
+                let app = app.clone();
+                std::thread::spawn(move || restart_relay(&app, preferred));
+            }
             // «Запуск отменён» при выходе из программы — не сбой, сообщать о нём нечего
             if !app.state::<AppState>().stopped() {
                 notify(app, "AIRoute: прокси не работает", &format!("Не запустился локальный релей: {e}. Проверьте настройки сети."));
@@ -61,6 +69,9 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
     }
     let result = listen(app, preferred).and_then(|port| wait_ready(app, port));
     let _guard = apply_guard();
+    if let Some(link) = link(app) {
+        link.relay(result.as_ref().err().cloned());
+    }
     if st.stopped() {
         return Err("Запуск отменён".into());
     }
@@ -94,27 +105,49 @@ fn listen(app: &AppHandle, preferred: u16) -> Result<u16, String> {
     .map_err(|e| format!("не удалось сохранить порт релея: {e}"))?;
     let relay = new_relay(app, port);
     *lock(&st.relay) = Some(relay.clone());
-    *lock(&st.listener) = Some(tauri::async_runtime::spawn(relay.serve(listener)));
+    let notice = Ended(app.clone(), port);
+    *lock(&st.listener) = Some(tauri::async_runtime::spawn(async move {
+        let _notice = notice;
+        relay.serve(listener).await;
+    }));
     Ok(port)
+}
+
+/// Замечает конец слушателя сразу, а не на следующем обходе. Остановленный нарочно релей `relay_lost` пропускает:
+/// к этому времени его состояние уже не «готов».
+struct Ended(AppHandle, u16);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let (app, port) = (self.0.clone(), self.1);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            // конец прежнего слушателя, когда уже работает новый, — не сбой
+            if !app.state::<AppState>().listener_running() {
+                relay_lost(&app, port, "Локальный релей остановился".into());
+            }
+        });
+    }
 }
 
 fn new_relay(app: &AppHandle, port: u16) -> Relay {
     let mut relay = Relay::new(port, Arc::new(log_message));
     let owner = app.clone();
     relay.on_quit = Some(Arc::new(move || quit(&owner)));
+    if let Some(link) = link(app) {
+        relay.gate = link.gate();
+    }
     let owner = app.clone();
     // вызывается из задачи релея: там только передаём работу потоку настроек
     relay.on_switch = Some(Arc::new(move |id| {
         let app = owner.clone();
-        owner.state::<AppState>().settings.post(move || announce_switch(&app, id));
+        // уведомление и запись в журнале — дело связи, здесь только обновить окно
+        owner.state::<AppState>().settings.post(move || {
+            log_line(&format!("переход на запасной прокси {id}"));
+            push_state(&app);
+        });
     }));
     relay
-}
-
-fn announce_switch(app: &AppHandle, id: String) {
-    let name = load().ok().and_then(|c| c.proxies.iter().find(|e| e.id == id).map(|e| e.name.clone())).unwrap_or(id);
-    notify(app, "Переключился на запасной прокси", &format!("Основной не ответил, теперь работает «{name}»."));
-    push_state(app);
 }
 
 fn wait_ready(app: &AppHandle, port: u16) -> Result<u16, String> {
@@ -140,7 +173,8 @@ pub(crate) fn stop_listener(app: &AppHandle) {
     *lock(&st.relay) = None;
 }
 
-/// Релей перестал отвечать: снимаем интеграции, сообщаем и пробуем поднять заново (не больше трёх раз).
+/// Релей перестал отвечать: сообщаем и поднимаем заново. С защитой подключение программ не снимается, и попытки
+/// идут без конца; без неё всё, как раньше: настройки снимаются, попыток три.
 pub(crate) fn relay_lost(app: &AppHandle, port: u16, why: String) {
     let st = app.state::<AppState>();
     {
@@ -152,10 +186,22 @@ pub(crate) fn relay_lost(app: &AppHandle, port: u16, why: String) {
         stop_listener(app);
     }
     log_line(&why);
+    if let Some(link) = link(app) {
+        link.relay(Some(why));
+    }
     reconcile(app);
-    for attempt in 1..=3 {
-        std::thread::sleep(Duration::from_secs(2 * attempt));
-        if st.stopped() {
+    restart_relay(app, port);
+}
+
+/// Поднимает релей после сбоя, всё реже. Без защиты — три раза, с ней — пока не получится.
+fn restart_relay(app: &AppHandle, port: u16) {
+    let st = app.state::<AppState>();
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        std::thread::sleep(backoff(attempt));
+        // выход из программы или релей уже поднял кто-то другой
+        if !matches!(st.relay_state(), RelayState::Failed(_)) {
             return;
         }
         match start_relay(app, port) {
@@ -165,6 +211,13 @@ pub(crate) fn relay_lost(app: &AppHandle, port: u16, why: String) {
             }
             Err(e) => log_line(&format!("релей не удалось перезапустить: {e}")),
         }
+        let protect = load().map(|c| c.protect).unwrap_or(true);
+        if st.stopped() || !retry_relay(protect, attempt) {
+            break;
+        }
+        if attempt == 3 {
+            notify(app, "AIRoute: ошибка релея", "Локальный релей не запускается, пробую снова. Сервисы ИИ пока закрыты.");
+        }
     }
     // выход во время последней попытки — не сбой релея
     if st.stopped() {
@@ -172,4 +225,20 @@ pub(crate) fn relay_lost(app: &AppHandle, port: u16, why: String) {
     }
     reconcile(app);
     notify(app, "AIRoute: ошибка релея", "Локальный релей не запустился. Проверьте настройки сети.");
+}
+
+/// Пробовать ли поднять релей ещё раз после неудачной попытки с номером `attempt`.
+fn retry_relay(protect: bool, attempt: u32) -> bool {
+    protect || attempt < 3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_protection_the_relay_is_restarted_without_end() {
+        assert!(retry_relay(false, 1) && retry_relay(false, 2) && !retry_relay(false, 3));
+        assert!(retry_relay(true, 3) && retry_relay(true, 1000));
+    }
 }

@@ -124,13 +124,6 @@ pub async fn ip_and_country(port: u16) -> Result<(String, String), String> {
     Ok((ip, country))
 }
 
-/// Задержка: время на открытие туннеля до api.anthropic.com через активный прокси.
-pub async fn latency(relay: &crate::relay::Relay) -> Result<u64, String> {
-    let t = Instant::now();
-    let (_s, _) = relay.tunnel("api.anthropic.com:443").await?;
-    Ok(t.elapsed().as_millis() as u64)
-}
-
 /// Скорость скачивания через прокси, Мбит/с.
 pub async fn speed(port: u16) -> Result<f64, String> {
     let cl = client_via_relay(port, Duration::from_secs(40));
