@@ -27,6 +27,9 @@ pub struct Config {
     pub proxies: Vec<ProxyEntry>,
     pub active: String,
     pub failover: bool,
+    /// Прокси, выбранный человеком, пока программа сама работает через запасной. Пусто, если запасной не нужен.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub home_proxy: String,
     pub relay_port: u16,
     pub groups: BTreeMap<String, bool>,
     pub presets: BTreeMap<String, bool>,
@@ -43,6 +46,10 @@ pub struct Config {
     pub autostart: bool,
     pub auto_check_min: u32,
     pub notify: bool,
+    /// Не пускать сервисы ИИ в сеть, пока прокси не работает или вышел в запрещённой стране.
+    pub protect: bool,
+    /// Замораживать при этом сами программы.
+    pub freeze: bool,
     pub theme: String,
     pub update_url: String,
     pub token: String,
@@ -57,6 +64,7 @@ impl Default for Config {
             proxies: vec![],
             active: String::new(),
             failover: true,
+            home_proxy: String::new(),
             relay_port: 0,
             groups: GROUPS.iter().map(|g| (g.id.to_string(), true)).collect(),
             presets: BTreeMap::new(),
@@ -70,6 +78,8 @@ impl Default for Config {
             autostart: false,
             auto_check_min: 10,
             notify: true,
+            protect: true,
+            freeze: true,
             theme: "system".into(),
             update_url: String::new(),
             token: String::new(),
@@ -282,6 +292,7 @@ impl Config {
         let mut out = inc.clone();
         out.proxy = None;
         out.token = self.token.clone();
+        out.home_proxy = String::new();
         out.relay_port = self.relay_port;
         out.setup_done = self.setup_done || inc.setup_done;
         let mut proxies = self.proxies.clone();

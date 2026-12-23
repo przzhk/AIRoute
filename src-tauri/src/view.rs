@@ -4,10 +4,12 @@ use crate::state::{apply_guard, lock, load, next_revision, track_on, AppState, R
 use crate::tray;
 use airoute_core::config::{self, Config, ProxyEntry};
 use airoute_core::hosts::{Group, GROUPS, PRESETS};
+use airoute_core::link::{FrozenView, LinkView};
 use airoute_core::platform::{self, APPS};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt as _;
 
@@ -27,6 +29,30 @@ pub(crate) struct AppView {
     name: &'static str,
     running: bool,
     routed: bool,
+}
+
+/// Защита от выхода в сеть мимо прокси.
+#[derive(Clone, Serialize)]
+pub(crate) struct GuardView {
+    protect: bool,
+    freeze: bool,
+    released: bool,
+    frozen: Vec<FrozenView>,
+}
+
+/// Инструмент для терминала, который идёт вместе с программой.
+#[derive(Clone, Copy, Default, Serialize)]
+pub(crate) struct ToolView {
+    pub(crate) installed: bool,
+    pub(crate) connected: bool,
+    pub(crate) running: bool,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ToolsView {
+    pub(crate) claude_code: ToolView,
+    pub(crate) codex_cli: ToolView,
 }
 
 /// Всё состояние окна. Ключи и типы читает app/src/ipc/types.ts.
@@ -71,6 +97,9 @@ pub(crate) struct StateView {
     version: &'static str,
     on_since: i64,
     config_dir: PathBuf,
+    link: LinkView,
+    guard: GuardView,
+    tools: ToolsView,
 }
 
 /// Всё, что нужно для состояния окна помимо самой конфигурации.
@@ -86,6 +115,10 @@ pub(crate) struct StateFacts {
     pub(crate) country: String,
     pub(crate) ip: String,
     pub(crate) config_dir: PathBuf,
+    pub(crate) link: LinkView,
+    pub(crate) frozen: Vec<FrozenView>,
+    pub(crate) released: bool,
+    pub(crate) tools: ToolsView,
 }
 
 impl StateView {
@@ -128,6 +161,9 @@ impl StateView {
             version: env!("CARGO_PKG_VERSION"),
             on_since: on_since(on),
             config_dir: f.config_dir,
+            link: f.link,
+            guard: GuardView { protect: c.protect, freeze: c.freeze, released: f.released, frozen: f.frozen },
+            tools: f.tools,
         }
     }
 }
@@ -207,6 +243,10 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> StateView {
         country: lock(&st.country).clone(),
         ip: lock(&st.ip).clone(),
         config_dir: config::app_dir(),
+        link: lock(&st.link).clone(),
+        frozen: lock(&st.frozen).clone(),
+        released: st.released.load(Ordering::SeqCst),
+        tools: ToolsView::default(),
     };
     StateView::build(c, facts, track_on)
 }
@@ -236,6 +276,7 @@ pub(crate) async fn push_state_off_worker(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airoute_core::link::LinkPhase;
     use airoute_core::proxy::Proxy;
     use serde_json::{json, Value};
 
@@ -256,6 +297,10 @@ mod tests {
             country: "DE".into(),
             ip: "1.2.3.4".into(),
             config_dir: "C:/x/AIRoute".into(),
+            link: LinkView { phase: LinkPhase::Reconnecting, since: 5, reason: "нет ответа".into(), attempt: 2, next_try_at: Some(9), on_backup: false },
+            frozen: vec![FrozenView { id: "claude".into(), name: "Claude".into(), processes: 3, since: 6 }],
+            released: false,
+            tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, ..Default::default() },
         }
     }
 
@@ -277,7 +322,7 @@ mod tests {
     fn state_json_is_exactly_what_the_ui_reads() {
         let c = sample();
         let display = |i: usize| c.proxies[i].proxy.display();
-        let expected = json!({
+        let mut expected = json!({
             "proxies": [
                 {"id": "p1", "name": "Мой", "scheme": "http", "display": display(0), "active": false, "incomplete": false},
                 {"id": "p2", "name": display(1), "scheme": "http", "display": display(1), "active": true, "incomplete": false},
@@ -321,6 +366,12 @@ mod tests {
             "onSince": 1000,
             "configDir": "C:/x/AIRoute",
         });
+        // отдельно: одному json! столько ключей не осилить
+        expected["link"] = json!({"phase": "reconnecting", "since": 5, "reason": "нет ответа", "attempt": 2, "nextTryAt": 9, "onBackup": false});
+        expected["guard"] = json!({"protect": true, "freeze": true, "released": false,
+                "frozen": [{"id": "claude", "name": "Claude", "processes": 3, "since": 6}]});
+        expected["tools"] = json!({"claudeCode": {"installed": true, "connected": true, "running": false},
+                "codexCli": {"installed": false, "connected": false, "running": false}});
         assert_eq!(state_of(&c, facts()), expected);
     }
 

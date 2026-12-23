@@ -2,6 +2,7 @@
 
 use crate::queue::SettingsQueue;
 use airoute_core::config::Config;
+use airoute_core::link::{FrozenView, LinkEvent, LinkView};
 pub(crate) use airoute_core::lock;
 use airoute_core::relay::Relay;
 use airoute_core::singbox::{Ports, SingBox};
@@ -55,6 +56,12 @@ pub(crate) struct AppState {
     pub(crate) latency: Mutex<VecDeque<(i64, Option<u64>)>>,
     pub(crate) country: Mutex<String>,
     pub(crate) ip: Mutex<String>,
+    pub(crate) link: Mutex<LinkView>,
+    pub(crate) frozen: Mutex<Vec<FrozenView>>,
+    /// Человек нажал «Разморозить»: не замораживаем снова, пока связь хотя бы раз не восстановится.
+    pub(crate) released: AtomicBool,
+    /// Последние события связи, новые в конце.
+    pub(crate) events: Mutex<VecDeque<LinkEvent>>,
     pub(crate) settings: SettingsQueue,
     /// Работа остановлена ради установки обновления, а не потому, что программу закрывают.
     pub(crate) stopped_for_update: AtomicBool,
@@ -70,6 +77,10 @@ impl AppState {
             latency: Mutex::new(VecDeque::new()),
             country: Mutex::new(String::new()),
             ip: Mutex::new(String::new()),
+            link: Mutex::new(LinkView::default()),
+            frozen: Mutex::new(Vec::new()),
+            released: AtomicBool::new(false),
+            events: Mutex::new(VecDeque::new()),
             settings: SettingsQueue::start(),
             stopped_for_update: AtomicBool::new(false),
         }

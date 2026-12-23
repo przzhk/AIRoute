@@ -5,6 +5,7 @@ pub mod dotenv;
 pub mod hosts;
 pub mod integrations;
 mod jsonc;
+pub mod link;
 pub mod owned;
 pub mod platform;
 pub mod proxy;

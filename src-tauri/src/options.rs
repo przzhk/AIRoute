@@ -16,6 +16,8 @@ pub(crate) enum OptionName {
     EnvVars,
     Failover,
     Notify,
+    Protect,
+    Freeze,
     SetupDone,
     AutoCheckMin,
     Theme,
@@ -38,6 +40,8 @@ impl FromStr for OptionName {
             "envVars" => Self::EnvVars,
             "failover" => Self::Failover,
             "notify" => Self::Notify,
+            "protect" => Self::Protect,
+            "freeze" => Self::Freeze,
             "setupDone" => Self::SetupDone,
             "autoCheckMin" => Self::AutoCheckMin,
             "theme" => Self::Theme,
@@ -89,6 +93,8 @@ pub(crate) fn apply_option(
         OptionName::EnvVars => c.env_vars = on,
         OptionName::Failover => c.failover = on,
         OptionName::Notify => c.notify = on,
+        OptionName::Protect => c.protect = on,
+        OptionName::Freeze => c.freeze = on,
         OptionName::SetupDone => c.setup_done = on,
         OptionName::AutoCheckMin => c.auto_check_min = value.as_u64().unwrap_or(10).clamp(0, 1440) as u32,
         OptionName::Theme => c.theme = value.as_str().unwrap_or("system").to_string(),
@@ -156,7 +162,7 @@ mod tests {
             assert!(run_option(&mut Config::default(), name, json!(false), false).is_ok(), "{name}");
         }
         assert!(run_option(&mut Config::default(), "togglePower", Value::Null, true).is_ok());
-        for name in ["failover", "notify", "setupDone", "autostart", "group:claude", "preset:cursor"] {
+        for name in ["failover", "notify", "protect", "freeze", "setupDone", "autostart", "group:claude", "preset:cursor"] {
             assert!(run_option(&mut Config::default(), name, json!(true), false).is_ok(), "{name}");
         }
     }
@@ -164,7 +170,8 @@ mod tests {
     #[test]
     fn simple_options_change_their_own_field() {
         type Get = fn(&Config) -> bool;
-        let fields: [(&str, Get); 9] = [
+        let fields: [(&str, Get); 11] = [
+            ("protect", |c| c.protect), ("freeze", |c| c.freeze),
             ("systemPAC", |c| c.system_pac), ("claudeCode", |c| c.claude_code), ("codexCLI", |c| c.codex_cli), ("antigravity", |c| c.antigravity),
             ("envVars", |c| c.env_vars), ("failover", |c| c.failover), ("notify", |c| c.notify), ("setupDone", |c| c.setup_done), ("autostart", |c| c.autostart),
         ];
