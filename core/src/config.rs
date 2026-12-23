@@ -1,28 +1,14 @@
 //! Настройки программы (%APPDATA%\AIRoute\config.json).
 
+use crate::hosts::{GROUPS, OLD_GEMINI};
 use crate::proxy::{looks_like_host, Proxy};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub const APP_NAME: &str = "AIRoute";
 pub const NO_PROXY_LIST: &str = "localhost,127.0.0.1,::1";
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Group {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub hint: &'static str,
-    pub domains: &'static [&'static str],
-}
-
-pub const GROUPS: &[Group] = &[
-    Group { id: "claude", name: "Claude", hint: "Claude для Windows и claude.ai в браузере", domains: &["anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com"] },
-    Group { id: "openai", name: "ChatGPT и Codex", hint: "ChatGPT, приложение Codex и chatgpt.com в браузере", domains: &["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"] },
-    Group { id: "antigravity", name: "Antigravity и Gemini", hint: "Google Antigravity и Gemini API", domains: &["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "antigravity.google"] },
-    Group { id: "other", name: "Другие ИИ-сервисы", hint: "OpenRouter, Ollama, Hugging Face", domains: &["openrouter.ai", "ollama.com", "huggingface.co", "hf.co"] },
-];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ProxyEntry {
@@ -92,21 +78,6 @@ impl Default for Config {
     }
 }
 
-/// Готовые наборы адресов, которые можно включить галочкой.
-pub const PRESETS: &[Group] = &[
-    Group { id: "cursor", name: "Cursor", hint: "редактор Cursor", domains: &["cursor.sh", "cursor.com", "cursorapi.com"] },
-    Group { id: "perplexity", name: "Perplexity", hint: "поиск с ИИ", domains: &["perplexity.ai", "pplx.ai"] },
-    Group { id: "gemini", name: "Gemini", hint: "gemini.google.com и AI Studio", domains: &["gemini.google.com", "aistudio.google.com", "makersuite.google.com", "alkalimakersuite-pa.clients6.google.com"] },
-    Group { id: "midjourney", name: "Midjourney", hint: "картинки", domains: &["midjourney.com"] },
-    Group { id: "grok", name: "Grok и xAI", hint: "grok.com, x.ai", domains: &["grok.com", "x.ai"] },
-    Group { id: "mistral", name: "Mistral", hint: "chat.mistral.ai", domains: &["mistral.ai"] },
-    Group { id: "copilot", name: "GitHub Copilot", hint: "подсказки кода", domains: &["githubcopilot.com", "copilot-proxy.githubusercontent.com"] },
-    Group { id: "elevenlabs", name: "ElevenLabs", hint: "голос", domains: &["elevenlabs.io"] },
-    Group { id: "suno", name: "Suno", hint: "музыка", domains: &["suno.com", "suno.ai"] },
-    Group { id: "spotify", name: "Spotify", hint: "музыка", domains: &["spotify.com", "scdn.co", "spotifycdn.com"] },
-    Group { id: "notion", name: "Notion AI", hint: "заметки", domains: &["notion.so", "notion.com"] },
-];
-
 /// Защищает запись файла.
 static LOCK: Mutex<()> = Mutex::new(());
 /// Защищает всю цепочку «прочитать → изменить → сохранить», чтобы правки не терялись.
@@ -167,6 +138,7 @@ impl Config {
                 if c.groups.is_empty() {
                     c.groups = Config::default().groups;
                 }
+                c.migrate();
                 if let Some(p) = c.proxy.take() {
                     if c.proxies.is_empty() {
                         c.proxies.push(ProxyEntry { id: new_id(), name: "Основной".into(), proxy: p });
@@ -183,6 +155,21 @@ impl Config {
                     c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
                 }
                 Ok(c)
+            }
+        }
+    }
+
+    /// Набор «Gemini» убран: его адреса теперь в группе antigravity. Если он был включён, а группа нет,
+    /// адреса переезжают в «Свои адреса», чтобы выбор не пропал. Ради этого файл не переписывается:
+    /// перенос повторяется при каждом чтении, пока настройки не сохранят по другому поводу.
+    fn migrate(&mut self) {
+        // пустой список групп load заменяет на все включённые
+        let group_on = self.groups.is_empty() || self.groups.get("antigravity") == Some(&true);
+        if self.presets.remove("gemini") == Some(true) && !group_on {
+            for d in OLD_GEMINI {
+                if !self.extra_domains.iter().any(|x| normalize_domain(x).as_deref() == Some(d)) {
+                    self.extra_domains.push(d.to_string());
+                }
             }
         }
     }
@@ -222,12 +209,7 @@ impl Config {
 
     /// Итоговый список адресов, которые идут через прокси.
     pub fn domains(&self) -> Vec<String> {
-        let checked = |flags: &BTreeMap<String, bool>, g: &Group| flags.get(g.id) == Some(&true);
-        let groups = GROUPS.iter().filter(|g| checked(&self.groups, g));
-        let presets = PRESETS.iter().filter(|g| checked(&self.presets, g));
-        let mut set: BTreeSet<String> = groups.chain(presets).flat_map(|g| g.domains).map(|d| d.to_string()).collect();
-        set.extend(self.extra_domains.iter().filter_map(|d| normalize_domain(d)));
-        set.into_iter().collect()
+        crate::route::Rules::new(self).proxied()
     }
 
     pub fn active_proxy(&self) -> Option<&ProxyEntry> {
@@ -241,6 +223,12 @@ impl Config {
             order.extend(self.proxies.iter().filter(|e| e.id != self.active));
         }
         order
+    }
+
+    /// Прописывать ли прокси в .env Codex: с настройкой Codex CLI, а ещё когда сайты ChatGPT идут через прокси —
+    /// внутренний codex.exe программы ChatGPT PAC не читает.
+    pub fn codex_env(&self) -> bool {
+        self.codex_cli || (self.system_pac && self.groups.get("openai") == Some(&true))
     }
 
     pub fn any_feature(&self) -> bool {
@@ -282,7 +270,9 @@ impl Config {
         if !inner.is_object() {
             return Err("это не файл настроек AIRoute".into());
         }
-        serde_json::from_value(inner).map_err(|e| format!("это не файл настроек AIRoute: {e}"))
+        let mut c: Config = serde_json::from_value(inner).map_err(|e| format!("это не файл настроек AIRoute: {e}"))?;
+        c.migrate();
+        Ok(c)
     }
 
     /// Объединяет текущие настройки с импортированными. Прокси добавляются без дублей,
@@ -359,22 +349,15 @@ pub fn normalize_domain(d: &str) -> Option<String> {
     if let Some(i) = d.find(['/', ':']) {
         d.truncate(i);
     }
+    // «claude.ai.» — тот же адрес
+    if d.ends_with('.') {
+        d.pop();
+    }
     looks_like_host(&d).then_some(d)
 }
 
 pub fn relay_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
-}
-
-/// Файл автонастройки: адреса из списка идут в релей, остальное напрямую.
-pub fn build_pac(domains: &[String], port: u16) -> String {
-    let list = domains.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>().join(", ");
-    format!(
-        "// AIRoute: адреса программ из списка идут в релей, остальное напрямую.\n\
-         // Если релей не отвечает, тоже напрямую.\n\
-         var D = [{list}];\n\
-         function FindProxyForURL(url, host) {{\n  host = host.toLowerCase();\n  for (var i = 0; i < D.length; i++) {{\n    var d = D[i];\n    if (host === d || dnsDomainIs(host, \".\" + d)) {{\n      return \"PROXY 127.0.0.1:{port}; DIRECT\";\n    }}\n  }}\n  return \"DIRECT\";\n}}\n"
-    )
 }
 
 #[cfg(test)]
@@ -387,7 +370,6 @@ mod tests {
         c.extra_domains = vec!["https://Perplexity.ai/path".into(), "*.x.com".into(), "bad domain".into()];
         let d = c.domains().join(",");
         assert!(d.contains("perplexity.ai") && d.contains("x.com") && !d.contains("openrouter") && !d.contains("bad"), "{d}");
-        assert!(build_pac(&c.domains(), 1234).contains("PROXY 127.0.0.1:1234; DIRECT"));
     }
     #[test]
     fn go_config_compatible() {

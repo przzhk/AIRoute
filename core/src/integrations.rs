@@ -1,6 +1,7 @@
-//! Claude Code, Antigravity и Codex CLI: прописываем им адрес релея.
+//! Claude Code, Antigravity, Codex CLI и .env Codex: прописываем им адрес релея.
 
 use crate::config::{app_dir, home_dir, relay_url, NO_PROXY_LIST};
+use crate::dotenv::DotenvStore;
 use crate::owned::{Ledger, Store};
 use crate::platform;
 use serde_json::{Map, Value};
@@ -243,24 +244,46 @@ pub fn sync_claude(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(),
 
 // ---------- Antigravity ----------
 
-pub fn antigravity_settings_path() -> PathBuf {
+fn antigravity_product_settings(product: &str) -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".config"));
-    base.join("Antigravity").join("User").join("settings.json")
+    base.join(product).join("User").join("settings.json")
+}
+
+pub fn antigravity_settings_path() -> PathBuf {
+    antigravity_product_settings("Antigravity")
+}
+
+pub fn antigravity_ide_settings_path() -> PathBuf {
+    antigravity_product_settings("Antigravity IDE")
+}
+
+/// Прежние версии читают настройки из папки «Antigravity», редактор Antigravity IDE — из своей.
+fn antigravity_stores() -> [JsonFieldStore; 2] {
+    [("antigravity", antigravity_settings_path()), ("antigravity_ide", antigravity_ide_settings_path())]
+        .map(|(ns, path)| JsonFieldStore { ns: ns.into(), path, jsonc: true, parent: None, backup_dir: app_dir().join("backups") })
+}
+
+/// Стоит ли программа, чей это файл настроек: есть ли её папка.
+fn product_installed(s: &JsonFieldStore) -> bool {
+    s.path.parent().and_then(Path::parent).is_some_and(Path::exists)
 }
 
 pub fn antigravity_installed() -> bool {
-    antigravity_settings_path().parent().and_then(|p| p.parent()).is_some_and(|p| p.exists())
-}
-
-pub fn antigravity_store() -> JsonFieldStore {
-    JsonFieldStore { ns: "antigravity".into(), path: antigravity_settings_path(), jsonc: true, parent: None, backup_dir: app_dir().join("backups") }
+    antigravity_stores().iter().any(product_installed)
 }
 
 pub fn set_antigravity(on: bool, port: u16) -> Result<(), String> {
-    if !antigravity_installed() {
-        return if on { Err("Antigravity не найден на этом компьютере".into()) } else { Ok(()) };
+    sync_antigravity_products(&antigravity_stores(), &Ledger::standard(), on, port)
+}
+
+/// Включает там, где программа есть; снимает везде. Сбой в одной не мешает другой.
+pub fn sync_antigravity_products(stores: &[JsonFieldStore], l: &Ledger, on: bool, port: u16) -> Result<(), String> {
+    if on && !stores.iter().any(product_installed) {
+        return Err("Antigravity не найден на этом компьютере".into());
     }
-    sync_antigravity(&antigravity_store(), &Ledger::standard(), on, port)
+    let targets = stores.iter().filter(|s| !on || product_installed(s));
+    let errors: Vec<String> = targets.filter_map(|s| sync_antigravity(s, l, on, port).err()).collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
 pub fn sync_antigravity(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
@@ -277,6 +300,26 @@ pub fn set_env_vars(on: bool, port: u16) -> Result<(), String> {
 pub fn sync_env(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
     let url = relay_url(port);
     sync_fields(s, l, on, &[("HTTPS_PROXY", url.clone()), ("HTTP_PROXY", url), ("NO_PROXY", NO_PROXY_LIST.to_string())])
+}
+
+// ---------- .env Codex ----------
+
+/// Только папка по умолчанию: Codex с CODEX_HOME в другом месте сюда не смотрит.
+pub fn codex_env_store() -> DotenvStore {
+    DotenvStore { path: home_dir().join(".codex").join(".env") }
+}
+
+pub fn set_codex_env(on: bool, port: u16) -> Result<(), String> {
+    sync_codex_env(&codex_env_store(), &Ledger::standard(), on, port)
+}
+
+pub fn sync_codex_env(s: &DotenvStore, l: &Ledger, on: bool, port: u16) -> Result<(), String> {
+    // папки нет — Codex здесь не ставили, и заводить её за него незачем
+    if on && !s.path.parent().is_some_and(Path::is_dir) {
+        return Ok(());
+    }
+    // те же три значения, что и в переменных окружения
+    sync_env(s, l, on, port)
 }
 
 // ---------- Codex CLI ----------

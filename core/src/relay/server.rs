@@ -4,6 +4,7 @@ use super::local::respond;
 use super::streams::copy_both;
 use super::upstream::{send, Stream, TunnelError};
 use super::Relay;
+use crate::route::{host_of, Route};
 use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\nProxy-Agent: airoute\r\n\r\n";
 const HEAD_LIMIT: usize = 64 * 1024;
+const BLOCKED: &str = "AIRoute отклонил адрес: телеметрия или реклама";
 
 /// Пауза после сбоя accept. Обрыв одного клиента ждать не заставляет; остальные ошибки (кончились
 /// сокеты или память) повторяются сразу же, и без паузы цикл занял бы целое ядро.
@@ -63,6 +65,9 @@ impl Relay {
 
     /// CONNECT: туннель до сайта, дальше байты идут как есть.
     async fn connect(&self, mut client: BufReader<TcpStream>, target: &str) -> Result<(), String> {
+        if self.blocks(target) {
+            return self.deny(client.get_mut(), target).await;
+        }
         let started = Instant::now();
         match self.dial(target).await {
             Ok((up, via)) => {
@@ -80,10 +85,31 @@ impl Relay {
     async fn forward_http(&self, mut client: BufReader<TcpStream>, req: &httparse::Request<'_, '_>, target: &str) -> Result<(), String> {
         let started = Instant::now();
         let (host_port, request) = forward_request(req, target)?;
+        if self.blocks(&host_port) {
+            return self.deny(client.get_mut(), &host_port).await;
+        }
         match self.dial(&host_port).await {
             Ok((up, via)) => self.pipe(client, up, request, &host_port, &via.name, started).await,
             Err(e) => self.refuse(client.get_mut(), &host_port, e, started).await,
         }
+    }
+
+    fn blocks(&self, target: &str) -> bool {
+        matches!(self.loaded().rules.of(host_of(target)), Some(Route::Block | Route::BlockInRelay))
+    }
+
+    /// Телеметрию и рекламу релей не открывает: ни соединения с прокси, ни перехода на запасной.
+    /// В service.log ничего не пишется — программы повторяют такие запросы без конца; в окне они видны в журнале.
+    async fn deny(&self, client: &mut TcpStream, target: &str) -> Result<(), String> {
+        self.stats.refused(target, BLOCKED);
+        // клиент мог уже уйти: это тоже не повод для строки в журнале
+        let _ = respond(client, 403, BLOCKED).await;
+        // Тело запроса дочитывается и выбрасывается: если закрыть соединение с непрочитанными данными,
+        // Windows обрывает его, и клиент вместо ответа видит сброс.
+        let _ = client.shutdown().await;
+        let mut rest = client.take(1024 * 1024);
+        let _ = tokio::time::timeout(Duration::from_secs(1), tokio::io::copy(&mut rest, &mut tokio::io::sink())).await;
+        Ok(())
     }
 
     /// Туннель не открылся: строка в статистику и ответ клиенту.

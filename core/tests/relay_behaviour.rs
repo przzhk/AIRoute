@@ -2,8 +2,9 @@
 
 mod relay_support;
 
-use airoute_core::config::{build_pac, config_path, Config};
+use airoute_core::config::{config_path, Config};
 use airoute_core::relay::{relay_alive, request_quit};
+use airoute_core::route::{build_pac, Rules};
 use relay_support::*;
 use std::io::Write;
 use std::net::Shutdown;
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 const NOT_SAVED: &str = "Прокси ещё не сохранён";
 const BAD_PASSWORD: &str = "Прокси не принял логин или пароль";
+const BLOCKED: &str = "AIRoute отклонил адрес: телеметрия или реклама";
 
 fn text_reply(status: &str, extra: &str, body: &str) -> String {
     format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
@@ -204,7 +206,7 @@ fn local_endpoints_return_exact_status_and_headers() {
     assert_eq!(r.request(b"GET /health HTTP/1.1\r\n\r\n"), health(r.port, false));
     let c = save(vec![plain("a", 1)]);
     assert_eq!(r.request(b"GET /health?x=1 HTTP/1.1\r\n\r\n"), health(r.port, true));
-    let pac = build_pac(&c.domains(), r.port);
+    let pac = build_pac(&Rules::new(&c), r.port);
     let pac_reply = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pac}",
         pac.len()
@@ -391,4 +393,60 @@ fn silent_primary_is_abandoned_after_20s_and_backup_after_12s() {
     assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("Прокси не ответил вовремя"));
     let secs = t.elapsed().as_secs_f64();
     assert!((31.9..36.0).contains(&secs), "{secs}");
+}
+
+#[test]
+fn telemetry_and_ads_are_refused_without_touching_the_proxy() {
+    let _home = home();
+    let seen: Arc<Mutex<Vec<String>>> = Default::default();
+    let s = seen.clone();
+    let up = server(move |mut c| {
+        s.lock().unwrap().push(read_head(&mut c));
+        c.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+        echo(c);
+    });
+    let mut c = save(vec![plain("a", up), plain("b", up)]);
+    let r = relay();
+    let refused = text_reply("403 Forbidden", "", BLOCKED);
+    // последний запрещён только в релее
+    let targets = ["a.claude.ai:443", "A.Claude.AI.:443", "x.a.claude.ai:443", "bzr.openai.com:443", "http-intake.logs.us5.datadoghq.com:443"];
+    for target in targets {
+        assert_eq!(r.request(format!("CONNECT {target} HTTP/1.1\r\n\r\n").as_bytes()), refused, "{target}");
+    }
+    assert_eq!(r.request(b"GET http://A.Claude.ai./collect HTTP/1.1\r\n\r\n"), refused);
+    // повторы не добавляют строк
+    for target in targets {
+        assert_eq!(r.request(format!("CONNECT {target} HTTP/1.1\r\n\r\n").as_bytes()), refused, "{target}");
+    }
+    // тело, досланное после заголовка, не превращает ответ в сброс соединения
+    let mut post = r.client();
+    post.write_all(b"POST http://a.claude.ai/collect HTTP/1.1\r\nContent-Length: 300000\r\n\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    post.write_all(&vec![b'x'; 300_000]).unwrap();
+    assert_eq!(String::from_utf8_lossy(&read_all(&mut post)), refused);
+    drop(post);
+    assert!(seen.lock().unwrap().is_empty(), "к прокси не обращались: {:?}", seen.lock().unwrap());
+    assert_eq!(r.logs.lock().unwrap().len(), 1, "только строка о запуске: {:?}", r.logs.lock().unwrap());
+    let s = r.stats.snapshot();
+    assert_eq!(s.log.len(), targets.len() + 2);
+    assert!(s.hosts.is_empty(), "в таблице сайтов отказов нет: {:?}", s.hosts);
+    assert!(s.log.iter().all(|row| row.error.as_deref() == Some(BLOCKED) && row.via.is_empty() && row.up == 0));
+    assert_eq!((s.log[0].host.as_str(), s.log.last().unwrap().host.as_str()), ("a.claude.ai:80", "a.claude.ai.:80"));
+    let pac = r.request(b"GET /proxy.pac HTTP/1.1\r\n\r\n");
+    assert!(pac.contains(r#""a.claude.ai":1"#) && !pac.contains("http-intake"), "{pac}");
+
+    // соседние адреса идут как раньше: из списка и не из него
+    for target in ["claude.ai:443", "xa.claude.ai:443", "example.com:443"] {
+        assert_eq!(r.connect(target).1, OK_200, "{target}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), 3);
+
+    // свой адрес снимает запрет, выключенная группа забирает свои запреты: правила перечитываются вместе с файлом
+    c.extra_domains = vec!["a.claude.ai".into()];
+    write(&c);
+    assert_eq!(r.connect("a.claude.ai:443").1, OK_200);
+    assert_eq!(r.request(b"CONNECT bzr.openai.com:443 HTTP/1.1\r\n\r\n"), refused);
+    c.groups.insert("openai".into(), false);
+    write(&c);
+    assert_eq!(r.connect("bzr.openai.com:443").1, OK_200);
 }

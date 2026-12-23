@@ -12,6 +12,7 @@ pub use upstream::{open_tunnel, Stream, RELAY_UA};
 use crate::config::{config_path, Config, ProxyEntry};
 use crate::lock;
 use crate::proxy::Kind;
+use crate::route::Rules;
 use crate::singbox::{LogFn, Ports};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -25,9 +26,22 @@ pub type Callback = LogFn;
 const PRIMARY_WAIT: Duration = Duration::from_secs(20);
 const BACKUP_WAIT: Duration = Duration::from_secs(12);
 
+/// Настройки и построенные по ним правила адресов: правила строятся раз на чтение файла, а не на каждое соединение.
+#[derive(Clone)]
+struct Loaded {
+    cfg: Arc<Config>,
+    rules: Arc<Rules>,
+}
+
+impl Loaded {
+    fn new(cfg: Config) -> Loaded {
+        Loaded { rules: Arc::new(Rules::new(&cfg)), cfg: Arc::new(cfg) }
+    }
+}
+
 #[derive(Default)]
 struct Cached {
-    cfg: Option<Arc<Config>>,
+    loaded: Option<Loaded>,
     mtime: Option<SystemTime>,
 }
 
@@ -125,16 +139,20 @@ impl Relay {
     }
 
     /// Настройки из памяти; перечитываются, когда меняется файл. Если новый файл не читается, остаются прежние.
-    fn config(&self) -> Arc<Config> {
+    fn loaded(&self) -> Loaded {
         // время берём до чтения: правка между ними заставит прочитать ещё раз, а не потеряется
         let mtime = std::fs::metadata(self.config_path.as_path()).and_then(|m| m.modified()).ok();
         let mut cached = lock(&self.cache);
-        if cached.cfg.is_none() || mtime != cached.mtime {
+        if cached.loaded.is_none() || mtime != cached.mtime {
             if let Ok(cfg) = Config::load() {
-                *cached = Cached { cfg: Some(Arc::new(cfg)), mtime };
+                *cached = Cached { loaded: Some(Loaded::new(cfg)), mtime };
             }
         }
-        cached.cfg.clone().unwrap_or_default()
+        cached.loaded.clone().unwrap_or_else(|| Loaded::new(Config::default()))
+    }
+
+    fn config(&self) -> Arc<Config> {
+        self.loaded().cfg
     }
 
     /// Есть ли что использовать: сохранён хотя бы один прокси.
