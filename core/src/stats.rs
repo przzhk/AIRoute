@@ -1,6 +1,7 @@
 //! Счётчики трафика и журнал соединений релея.
 
 use crate::lock;
+use crate::route::host_of;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
@@ -58,14 +59,25 @@ pub struct Snapshot {
     pub log: Vec<ConnLog>,
 }
 
+/// Зоны, где под одним именем живут чужие друг другу службы: «amazonaws.com» или «google.com» ни о чём не говорят,
+/// поэтому такие адреса показываются целиком.
+const SHARED_ZONES: [&str; 11] = [
+    "amazonaws.com", "awswaf.com", "azureedge.net", "cloudflarestorage.com", "google.com", "gstatic.com",
+    "pa.googleapis.com", "run.app", "sentry.io", "usercontent.goog", "windows.net",
+];
+
 /// Отрезает порт и сводит поддомены к основному адресу: api.anthropic.com -> anthropic.com.
 fn site_of(target: &str) -> String {
-    let host = target.rsplit_once(':').map(|x| x.0).unwrap_or(target).trim_matches(|c| c == '[' || c == ']');
+    let host = host_of(target);
     if host.parse::<std::net::IpAddr>().is_ok() {
         return host.to_string();
     }
+    let host = host.strip_suffix('.').unwrap_or(host);
     let parts: Vec<&str> = host.split('.').collect();
     if parts.len() > 2 {
+        if SHARED_ZONES.iter().any(|zone| host.strip_suffix(zone).is_some_and(|rest| rest.ends_with('.'))) {
+            return host.to_string();
+        }
         let tail2 = parts[parts.len() - 2..].join(".");
         // googleapis.com и похожие оставляем с третьим уровнем
         if ["googleapis.com", "co.uk", "com.ru", "github.com", "githubusercontent.com"].contains(&tail2.as_str()) {
@@ -107,6 +119,26 @@ impl Stats {
             error,
         };
         let mut log = lock(&self.log);
+        log.push_front(row);
+        log.truncate(LOG_ROWS);
+        drop(log);
+        self.changed();
+    }
+
+    /// Адрес, который релей отклонил сам. Это не сбой и не сайт, прошедший через прокси, поэтому в счётчики
+    /// сайтов не идёт, а в журнале у адреса одна строка: бесконечные повторы телеметрии не вытесняют настоящие.
+    pub fn refused(&self, target: &str, why: &str) {
+        let row = ConnLog {
+            ts: chrono::Utc::now().timestamp_millis(),
+            host: target.to_string(),
+            via: String::new(),
+            up: 0,
+            down: 0,
+            ms: 0,
+            error: Some(why.to_string()),
+        };
+        let mut log = lock(&self.log);
+        log.retain(|old| old.host != row.host || old.error != row.error);
         log.push_front(row);
         log.truncate(LOG_ROWS);
         drop(log);
@@ -160,8 +192,56 @@ mod tests {
             ("www.shop.com.ru", "shop.com.ru"),
             ("api.github.com:443", "api.github.com"),
             ("raw.a.githubusercontent.com:443", "a.githubusercontent.com"),
+            ("api.anthropic.com.:443", "anthropic.com"),
         ] {
             assert_eq!(site_of(target), want, "{target}");
         }
+    }
+
+    #[test]
+    fn refused_hosts_keep_one_row_each_and_do_not_push_out_real_connections() {
+        let s = Stats::default();
+        s.record("claude.ai:443", "P", 1, 2, Duration::ZERO, None);
+        // настоящая ошибка того же адреса — другая строка, повторы отказов её не трогают
+        s.record("a.claude.ai:443", "", 0, 0, Duration::ZERO, Some("сбой".into()));
+        for _ in 0..LOG_ROWS * 2 {
+            let before = s.revision();
+            s.refused("a.claude.ai:443", "отклонён");
+            s.refused("bzr.openai.com:443", "отклонён");
+            assert!(s.revision() > before);
+        }
+        let rows = |s: &Stats| s.snapshot().log.iter().map(|r| (r.host.clone(), r.error.clone().unwrap_or_default())).collect::<Vec<_>>();
+        let row = |host: &str, error: &str| (host.to_string(), error.to_string());
+        let kept = [row("a.claude.ai:443", "сбой"), row("claude.ai:443", "")];
+        assert_eq!(rows(&s), [&[row("bzr.openai.com:443", "отклонён"), row("a.claude.ai:443", "отклонён")][..], &kept].concat());
+        // повтор переносит строку наверх
+        s.refused("a.claude.ai:443", "отклонён");
+        assert_eq!(rows(&s), [&[row("a.claude.ai:443", "отклонён"), row("bzr.openai.com:443", "отклонён")][..], &kept].concat());
+        // таблица сайтов и объёмы — только от настоящих соединений
+        let snap = s.snapshot();
+        assert_eq!(snap.hosts.iter().map(|h| (h.host.as_str(), h.conns, h.errors)).collect::<Vec<_>>(), [("claude.ai", 2, 1)]);
+        assert_eq!((snap.total_up, snap.total_down), (1, 2));
+    }
+
+    #[test]
+    fn site_of_keeps_the_whole_name_in_shared_zones() {
+        for host in [
+            "openaiassets.blob.core.windows.net",
+            "openaiapi-site.azureedge.net",
+            "agent-stores.s3.amazonaws.com",
+            "antigravity-ide-auto-updater-974169037036.us-central1.run.app",
+            "gemini.google.com",
+            "alkalicore-pa.clients6.google.com",
+            "gemini.gstatic.com",
+            "alkalimakersuiteapplets.pa.googleapis.com",
+            "dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com",
+            "o33249.ingest.us.sentry.io",
+            "de5282c3ca0c.edge.sdk.awswaf.com",
+            "antigravity.static.usercontent.goog",
+        ] {
+            assert_eq!(site_of(&format!("{host}:443")), host);
+        }
+        // сама зона и похожее на неё имя — как обычно
+        assert_eq!((site_of("google.com:443"), site_of("www.notsentry.io:443")), ("google.com".into(), "notsentry.io".into()));
     }
 }

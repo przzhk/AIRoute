@@ -393,3 +393,52 @@ fn setup_done_is_persisted_and_survives_import() {
     assert!(!old.setup_done);
     assert!(saved.merge_import(old).0.setup_done);
 }
+
+// ---------- перенос набора «Gemini» ----------
+
+/// Старый выбор: набор «Gemini» включён или нет, группа antigravity включена или нет.
+fn old_gemini(preset: bool, group: bool) -> String {
+    format!(r#"{{"theme":"dark","groups":{{"claude":true,"antigravity":{group}}},"presets":{{"gemini":{preset},"cursor":true}},"extra_domains":["a.com","https://AI.Studio/x","gemini.google.com"],"token":"t"}}"#)
+}
+
+#[test]
+fn removed_gemini_preset_is_migrated_the_same_way_on_load_and_import() {
+    let _g = home();
+    let kept = ["a.com", "https://AI.Studio/x", "gemini.google.com"];
+    let moved = ["a.com", "https://AI.Studio/x", "gemini.google.com", "aistudio.google.com", "makersuite.google.com", "alkalimakersuite-pa.clients6.google.com"];
+    for (preset, group, want) in [(true, false, &moved[..]), (true, true, &kept[..]), (false, false, &kept[..]), (false, true, &kept[..])] {
+        let file = old_gemini(preset, group);
+        std::fs::write(config_path(), &file).unwrap();
+        for c in [Config::load().unwrap(), Config::parse_import(file.as_bytes()).unwrap()] {
+            assert_eq!(c.extra_domains, want, "набор {preset}, группа {group}");
+            assert_eq!(c.presets.keys().collect::<Vec<_>>(), ["cursor"]);
+            // остальное не тронуто
+            assert_eq!((c.theme.as_str(), c.token.as_str(), c.groups["claude"], c.groups["antigravity"]), ("dark", "t", true, group));
+            assert!(c.domains().contains(&"gemini.google.com".to_string()));
+        }
+        // перенос сам по себе файл не переписывает, а повторный ничего не меняет
+        Config::update(|_| Ok(())).unwrap();
+        assert_eq!(std::fs::read_to_string(config_path()).unwrap(), file);
+        let (saved, _) = Config::update(|c| {
+            c.notify = false;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!std::fs::read_to_string(config_path()).unwrap().contains("\"gemini\":"));
+        assert_eq!(Config::load().unwrap(), saved);
+        assert_eq!(saved.extra_domains, want);
+    }
+}
+
+#[test]
+fn migration_leaves_a_fresh_config_as_it_is() {
+    let _g = home();
+    Config::default().save().unwrap();
+    assert_eq!(Config::load().unwrap(), Config::default());
+    // без списка групп все включены, и переносить адреса незачем
+    let empty = br#"{"groups":{},"presets":{"gemini":true}}"#;
+    std::fs::write(config_path(), empty).unwrap();
+    for c in [Config::load().unwrap(), Config::parse_import(empty).unwrap()] {
+        assert!(c.extra_domains.is_empty() && c.presets.is_empty());
+    }
+}

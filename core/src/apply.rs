@@ -4,7 +4,8 @@
 //! Если релей не готов, все интеграции снимаются: система не должна указывать на неработающий порт.
 //! Что ставить и что возвращать, решает учёт в owned.rs, поэтому чужие настройки не трогаются.
 
-use crate::config::{build_pac, Config};
+use crate::config::Config;
+use crate::route::{build_pac, Rules};
 use crate::{integrations as i, platform};
 use std::time::Duration;
 
@@ -32,7 +33,7 @@ struct Windows;
 impl System for Windows {
     fn pac(&mut self, e: &Config) -> Result<(), String> {
         // тело PAC — то же, что отдаёт релей: по нему видно, изменилось ли что-то для программ
-        platform::set_system_pac(e.system_pac, e.relay_port, &build_pac(&e.domains(), e.relay_port))
+        platform::set_system_pac(e.system_pac, e.relay_port, &build_pac(&Rules::new(e), e.relay_port))
     }
     fn claude(&mut self, e: &Config) -> Result<(), String> {
         i::set_claude_code(e.claude_code, e.relay_port)

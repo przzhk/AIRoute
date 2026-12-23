@@ -2,7 +2,8 @@
 
 use crate::state::{apply_guard, lock, load, next_revision, track_on, AppState, RelayState};
 use crate::tray;
-use airoute_core::config::{self, Config, Group, ProxyEntry, GROUPS, PRESETS};
+use airoute_core::config::{self, Config, ProxyEntry};
+use airoute_core::hosts::{Group, GROUPS, PRESETS};
 use airoute_core::platform::{self, APPS};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};

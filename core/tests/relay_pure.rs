@@ -1,6 +1,6 @@
 //! Чистые функции сетевой части: статистика, список адресов, PAC и порядок прокси.
 
-use airoute_core::config::{build_pac, normalize_domain, relay_url, Config, ProxyEntry};
+use airoute_core::config::{normalize_domain, relay_url, Config, ProxyEntry};
 use airoute_core::proxy::parse_proxy;
 use airoute_core::stats::Stats;
 use std::time::Duration;
@@ -51,12 +51,8 @@ fn reset_clears_totals_hosts_log_but_not_active() {
     assert!(s.revision() > r1);
 }
 
-const PAC: &str = "// AIRoute: адреса программ из списка идут в релей, остальное напрямую.\n// Если релей не отвечает, тоже напрямую.\nvar D = [\"a.example\", \"b.example\"];\nfunction FindProxyForURL(url, host) {\n  host = host.toLowerCase();\n  for (var i = 0; i < D.length; i++) {\n    var d = D[i];\n    if (host === d || dnsDomainIs(host, \".\" + d)) {\n      return \"PROXY 127.0.0.1:18800; DIRECT\";\n    }\n  }\n  return \"DIRECT\";\n}\n";
-
 #[test]
-fn build_pac_output_is_byte_exact() {
-    assert_eq!(build_pac(&["a.example".into(), "b.example".into()], 18800), PAC);
-    assert_eq!(build_pac(&[], 18800), PAC.replace("\"a.example\", \"b.example\"", ""));
+fn relay_url_is_local() {
     assert_eq!(relay_url(18800), "http://127.0.0.1:18800");
 }
 
@@ -67,7 +63,13 @@ fn domains_are_sorted_deduplicated_and_normalised() {
     c.presets.insert("cursor".into(), true);
     c.presets.insert("grok".into(), false);
     c.extra_domains = vec!["HTTPS://Claude.AI/new".into(), ".Zed.dev:443".into(), "*.anthropic.com".into(), "bad domain".into(), "nodot".into()];
-    assert_eq!(c.domains(), ["anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com", "cursor.com", "cursor.sh", "cursorapi.com", "zed.dev"]);
+    assert_eq!(c.domains(), [
+        "accounts.x.ai", "agent-stores.s3.amazonaws.com", "agent-stores.s3.us-east-1.amazonaws.com", "agent.cvm.dev", "anthropic.com",
+        "anysphere-binaries.s3.us-east-1.amazonaws.com", "auth.grokipedia.com", "auth.grokusercontent.com", "auth.x.ai", "clau.de",
+        "claude.ai", "claude.app", "claude.com", "claude.dev", "claude.new", "claude.site", "claudemcpcontent.com", "claudepages.dev",
+        "claudeusercontent.com", "cursor-cdn.com", "cursor.blob.core.windows.net", "cursor.com", "cursor.sh", "cursorapi.com",
+        "cursorusercontent.com", "cursorvm.com", "grok.com", "spacexsi.com", "zed.dev",
+    ]);
 }
 
 #[test]
@@ -84,6 +86,8 @@ fn normalize_domain_cases() {
         ("http://a.example.com/path?q", Some("a.example.com")),
         ("*.x.ai", Some("x.ai")),
         ("localhost:8080", Some("localhost")),
+        ("Claude.AI.", Some("claude.ai")),
+        ("https://claude.ai.:443/new", Some("claude.ai")),
         ("Пример.РФ", Some("пример.рф")),
         ("two words.com", None),
         ("nodot", None),

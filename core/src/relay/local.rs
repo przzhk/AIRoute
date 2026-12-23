@@ -2,7 +2,8 @@
 //! Формат /health и /quit не меняется: по нему старая копия программы и новая понимают друг друга.
 
 use super::Relay;
-use crate::config::{build_pac, Config};
+use crate::config::Config;
+use crate::route::build_pac;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -10,17 +11,17 @@ use tokio::net::TcpStream;
 impl Relay {
     pub(super) async fn local(&self, mut client: TcpStream, req: &httparse::Request<'_, '_>) -> Result<(), String> {
         let path = req.path.unwrap_or("").split('?').next().unwrap_or("");
-        let cfg = self.config();
+        let now = self.loaded();
         match path {
             "/proxy.pac" | "/wpad.dat" => {
                 let headers = "Content-Type: application/x-ns-proxy-autoconfig\r\nCache-Control: no-store\r\n";
-                reply(&mut client, "200 OK", headers, &build_pac(&cfg.domains(), self.port)).await
+                reply(&mut client, "200 OK", headers, &build_pac(&now.rules, self.port)).await
             }
             "/health" => {
-                let body = format!("airoute ok port={} proxy={}\n", self.port, !cfg.proxies.is_empty());
+                let body = format!("airoute ok port={} proxy={}\n", self.port, !now.cfg.proxies.is_empty());
                 respond(&mut client, 200, &body).await
             }
-            "/quit" => self.quit(client, req, &cfg).await,
+            "/quit" => self.quit(client, req, &now.cfg).await,
             _ => respond(&mut client, 404, "AIRoute relay").await,
         }
     }
