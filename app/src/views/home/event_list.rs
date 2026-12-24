@@ -10,7 +10,7 @@ const DAY_MS: f64 = 24.0 * 3_600_000.0;
 #[component]
 pub fn EventList(#[prop(into)] events: Signal<Vec<LinkEvent>>) -> impl IntoView {
     view! {
-        <ul class="events">
+        <ul class="log">
             <For each=move || events.get() key=|e| (e.ts, e.kind as u8, e.text.clone()) let:event>
                 <EventRow event=event />
             </For>

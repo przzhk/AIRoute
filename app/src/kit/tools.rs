@@ -6,40 +6,40 @@ use airoute_contract::{AppId, LinkPhase, Stage, Tool, ToolView};
 
 pub fn stage_text(stage: Stage) -> &'static str {
     match stage {
-        Stage::Prepare => "Готовим установку",
-        Stage::Download => "Скачиваем",
-        Stage::Install => "Устанавливаем",
-        Stage::Connect => "Подключаем к прокси",
+        Stage::Prepare => "Готовлю установку",
+        Stage::Download => "Скачиваю",
+        Stage::Install => "Устанавливаю",
+        Stage::Connect => "Подключаю к прокси",
     }
 }
 
 /// Почему сейчас ставить нельзя; None — можно. Загрузка идёт только через проверенную связь.
 pub fn install_block(on: bool, phase: LinkPhase) -> Option<&'static str> {
     if !on || phase == LinkPhase::Off {
-        return Some("Чтобы установить, включите AIRoute: загрузка идёт через прокси.");
+        return Some("Чтобы установить, включите AIRoute");
     }
     match phase {
         LinkPhase::Online => None,
-        LinkPhase::Starting | LinkPhase::Checking => Some("Установить можно, когда проверим связь с прокси."),
-        _ => Some("Чтобы установить, дождитесь связи с прокси."),
+        LinkPhase::Starting | LinkPhase::Checking => Some("Установить можно, когда проверим связь"),
+        _ => Some("Чтобы установить, дождитесь связи"),
     }
 }
 
 /// Что сейчас с инструментом, который уже установлен.
 pub fn tool_verdict(tool: ToolView, on: bool, chosen: bool, program: &str) -> Verdict {
     if tool.connected && tool.running {
-        return Verdict::new(Tone::Warn, "Открыт сейчас", "Закройте его и откройте заново, чтобы он пошёл через прокси.");
+        return Verdict::new(Tone::Warn, "Открыт сейчас", "Откройте заново, чтобы пошёл через прокси");
     }
     if tool.connected {
-        return Verdict::new(Tone::Good, "Подключён", "Идёт через прокси.");
+        return Verdict::new(Tone::Good, "Подключён", "");
     }
     if !on {
-        return Verdict::new(Tone::Idle, "Установлен", "Подключится, когда включите AIRoute.");
+        return Verdict::new(Tone::Idle, "Установлен", "Подключится вместе с AIRoute");
     }
     if !chosen {
-        return Verdict::new(Tone::Idle, "Установлен", format!("Подключится, когда включите переключатель «{program}»."));
+        return Verdict::new(Tone::Idle, "Установлен", format!("Подключится, когда включите «{program}»"));
     }
-    Verdict::new(Tone::Warn, "Не подключён", format!("Выключите и снова включите переключатель «{program}»."))
+    Verdict::new(Tone::Warn, "Не подключён", format!("Выключите и снова включите «{program}»"))
 }
 
 /// Инструмент для терминала, который идёт вместе с программой.
@@ -70,9 +70,9 @@ mod tests {
         let tool = ToolView { installed: true, connected: true, running: false };
         let why = |v: Verdict| v.why.unwrap_or_default();
         assert_eq!(tool_verdict(tool, true, true, "Claude").word, "Подключён");
-        assert!(why(tool_verdict(ToolView { running: true, ..tool }, true, true, "Claude")).contains("откройте заново"));
+        assert!(why(tool_verdict(ToolView { running: true, ..tool }, true, true, "Claude")).contains("Откройте заново"));
         let apart = ToolView { connected: false, ..tool };
-        assert!(why(tool_verdict(apart, false, true, "Claude")).contains("включите AIRoute"));
+        assert!(why(tool_verdict(apart, false, true, "Claude")).contains("вместе с AIRoute"));
         assert!(why(tool_verdict(apart, true, false, "Claude")).contains("«Claude»"));
     }
 }

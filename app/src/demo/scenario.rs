@@ -47,6 +47,7 @@ pub fn with_phase(s: &State, phase: LinkPhase, now: i64) -> State {
     let country = match phase {
         Blocked => "RU",
         Starting => "",
+        _ if s.home.is_some() => "FI",
         _ => "NL",
     };
     let frozen = if bad && s.guard.freeze && !s.guard.released {
@@ -119,7 +120,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
         running: running.contains(&id),
     });
     let count: f64 = param("proxies").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
-    let proxies = if empty {
+    let mut proxies = if empty {
         Vec::new()
     } else if count > 0.0 {
         data::many_proxies(count as usize)
@@ -128,6 +129,9 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
     } else {
         data::proxies()
     };
+    if has("backup") {
+        proxies.iter_mut().enumerate().for_each(|(i, p)| p.active = i == 1);
+    }
     let tool = |id| {
         let installed = tools.contains(&id);
         ToolView { installed, connected: installed && phase != LinkPhase::Off, running: false }
@@ -137,7 +141,8 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
     let base = State {
         revision: 1,
         proxies,
-        active: (!empty).then(|| if has("backup") { "p3" } else { "p1" }.into()),
+        active: (!empty).then(|| if has("backup") { "p2" } else { "p1" }.into()),
+        home: (!empty && has("backup")).then(|| "p1".into()),
         failover: true,
         relay_port: 17890,
         relay_error: if has("relay") { "Порт 17890 занят другой программой." } else { "" }.into(),
@@ -165,7 +170,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
         apps: apps.into(),
         country: String::new(),
         ip: String::new(),
-        version: "2.5.0".into(),
+        version: "2.6.0".into(),
         link: LinkView { since: now, on_backup: has("backup"), ..LinkView::default() },
         guard: GuardView {
             protect: param("protect").as_deref() != Some("0"),

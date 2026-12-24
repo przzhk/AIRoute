@@ -3,7 +3,8 @@
 use airoute_contract::Theme;
 use leptos::ev;
 use leptos::prelude::*;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::prelude::*;
+use web_sys::{Element, ResizeObserver};
 
 fn media(query: &str) -> Option<web_sys::MediaQueryList> {
     window().match_media(query).ok().flatten()
@@ -45,8 +46,8 @@ pub fn follow_theme(theme: Memo<Theme>) {
     const DARK: &str = "(prefers-color-scheme: dark)";
     let system_dark = RwSignal::new(matches(DARK));
     if let Some(query) = media(DARK) {
-        let changed = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || system_dark.set(matches(DARK)));
-        let _ = query.add_event_listener_with_callback("change", wasm_bindgen::JsCast::unchecked_ref(changed.as_ref()));
+        let changed = Closure::<dyn Fn()>::new(move || system_dark.set(matches(DARK)));
+        let _ = query.add_event_listener_with_callback("change", changed.as_ref().unchecked_ref());
         // слушают один объект запроса: его и обработчик держим до конца жизни окна
         changed.forget();
         std::mem::forget(query);
@@ -74,4 +75,18 @@ pub fn remember(key: &str, value: &str) {
     if let Some(storage) = storage() {
         let _: Result<(), JsValue> = storage.set_item(key, value);
     }
+}
+
+/// Звать changed при каждом изменении размера узла (и сразу после подписки). Подписка живёт, пока жив вызывающий:
+/// внутри эффекта — до его следующего запуска.
+pub fn watch_size(el: &Element, changed: impl FnMut() + 'static) {
+    let callback = Closure::<dyn FnMut()>::new(changed);
+    let Ok(observer) = ResizeObserver::new(callback.as_ref().unchecked_ref()) else { return };
+    observer.observe(el);
+    let held = StoredValue::new_local(Some((observer, callback)));
+    on_cleanup(move || {
+        if let Some((observer, _)) = held.try_update_value(Option::take).flatten() {
+            observer.disconnect();
+        }
+    });
 }

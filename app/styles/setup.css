@@ -1,58 +1,43 @@
-/* мастер первой настройки: сверху три станции на линии, ниже шаг */
-.setup{flex:1;min-height:0;display:flex;flex-direction:column}
-.setup-head{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:0 24px 12px}
-.path{position:relative;flex:0 1 440px}
-.path ol{position:relative;display:flex;justify-content:space-between}
-.path-line{position:absolute;left:10px;right:10px;top:9px;height:6px;border-radius:3px;background:var(--raised-2)}
-.path-line i{position:absolute;inset:0;border-radius:3px;background:var(--good);transform-origin:left;transition:transform 300ms var(--ease-in-out)}
-.path li button{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--faint);font-size:13px;font-weight:600;border-radius:8px}
-.path li:first-child button{align-items:flex-start}
-.path li:last-child button{align-items:flex-end}
-.path li.past button{color:var(--soft)}
-.path li.now button{color:var(--text)}
-.path .node{width:24px;height:24px;border-radius:50%;background:var(--ground);box-shadow:inset 0 0 0 5px var(--raised-2);transition:box-shadow 200ms ease 150ms,background-color 200ms ease 150ms}
-.path .now .node{background:var(--surface);box-shadow:inset 0 0 0 5px var(--good)}
-.path .past .node{background:var(--good);box-shadow:inset 0 0 0 5px var(--good)}
-.setup-head .link{flex:none}
-
-.setup-stage{position:relative;flex:1;min-height:0;overflow:hidden}
-.setup-slide{position:absolute;inset:0;display:flex}
-.setup-screen{flex:1;min-width:0;display:flex;flex-direction:column}
-.setup-body{flex:1;min-height:0;overflow:hidden auto;padding:6px 24px 18px;scrollbar-width:thin;scrollbar-color:var(--raised-2) transparent}
-.setup-body>*{max-width:760px;margin-left:auto;margin-right:auto}
-.setup-body>header{margin-bottom:18px}
-.setup-body>header .lead{font-size:14.5px}
-.setup-body .row{min-height:52px;padding-top:8px;padding-bottom:8px}
-.setup-body>.link{display:block;width:fit-content;margin-top:12px;margin-left:max(0px,calc(50% - 380px))}
-.setup-body>.callout,.setup-body>.hint{margin-top:14px}
-.setup-body>.sec{margin:18px auto 10px}
-.setup-body .under{margin-top:-6px;margin-bottom:10px}
-.setup-body .chips{justify-content:flex-start}
-.setup-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:12px 24px;border-top:1px solid var(--line)}
-.setup-actions .btn{height:38px;padding:0 18px}
-.setup-actions .back{margin-right:auto}
-.pick{cursor:pointer;transition:background-color var(--t-quick) ease}
-.pick .t{display:block}
-.pick:first-child{border-radius:var(--r-panel) var(--r-panel) 0 0}.pick:last-child{border-radius:0 0 var(--r-panel) var(--r-panel)}.pick:only-child{border-radius:var(--r-panel)}
-.offers{display:grid;gap:14px;margin-top:12px}
-.setup-body>.offers-later{margin-top:10px}
-
-.setup-checks{margin-top:14px}
-.setup-checks>summary{display:flex;align-items:center;gap:9px;padding:14px 16px;font-weight:550;list-style:none;cursor:pointer}
-.setup-checks>summary::-webkit-details-marker{display:none}
-.setup-checks>summary .more{margin-left:auto;color:var(--soft);font-weight:400}
-.setup-checks[open]>summary .more{display:none}
-.setup-checks .checks{padding:0 16px 8px}
-.setup-body>.boot-row{margin-top:14px}
-
-/* последний шаг: общая схема линий в поле постоянной высоты */
-.setup-field{display:grid;height:clamp(272px,50vh,336px)}
-.setup-body>.setup-field+.hint{margin-top:12px}
-
-@media (hover:hover) and (pointer:fine){
-  .path li button:hover:not(:disabled){color:var(--text)}
-  .pick:hover{background:color-mix(in srgb,var(--raised) 55%,transparent)}
-}
-@media (prefers-reduced-motion:reduce){
-  .path-line i{transition:none}
+/* Быстрая настройка: шаги поднимаются по той же линии */
+.setup{display:grid;grid-template-columns:300px minmax(0,1fr);overflow:hidden}
+.climb{position:relative;margin:12px 0 28px 28px}
+.climb>svg{position:absolute;left:0;top:0;width:272px;height:100%;overflow:visible}
+.climb>svg path{fill:none;stroke-width:12;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.climb .bg{stroke:var(--raised)}
+.climb .cs{stroke:var(--route-case);stroke-width:17}
+.climb .fg{stroke:var(--lime)}
+.climb li{position:absolute}
+.climb button{display:flex;align-items:center;gap:18px;font-size:16px;line-height:22px;font-weight:600;color:var(--text-2);border-radius:var(--r-full)}
+.climb li b{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--raised);font-weight:700}
+.climb li.done b{background:var(--lime);color:var(--on-lime);box-shadow:0 0 0 2.5px var(--route-case)}
+.climb li.cur button{color:var(--text)}
+.climb li.cur b{background:var(--on-lime);color:var(--lime);box-shadow:0 0 0 5px var(--lime),0 0 0 7.5px var(--route-case)}
+.setup-stage{position:relative;display:grid;min-width:0;min-height:0}
+.setup-slide{grid-area:1/1;min-width:0;min-height:0;overflow:hidden auto;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
+.setup-slide form{display:flex;flex-direction:column;gap:20px;min-height:100%;padding:28px 40px 0 20px}
+.setup-slide form>*{flex:none}
+.setup h1{font-size:28px;line-height:36px;text-wrap:balance}
+.setup h1+p{margin-top:8px;font-size:16px;line-height:24px;color:var(--text-2)}
+/* кнопки шага на виду, даже когда содержимое длиннее окна */
+.setup .foot{position:sticky;bottom:0;z-index:3;display:flex;gap:8px;margin-top:auto;padding:12px 0 28px;background:var(--bg)}
+.setup .foot .grow{flex:1}
+.setup .row{min-height:60px}
+.setup .row label{display:flex;align-items:center;gap:16px;flex:1;min-width:0;cursor:pointer}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 12px 0 8px;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--border);font-size:13px;font-weight:600}
+.chip .tile{--tile:24px}
+.chip[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--good)}
+.setup .country{grid-template-columns:minmax(0,1fr)}
+.setup .callout{margin:0}
+.offers .part{padding:12px 20px}
+.offers .part+.part{border-top:1px solid var(--border)}
+.setup .route{--u:44px;--lvl:120px;--pw:200px;--ph:96px;--cw:88px;--flag:88px;--w:12px;grid-template-columns:var(--pw) minmax(100px,220px) var(--cw)}
+.setup .route .flat.low{display:none}
+.setup .state-line{display:flex;align-items:center;gap:10px;font-size:16px;line-height:24px}
+@container win (max-width:900px){
+  .setup{grid-template-columns:264px minmax(0,1fr)}
+  .climb{margin-left:20px}
+  .climb>svg{width:218px}
+  .climb button{gap:12px}
+  .setup-slide form{padding-right:28px}
 }

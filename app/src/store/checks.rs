@@ -1,6 +1,6 @@
 use super::{Store, Toasts};
 use crate::ipc::api;
-use airoute_contract::{CheckItem, Status};
+use airoute_contract::CheckItem;
 use leptos::prelude::*;
 
 /// Ответ проверки прокси и когда он пришёл (мс с 1970).
@@ -8,12 +8,6 @@ use leptos::prelude::*;
 pub struct Checked {
     pub items: Vec<CheckItem>,
     pub at: i64,
-}
-
-impl Checked {
-    pub fn problems(&self) -> usize {
-        self.items.iter().filter(|item| item.status == Status::Fail).count()
-    }
 }
 
 /// Проверка прокси. Считается только последний запуск: ответ прежнего, пришедший позже, не затирает новый.

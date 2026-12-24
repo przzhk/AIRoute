@@ -39,6 +39,7 @@ fn build_state(c: &Config, f: StateFacts, on_since: impl FnOnce(bool) -> i64) ->
     State {
         proxies: c.proxies.iter().map(|e| proxy_view(c, e)).collect(),
         active: c.active_proxy().map(|e| e.id.clone()),
+        home: c.proxies.iter().map(|e| &e.id).find(|id| **id == c.home_proxy).cloned(),
         failover: c.failover,
         relay_port: c.relay_port,
         relay_error: relay_error(&f.relay, c.system_pac, f.pac),
@@ -245,6 +246,7 @@ mod tests {
                 {"id": "p2", "name": display(1), "scheme": "http", "display": display(1), "active": true, "incomplete": false},
             ],
             "active": "p2",
+            "home": null,
             "failover": true,
             "relayPort": 18765,
             "relayError": "",
@@ -300,6 +302,14 @@ mod tests {
         assert_eq!(v["active"], Value::Null);
         assert_eq!(v["proxies"], json!([]));
         assert_eq!((&v["on"], &v["onSince"]), (&json!(false), &json!(0)));
+    }
+
+    #[test]
+    fn home_is_shown_only_while_that_proxy_exists() {
+        for (saved, shown) in [("p1", json!("p1")), ("", Value::Null), ("gone", Value::Null)] {
+            let c = Config { home_proxy: saved.into(), ..sample() };
+            assert_eq!(state_of(&c, facts())["home"], shown, "{saved}");
+        }
     }
 
     #[test]

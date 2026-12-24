@@ -1,9 +1,9 @@
 use super::screen::{heading, Screen};
 use crate::components::button::{Button, Variant};
+use crate::components::flag::Flag;
 use crate::components::ico::{Ico, Icon};
-use crate::components::panel::Panel;
 use crate::components::proxy_draft::use_proxy_draft;
-use crate::components::proxy_fields::ProxyFields;
+use crate::components::proxy_fields::{OtherWay, ProxyFields};
 use crate::ipc::api;
 use crate::kit::format::capitalize;
 use crate::store::{St, Store};
@@ -42,41 +42,40 @@ async fn save_draft(st: St, store: Store, raw: String, mine: RwSignal<Option<Str
 #[component]
 fn SavedProxies(on_pick: Callback<String>) -> impl IntoView {
     let st = St::get();
+    let countries = Store::get().countries;
     let proxies = st.pick(|s| s.proxies.clone());
     // отметка меняется только вслед за состоянием программы: после нажатия вернуть её на место
     let restore = Trigger::new();
+    let row = move |id: String| {
+        let id = StoredValue::new(id);
+        let saved = Memo::new(move |_| proxies.with(|all| id.with_value(|id| all.iter().find(|p| p.id == *id).cloned())));
+        let active = move || {
+            restore.track();
+            saved.with(|p| p.as_ref().is_some_and(|p| p.active))
+        };
+        let name = move || saved.with(|p| p.as_ref().map(|p| p.name.clone()));
+        let display = move || saved.with(|p| p.as_ref().map(|p| p.display.clone()));
+        let country = Signal::derive(move || id.with_value(|id| countries.of(id)).unwrap_or_default());
+        view! {
+            <label class="row">
+                <Flag code=country size=40 />
+                <span class="who"><strong>{name}</strong><span class="mono muted clip">{display}</span></span>
+                <input type="radio" name="proxy" prop:checked=active on:change=move |_| {
+                    restore.notify();
+                    on_pick.run(id.get_value());
+                } />
+            </label>
+        }
+    };
     view! {
-        <Panel>
-            <For each=move || proxies.get() key=|p| p.id.clone() let:proxy>
-                {
-                    let id = StoredValue::new(proxy.id);
-                    let saved = Memo::new(move |_| proxies.with(|all| id.with_value(|id| all.iter().find(|p| p.id == *id).cloned())));
-                    let active = move || {
-                        restore.track();
-                        saved.with(|p| p.as_ref().is_some_and(|p| p.active))
-                    };
-                    let name = move || saved.with(|p| p.as_ref().map(|p| p.name.clone()));
-                    let display = move || saved.with(|p| p.as_ref().map(|p| p.display.clone()));
-                    view! {
-                        <label class="row pick">
-                            <input type="radio" name="proxy" prop:checked=active on:change=move |_| {
-                                restore.notify();
-                                on_pick.run(id.get_value());
-                            } />
-                            <span class="grow">
-                                <span class="t clip">{name}</span>
-                                <span class="d mono clip">{display}</span>
-                            </span>
-                        </label>
-                    }
-                }
-            </For>
-        </Panel>
+        <div class="list">
+            <For each=move || proxies.with(|all| all.iter().map(|p| p.id.clone()).collect::<Vec<_>>()) key=Clone::clone children=row />
+        </div>
     }
 }
 
 #[component]
-pub fn ProxyStep(next: Callback<()>) -> impl IntoView {
+pub fn ProxyStep(next: Callback<()>, skip: Memo<&'static str>, on_close: Callback<()>) -> impl IntoView {
     let st = St::get();
     let store = Store::get();
     let draft = use_proxy_draft();
@@ -131,49 +130,37 @@ pub fn ProxyStep(next: Callback<()>) -> impl IntoView {
         adding.update(|adding| *adding = !*adding);
     };
 
-    let hero = move || {
-        heading(
-            Signal::derive(move || if adding.get() { "Вставьте данные прокси" } else { "Через какой прокси идти" }),
-            Signal::derive(move || {
-                if adding.get() {
-                    "Скопируйте их из письма или личного кабинета сервиса, где вы взяли прокси. Можно вставить строку целиком."
-                } else {
-                    "Выберите один из сохранённых или добавьте новый."
-                }
-            }),
-        )
-    };
+    let title = Signal::derive(move || if adding.get() { "Вставьте строку прокси" } else { "Через какой прокси идти" });
+    let text = Signal::derive(move || if adding.get() { "Она в письме или личном кабинете сервиса, где вы взяли прокси" } else { "" });
     let failed = Memo::new(move |_| error.with(Option::is_some));
     let actions = move || {
         view! {
-            <Show when=move || failed.get()>
-                <Button variant=Variant::Ghost on:click=move |_| { next.try_run(()); }>"Продолжить без проверки"</Button>
-            </Show>
             <Button kind="submit" variant=Variant::Primary busy=busy disabled=incomplete>
                 {move || if failed.get() { "Проверить ещё раз" } else { "Проверить и продолжить" }}
             </Button>
         }
     };
 
+    let skip_button = move || view! { <Button variant=Variant::Ghost on:click=move |_| on_close.run(())>{move || skip.get()}</Button> };
+
     view! {
-        <Screen hero=hero actions=actions on_submit=submit>
+        <Screen hero=move || heading(title, text) start=skip_button actions=actions on_submit=submit>
             <Show when=move || adding.get() fallback=move || view! { <SavedProxies on_pick=pick /> }>
-                <Panel pad=true>
-                    <ProxyFields draft=draft auto_focus=true />
-                </Panel>
+                <ProxyFields draft=draft auto_focus=true />
             </Show>
-            <Show when=move || some.get() && mine.with(Option::is_none)>
-                <button type="button" class="link" on:click=switch_mode>
-                    {move || if adding.get() { "Выбрать из сохранённых" } else { "Добавить другой прокси" }}
-                </button>
-            </Show>
-            <Show when=move || busy.get()>
-                <p class="hint" role="status">"Проверяю связь с прокси…"</p>
-            </Show>
+            <div class="btns">
+                <Show when=move || adding.get()><OtherWay draft=draft /></Show>
+                <Show when=move || some.get() && mine.with(Option::is_none)>
+                    <Button on:click=switch_mode>{move || if adding.get() { "Выбрать из сохранённых" } else { "Добавить другой" }}</Button>
+                </Show>
+                <Show when=move || failed.get()>
+                    <Button on:click=move |_| { next.try_run(()); }>"Продолжить без проверки"</Button>
+                </Show>
+            </div>
             {move || error.get().map(|e| view! {
                 <div class="callout" role="alert">
                     <Ico icon=Icon::ALERT />
-                    <span><b>"Прокси не отвечает."</b> " " {reason(&e)} " Проверьте адрес, логин и пароль."</span>
+                    <span>{reason(&e)} " Проверьте адрес, логин и пароль"</span>
                 </div>
             })}
         </Screen>

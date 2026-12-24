@@ -1,8 +1,6 @@
 use crate::components::app_icon::AppIcon;
-use crate::components::button::Button;
+use crate::components::button::{Button, Size};
 use crate::components::ico::{Ico, Icon};
-use crate::components::panel::Panel;
-use crate::components::row::{Content, Row};
 use crate::ipc::api;
 use crate::store::Store;
 use airoute_contract::{AppId, AppView};
@@ -58,24 +56,27 @@ fn restart_row(app: AppView, restarts: Restarts) -> impl IntoView {
     let done = Memo::new(move |_| state.get() == Some(Restart::Done));
     let busy = Signal::derive(move || state.get() == Some(Restart::Busy));
     view! {
-        <Row title=app.name desc=Content::when(move || done.get(), "Перезапущен")
-            lead=move || view! { <AppIcon id=id.as_str().to_string() icon=icon size=32.0 /> }>
-            <Show when=move || done.get() fallback=move || view! { <Button busy=busy on:click=move |_| restarts.restart(id)>"Перезапустить"</Button> }>
-                <Ico icon=Icon::CHECK class="good" />
+        <div class="row">
+            <AppIcon id=id.as_str().to_string() icon=icon />
+            <div class="who"><strong>{app.name}</strong></div>
+            <Show when=move || done.get() fallback=move || view! { <Button size=Size::Small busy=busy on:click=move |_| restarts.restart(id)>"Перезапустить"</Button> }>
+                <span class="done" role="status"><Ico icon=Icon::CHECK class="good" />"Перезапущен"</span>
             </Show>
-        </Row>
+        </div>
     }
 }
 
 #[component]
 pub fn RestartList(#[prop(into)] apps: Signal<Vec<AppView>>, restarts: Restarts) -> impl IntoView {
     view! {
-        <h2 class="sec">"Перезапустите открытые программы"</h2>
-        <p class="hint under">"Они пойдут через прокси только после перезапуска. Сначала сохраните в них работу."</p>
-        <Panel>
+        <section>
+            <h2>"Перезапустите открытые программы"</h2>
+            <p class="muted">"Через прокси они пойдут только после этого. Сначала сохраните в них работу"</p>
+        </section>
+        <div class="list">
             <For each=move || apps.get() key=|a| a.id let:app>
                 {restart_row(app, restarts)}
             </For>
-        </Panel>
+        </div>
     }
 }

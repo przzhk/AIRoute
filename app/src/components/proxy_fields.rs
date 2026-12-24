@@ -1,5 +1,6 @@
+use super::button::Button;
 use super::ico::{Ico, Icon};
-use super::proxy_draft::{ProxyDraft, ProxyParts};
+use super::proxy_draft::{ProxyDraft, ProxyParts, Seen};
 use super::seg::Seg;
 use leptos::html::Input;
 use leptos::prelude::*;
@@ -8,8 +9,9 @@ use leptos::prelude::*;
 fn focused() -> NodeRef<Input> {
     let node = NodeRef::<Input>::new();
     Effect::new(move |_| {
+        // после кадра: лист, в котором стоит поле, сначала берёт фокус себе
         if let Some(input) = node.get() {
-            let _ = input.focus();
+            request_animation_frame(move || drop(input.focus()));
         }
     });
     node
@@ -38,27 +40,26 @@ fn ManualFields(draft: ProxyDraft) -> impl IntoView {
     let (pass, set_pass) = part(draft, |f| &f.pass, |f, v| f.pass = v);
     let scheme = Memo::new(move |_| draft.fields.with(|f| f.scheme));
     view! {
-        <div class="pf-grid">
-            <div class="field wide">
-                <span>"Тип"</span>
-                <Seg label="Тип прокси" value=scheme options=[("http", "HTTP"), ("https", "HTTPS"), ("socks5", "SOCKS5")]
-                    on_change=move |scheme| draft.fields.update(|f| f.scheme = scheme) />
-            </div>
-            <label class="field host">
-                <span>"Адрес"</span>
-                <input class="input mono" node_ref=first prop:value=host on:input=set_host placeholder="203.0.113.10" spellcheck="false" />
+        <Seg label="Тип прокси" value=scheme options=[("http", "HTTP"), ("https", "HTTPS"), ("socks5", "SOCKS5")]
+            on_change=move |scheme| draft.fields.update(|f| f.scheme = scheme) />
+        <div class="pf-pair addr">
+            <label class="lbl">
+                "Адрес"
+                <span class="field"><input class="mono" node_ref=first prop:value=host on:input=set_host placeholder="203.0.113.10" spellcheck="false" /></span>
             </label>
-            <label class="field">
-                <span>"Порт"</span>
-                <input class="input mono" inputmode="numeric" prop:value=port on:input=set_port placeholder="8080" />
+            <label class="lbl">
+                "Порт"
+                <span class="field"><input class="mono" inputmode="numeric" prop:value=port on:input=set_port placeholder="8080" /></span>
             </label>
-            <label class="field half">
-                <span>"Логин"</span>
-                <input class="input mono" prop:value=user on:input=set_user autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="pf-pair">
+            <label class="lbl">
+                "Логин, если есть"
+                <span class="field"><input class="mono" prop:value=user on:input=set_user autocomplete="off" spellcheck="false" /></span>
             </label>
-            <label class="field half">
-                <span>"Пароль"</span>
-                <input class="input mono" type="password" prop:value=pass on:input=set_pass autocomplete="off" />
+            <label class="lbl">
+                "Пароль"
+                <span class="field"><input class="mono" type="password" prop:value=pass on:input=set_pass autocomplete="off" /></span>
             </label>
         </div>
     }
@@ -67,31 +68,27 @@ fn ManualFields(draft: ProxyDraft) -> impl IntoView {
 #[component]
 fn LineField(draft: ProxyDraft, auto_focus: bool) -> impl IntoView {
     let node = if auto_focus { focused() } else { NodeRef::new() };
+    let wrong = move || draft.seen.with(|s| matches!(s, Some(Err(_))));
     view! {
-        <label class="field">
-            <span>"Строка прокси или ссылка vless://"</span>
-            <input class="input mono" node_ref=node prop:value=move || draft.line.get() on:input=move |e| draft.line.set(event_target_value(&e))
-                placeholder="203.0.113.10:8080:login:password" spellcheck="false" autocomplete="off" />
+        <label class="lbl">
+            "Строка прокси или ссылка vless://"
+            <span class="field big" class:error=wrong>
+                <input class="mono" node_ref=node prop:value=move || draft.line.get() on:input=move |e| draft.line.set(event_target_value(&e))
+                    aria-invalid=move || wrong().then_some("true") placeholder="203.0.113.10:8080:login:password" spellcheck="false" autocomplete="off" />
+            </span>
         </label>
     }
 }
 
-/// Что программа поняла из набранного, и переход к другому способу ввода.
-#[component]
-fn DraftNote(draft: ProxyDraft) -> impl IntoView {
-    let class = move || draft.seen.with(|s| s.as_ref().map_or("", |s| if s.ok { "good" } else { "bad" }));
-    let note = move || match draft.seen.get() {
-        Some(seen) => view! { <Ico icon=if seen.ok { Icon::CHECK } else { Icon::ALERT } />{seen.text} }.into_any(),
-        None if draft.manual.get() => "Логин и пароль нужны не всегда".into_any(),
-        None => "Подойдут HTTP, HTTPS, SOCKS5 и VLESS".into_any(),
-    };
-    view! {
-        <div class="pf-note">
-            <span role="status" class=class>{note}</span>
-            <button type="button" class="link" on:click=move |_| draft.manual.update(|m| *m = !*m)>
-                {move || if draft.manual.get() { "Вставить одной строкой" } else { "Ввести по полям" }}
-            </button>
-        </div>
+/// Что программа поняла из набранного.
+fn note(seen: Option<Seen>) -> impl IntoView {
+    match seen {
+        Some(Ok(parts)) => {
+            let part = |(name, value): (&'static str, String)| view! { <dt>{name}</dt><dd class="mono">{value}</dd> };
+            view! { <dl class="parsed">{parts.into_iter().map(part).collect_view()}</dl> }.into_any()
+        }
+        Some(Err(why)) => view! { <span class="pf-note bad"><Ico icon=Icon::ALERT />{why}</span> }.into_any(),
+        None => view! { <span class="pf-note">"HTTP, HTTPS, SOCKS5 или VLESS"</span> }.into_any(),
     }
 }
 
@@ -99,11 +96,21 @@ fn DraftNote(draft: ProxyDraft) -> impl IntoView {
 #[component]
 pub fn ProxyFields(draft: ProxyDraft, #[prop(optional)] auto_focus: bool) -> impl IntoView {
     view! {
-        <div>
+        <div class="pf">
             <Show when=move || draft.manual.get() fallback=move || view! { <LineField draft=draft auto_focus=auto_focus /> }>
                 <ManualFields draft=draft />
             </Show>
-            <DraftNote draft=draft />
+            <div class="pf-seen" role="status">{move || note(draft.seen.get())}</div>
         </div>
+    }
+}
+
+/// Переход к другому способу ввода там, где вкладкам не место.
+#[component]
+pub fn OtherWay(draft: ProxyDraft) -> impl IntoView {
+    view! {
+        <Button on:click=move |_| draft.manual.update(|m| *m = !*m)>
+            {move || if draft.manual.get() { "Вставить строкой" } else { "Ввести по полям" }}
+        </Button>
     }
 }

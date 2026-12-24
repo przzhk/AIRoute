@@ -1,8 +1,9 @@
-use super::block::Block;
+use super::part::Part;
 use crate::components::button::{Button, Size};
 use crate::components::progress_line::ProgressLine;
 use crate::ipc::api;
 use crate::kit::tools::{install_block, stage_text, tool_verdict};
+use crate::kit::verdict::Tone;
 use crate::store::{quietly, Job, St, Store};
 use airoute_contract::{Stage, Tool};
 use leptos::prelude::*;
@@ -76,35 +77,35 @@ pub fn ToolBlock(
 
     let body = move || match face.get() {
         Face::Running => view! {
-            <p role="status">
-                {move || if cancelling.get() { "Отменяем…" } else { stage_text(stage.get()) }}
-                {move || percent.get().filter(|_| !cancelling.get()).map(|p| view! { <span class="num-val">{p}" %"</span> })}
-            </p>
             <ProgressLine percent=percent label=format!("Установка {}", tool.name()) />
+            <p role="status">
+                {move || if cancelling.get() { "Отменяю" } else { stage_text(stage.get()) }}
+                {move || percent.get().filter(|_| !cancelling.get()).map(|p| format!(": {p} %"))}
+            </p>
         }
         .into_any(),
         Face::Failed => view! {
             <p class="bad" role="alert">{error}</p>
             <p>
-                {move || blocked.get().unwrap_or("Проверьте связь и попробуйте ещё раз.")}
-                " "
+                {move || blocked.get().map(|why| format!("{why}. "))}
                 <button type="button" class="link" on:click=|_| quietly(api::open_log(), |()| {})>"Открыть журнал"</button>
             </p>
         }
         .into_any(),
         Face::Missing => view! {
-            <p>"Не установлен. "{move || blocked.get().unwrap_or("AIRoute скачает его и сразу подключит к прокси.")}</p>
+            <p>{move || blocked.get().unwrap_or("Скачаю и сразу подключу к прокси")}</p>
         }
         .into_any(),
         Face::Installed => view! {
-            <p>
-                <span class=move || format!("st st-{}", verdict.with(|v| v.tone.name()))>{move || verdict.with(|v| v.word)}"."</span>
-                " "
-                {move || verdict.with(|v| v.why.clone())}
+            <p class:warn=move || verdict.with(|v| v.tone == Tone::Warn)>
+                {move || verdict.with(|v| match v.why.as_deref().filter(|why| !why.is_empty()) {
+                    Some(why) => format!("{}. {why}", v.word),
+                    None => v.word.to_string(),
+                })}
             </p>
         }
         .into_any(),
     };
 
-    view! { <Block title=format!("{} в терминале", tool.name()) action=action>{body}</Block> }
+    view! { <Part title=tool.name() action=action>{body}</Part> }
 }

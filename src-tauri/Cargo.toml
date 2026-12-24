@@ -1,6 +1,6 @@
 [package]
 name = "airoute"
-version = "2.5.1"
+version = "2.6.0"
 edition = "2021"
 description = "AIRoute — ИИ-программы через прокси"
 # в пакете два exe: программа и сторож (src/bin/airoute-guard.rs)

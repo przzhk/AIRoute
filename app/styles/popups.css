@@ -1,0 +1,47 @@
+/* подсказка: живёт в body, место ставит components/tooltip.rs */
+.tip-anchor{display:contents}
+.tip{position:fixed;inset:0 auto auto 0;margin:0;z-index:80;width:max-content;max-width:260px;padding:8px 12px;border:0;border-radius:10px;background:var(--tip-bg);color:var(--tip-text);
+  font-size:13px;line-height:18px;pointer-events:none;transition:opacity var(--t-fast)}
+.tip kbd{margin-left:8px;font:400 12px/1 var(--f-mono);opacity:.72}
+@starting-style{.tip{opacity:0}}
+.tip[data-instant]{transition:none}
+
+/* меню: верхний слой браузера, поэтому его не обрезает прокрутка страницы */
+.menu{position:fixed;inset:auto;margin:0;min-width:208px;max-height:min(420px,calc(100vh - 24px));padding:6px;border:0;border-radius:14px;overflow:auto;
+  background:var(--surface);color:var(--text);box-shadow:inset 0 0 0 1px var(--border),var(--shadow);scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
+.menu:popover-open{animation:appear var(--t-mid) var(--ease)}
+.menu button{display:flex;align-items:center;gap:10px;width:100%;height:38px;padding:0 10px;border-radius:9px;text-align:left;font-weight:500;white-space:nowrap}
+.menu button>.ico{color:var(--text-2)}
+.menu button:focus-visible{outline-offset:-3px}
+.menu button:disabled{opacity:.5}
+.menu button[aria-checked=true],.menu button[aria-selected=true]{font-weight:700}
+.menu .bad>.ico{color:inherit}
+.menu hr{height:1px;margin:6px 4px;border:0;background:var(--border)}
+@media (hover:hover) and (pointer:fine){.menu button:hover:not(:disabled){background:var(--raised)}}
+
+/* окно поверх программы и лист справа */
+.sheet{margin:auto;width:min(520px,calc(100vw - 48px));max-height:calc(100vh - 48px);border:0;border-radius:22px;background:var(--surface);color:var(--text);
+  box-shadow:inset 0 0 0 1px var(--border),var(--shadow);opacity:0;translate:0 8px;
+  transition:opacity var(--t-fast) var(--ease),translate var(--t-fast) var(--ease),overlay var(--t-fast) allow-discrete,display var(--t-fast) allow-discrete}
+.sheet[open]{opacity:1;translate:none;transition-duration:var(--t-mid)}
+@starting-style{.sheet[open]{opacity:0;translate:0 8px}}
+.sheet::backdrop{background:var(--scrim);border-radius:12px;opacity:0;transition:opacity var(--t-fast),overlay var(--t-fast) allow-discrete,display var(--t-fast) allow-discrete}
+.sheet[open]::backdrop{opacity:1}
+@starting-style{.sheet[open]::backdrop{opacity:0}}
+.sheet-in{display:grid;gap:18px;padding:24px}
+.sheet-h{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px}
+.sheet h2{font-size:20px;line-height:28px;font-weight:700}
+.sheet.drawer{margin:0 0 0 auto;width:min(560px,calc(100vw - 48px));height:100vh;max-height:none;border-radius:22px 12px 12px 22px;translate:8px 0}
+.sheet.drawer[open]{translate:none}
+@starting-style{.sheet.drawer[open]{translate:8px 0}}
+.sheet.drawer .sheet-in{min-height:100%;align-content:start;padding-top:20px}
+
+/* сообщения внизу окна */
+.toasts{position:fixed;left:50%;bottom:20px;z-index:60;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;width:max-content;max-width:min(460px,90vw);pointer-events:none}
+[data-window=mini] .toasts{bottom:10px}
+.toast{display:flex;align-items:flex-start;gap:10px;padding:10px 14px;border-radius:var(--r-ctl);text-align:left;white-space:pre-line;pointer-events:auto;background:var(--tip-bg);color:var(--tip-text);box-shadow:var(--shadow)}
+.toast.err{background:var(--danger);color:var(--on-danger)}
+
+/* важное сообщение под полосой */
+.callout{display:flex;align-items:center;gap:10px;margin:4px var(--gutter) 8px;padding:10px 14px;border-radius:var(--r-ctl);background:var(--danger-bg);color:var(--danger-text);font-weight:600}
+.note{padding:10px 12px;border-radius:10px;background:var(--warn-bg);color:var(--warn-text);font-weight:600}

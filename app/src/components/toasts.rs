@@ -4,11 +4,9 @@ use super::ico::{Ico, Icon};
 use crate::kit::leave::{enter, leave, Places};
 use crate::kit::motion::Timing;
 use crate::store::{Store, ToastItem, ToastKind, Toasts as Messages};
-use leptos::ev;
 use leptos::html::{Button, Div};
 use leptos::prelude::*;
-use wasm_bindgen::prelude::*;
-use web_sys::{Element, MutationObserver, MutationObserverInit};
+use web_sys::Element;
 
 /// Приход и переезд соседей, мс; уход быстрее.
 const COME: f64 = 300.0;
@@ -27,39 +25,6 @@ fn nodes(list: &Element) -> Vec<Element> {
     nodes
 }
 
-/// Окно перестраивается вокруг сообщений (закрылся мастер, и они съехали ниже): тогда они переезжают плавно.
-fn follow_window(list: Element, places: StoredValue<Option<Places>, LocalStorage>) {
-    let remember = {
-        let list = list.clone();
-        move || {
-            places.try_set_value(Some(Places::of(&list)));
-        }
-    };
-    let resize = window_event_listener(ev::resize, {
-        let remember = remember.clone();
-        move |_| remember()
-    });
-    let Some(window_frame) = list.closest(".win").ok().flatten() else { return on_cleanup(move || resize.remove()) };
-    let moved = Closure::<dyn FnMut()>::new(move || {
-        if let Some(before) = places.try_update_value(Option::take).flatten() {
-            before.slide(COME);
-            request_animation_frame(remember.clone());
-        }
-    });
-    let Ok(observer) = MutationObserver::new(moved.as_ref().unchecked_ref()) else { return };
-    let options = MutationObserverInit::new();
-    options.set_attributes(true);
-    options.set_attribute_filter(&js_sys::Array::of1(&"data-rail".into()));
-    let _ = observer.observe_with_options(&window_frame, &options);
-    let held = StoredValue::new_local(Some((observer, moved)));
-    on_cleanup(move || {
-        resize.remove();
-        if let Some((observer, _)) = held.try_update_value(Option::take).flatten() {
-            observer.disconnect();
-        }
-    });
-}
-
 #[component]
 fn Toast(toast: ToastItem, messages: Messages) -> impl IntoView {
     let ToastItem { id, text, kind } = toast;
@@ -74,8 +39,7 @@ fn Toast(toast: ToastItem, messages: Messages) -> impl IntoView {
         ToastKind::Err => ("toast err", Icon::ALERT),
     };
     view! {
-        // transform задан, чтобы нажатие не уменьшало сообщение, как прочие кнопки
-        <button type="button" node_ref=node class=class title="Скрыть" style:transform="none" on:click=move |_| messages.dismiss(id)>
+        <button type="button" node_ref=node class=class title="Скрыть" on:click=move |_| messages.dismiss(id)>
             <Ico icon=icon />
             <span>{text}</span>
         </button>
@@ -88,7 +52,6 @@ pub fn Toasts() -> impl IntoView {
     // в разметке свой список: уходящих и соседей надо застать на месте до перемены
     let shown = RwSignal::new(Vec::<ToastItem>::new());
     let list = NodeRef::<Div>::new();
-    let places = StoredValue::new_local(None::<Places>);
 
     Effect::new(move |_| {
         let next = messages.list();
@@ -103,14 +66,6 @@ pub fn Toasts() -> impl IntoView {
         });
         shown.set(next);
         before.slide(COME);
-        request_animation_frame(move || {
-            places.try_set_value(Some(Places::of(&list)));
-        });
-    });
-    Effect::new(move |_| {
-        if let Some(list) = list.get() {
-            follow_window((*list).clone().into(), places);
-        }
     });
 
     view! {

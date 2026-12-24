@@ -1,6 +1,8 @@
-//! Панель обновлений: что стоит, что нашлось и как идёт загрузка.
+//! Обновления: пока новой версии нет — одна строка, нашлась — карточка с кнопкой и ходом загрузки.
 
-use crate::components::button::Button;
+use crate::components::button::{Button, Size, Variant};
+use crate::components::progress_line::ProgressLine;
+use crate::components::row::Row;
 use crate::ipc::api;
 use crate::kit::update_panel::{note_lines, update_step, UpdateFacts, UpdateStep};
 use crate::kit::when::fmt_when;
@@ -10,85 +12,21 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 /// Сколько строк «что нового» видно сразу.
-const SHOWN: usize = 5;
+const SHOWN: usize = 3;
 
-#[component]
-fn Notes(lines: Memo<Vec<String>>) -> impl IntoView {
-    let all = RwSignal::new(false);
-    let shown = move || {
-        let limit = if all.get() { usize::MAX } else { SHOWN };
-        lines.with(|lines| lines.iter().take(limit).map(|line| view! { <li>{line.clone()}</li> }).collect_view())
-    };
-    view! {
-        <Show when=move || lines.with(|l| !l.is_empty())>
-            <ul class="upd-notes">{shown}</ul>
-            <Show when=move || lines.with(|l| l.len() > SHOWN)>
-                <button type="button" class="link" aria-expanded=move || all.get().to_string() on:click=move |_| all.update(|a| *a = !*a)>
-                    {move || if all.get() { "Свернуть" } else { "Показать всё" }}
-                </button>
-            </Show>
-        </Show>
-    }
-}
-
-/// Линия между станциями: по ней идёт капсула, она заполняется загрузкой или рвётся при неудаче.
-#[component]
-fn Track(step: Memo<UpdateStep>, percent: Memo<Option<u8>>) -> impl IntoView {
-    let loading = move || matches!(step.get(), UpdateStep::Downloading | UpdateStep::Installing);
-    let filled = move || match step.get() {
-        UpdateStep::Installing => 1.0,
-        UpdateStep::Downloading => f64::from(percent.get().unwrap_or(0)) / 100.0,
-        _ => 0.0,
-    };
-    // размер загрузки неизвестен или идёт проверка: по линии бежит отрезок
-    let running = move || match step.get() {
-        UpdateStep::Checking => true,
-        UpdateStep::Downloading => percent.get().is_none(),
-        _ => false,
-    };
-    view! {
-        <div class="upd-track" data-broken=move || matches!(step.get(), UpdateStep::Failed | UpdateStep::Uncheckable).then_some("true")
-            role=move || loading().then_some("progressbar") aria-label=move || loading().then_some("Загрузка обновления")
-            aria-valuemin=move || loading().then_some("0") aria-valuemax=move || loading().then_some("100")
-            aria-valuenow=move || percent.get().filter(|_| loading()) aria-hidden=move || (!loading()).then_some("true")>
-            <i class="fill" style:transform=move || format!("scaleX({})", filled())></i>
-            <Show when=running>
-                <span class="run"><i></i></span>
-            </Show>
-        </div>
-    }
-}
-
-fn step_name(step: UpdateStep) -> &'static str {
+/// Одна строка о том, что с обновлением.
+fn words(step: UpdateStep, percent: Option<u8>, reason: &str, offline: bool) -> String {
     match step {
-        UpdateStep::Never => "never",
-        UpdateStep::Latest => "latest",
-        UpdateStep::Checking => "checking",
-        UpdateStep::Uncheckable => "uncheckable",
-        UpdateStep::Available => "available",
-        UpdateStep::Downloading => "downloading",
-        UpdateStep::Installing => "installing",
-        UpdateStep::Failed => "failed",
+        UpdateStep::Never => "Обновления ещё не проверяли".into(),
+        UpdateStep::Latest => "Последняя версия".into(),
+        UpdateStep::Checking => "Проверяю обновления".into(),
+        UpdateStep::Uncheckable if offline => "Нет сети, проверить обновления нельзя".into(),
+        UpdateStep::Uncheckable | UpdateStep::Failed => reason.into(),
+        UpdateStep::Available if offline => "Нет сети: обновить получится, когда она вернётся".into(),
+        UpdateStep::Available => String::new(),
+        UpdateStep::Downloading => percent.map_or_else(|| "Скачиваю".into(), |percent| format!("Скачиваю: {percent} %")),
+        UpdateStep::Installing => "Устанавливаю, AIRoute перезапустится сам".into(),
     }
-}
-
-/// Крупная строка под линией и пояснение к ней.
-fn words(step: UpdateStep, percent: Option<u8>, when: &str, reason: &str, offline: bool) -> (String, String) {
-    let (title, text): (&str, &str) = match step {
-        UpdateStep::Never => ("Ещё не проверяли", "Нажмите «Проверить», чтобы узнать, есть ли новая версия."),
-        UpdateStep::Latest => return ("Последняя версия".into(), format!("Проверено {when}.")),
-        UpdateStep::Checking => ("Проверяю…", "Смотрю, есть ли новая версия."),
-        UpdateStep::Uncheckable if offline => ("Нет сети", "Проверить обновления сейчас нельзя. Повторите, когда сеть вернётся."),
-        UpdateStep::Uncheckable => ("Не получилось проверить", reason),
-        UpdateStep::Available => ("Есть новая версия", if offline { "Сейчас нет сети: обновить получится, когда она вернётся." } else { "" }),
-        UpdateStep::Downloading => {
-            let title = percent.map_or_else(|| "Скачиваю…".to_string(), |percent| format!("Скачиваю: {percent} %"));
-            return (title, "Пока идёт загрузка, AIRoute работает как обычно.".into());
-        }
-        UpdateStep::Installing => ("Устанавливаю", "AIRoute перезапустится сам."),
-        UpdateStep::Failed => ("Не получилось обновить", reason),
-    };
-    (title.into(), text.into())
 }
 
 #[component]
@@ -126,18 +64,8 @@ pub fn Updates() -> impl IntoView {
     let when = store.clock.read(move || checked_at.get().map_or_else(String::new, |at| fmt_when(at, js_sys::Date::now() as i64)));
     let said = Memo::new(move |_| {
         let reason = if found.get() { error.get() } else { check_error.get() };
-        when.with(|when| words(step.get(), percent.get(), when, reason.as_deref().unwrap_or_default(), offline.get()))
+        words(step.get(), percent.get(), reason.as_deref().unwrap_or_default(), offline.get())
     });
-    let look = move || {
-        if step.get() == UpdateStep::Failed {
-            "warn"
-        } else if found.get() {
-            "new"
-        } else {
-            "plain"
-        }
-    };
-
     let check = move |_| {
         checking.set(true);
         check_error.set(None);
@@ -152,48 +80,52 @@ pub fn Updates() -> impl IntoView {
         });
     };
 
+    let bad = Memo::new(move |_| matches!(step.get(), UpdateStep::Uncheckable | UpdateStep::Failed));
+    let info = Signal::derive(move || {
+        let source = "Новые версии берутся с GitHub и ставятся, только если подписаны автором";
+        when.with(|when| if when.is_empty() { source.into() } else { format!("Проверено {when}. {source}") })
+    });
+    let title = Signal::derive(move || format!("AIRoute {}", version.get()));
+    let note = Signal::derive(move || Some(said.get()));
+    let loading = Memo::new(move |_| matches!(step.get(), UpdateStep::Downloading | UpdateStep::Installing));
+    // пока ставится, доли нет: по линии бежит отрезок
+    let share = Memo::new(move |_| percent.get().filter(|_| step.get() == UpdateStep::Downloading));
+    let all = RwSignal::new(false);
+    let shown = move || {
+        let limit = if all.get() { usize::MAX } else { SHOWN };
+        notes.with(|lines| lines.iter().take(limit).map(|line| view! { <li>{line.clone()}</li> }).collect_view())
+    };
+
     view! {
-        <section class="panel upd" data-look=look data-step=move || step_name(step.get()) aria-label="Обновления">
-            <div class="upd-map">
-                <span class="node have" aria-hidden="true"></span>
-                <Track step=step percent=percent />
-                <Show when=move || found.get()
-                    fallback=move || view! {
-                        <Button disabled=Signal::derive(move || step.get() == UpdateStep::Checking) on:click=check>
-                            {move || if step.get() == UpdateStep::Uncheckable { "Повторить" } else { "Проверить" }}
+        <Show when=move || found.get() fallback=move || view! {
+            <section class="list" aria-label="Обновления">
+                <Row title=title note=note info=info>
+                    <Button size=Size::Small busy=checking on:click=check>{move || if bad.get() { "Повторить" } else { "Проверить" }}</Button>
+                </Row>
+            </section>
+        }>
+            <section class="update" aria-label="Обновления">
+                <div class="ver"><b>{move || new_version.get()}</b><span class="muted">"сейчас "{move || version.get()}</span></div>
+                <Show when=move || step.get() == UpdateStep::Available && notes.with(|n| !n.is_empty())>
+                    <ul>{shown}</ul>
+                </Show>
+                <Show when=move || loading.get()>
+                    <ProgressLine percent=share label="Загрузка обновления".to_string() />
+                </Show>
+                <Show when=move || said.with(|text| !text.is_empty())>
+                    <p role="status" class=move || if bad.get() { "bad" } else { "muted" }>{move || said.get()}</p>
+                </Show>
+                <Show when=move || !loading.get()>
+                    <div class="btns">
+                        <Button variant=Variant::Primary disabled=offline on:click=move |_| store.update.start()>
+                            {move || if step.get() == UpdateStep::Failed { "Повторить" } else { "Обновить" }}
                         </Button>
-                    }>
-                    <span class="node next" aria-hidden="true" data-on=move || (step.get() == UpdateStep::Installing).then_some("true")></span>
+                        <Show when=move || step.get() == UpdateStep::Available && notes.with(|n| n.len() > SHOWN)>
+                            <Button variant=Variant::Ghost on:click=move |_| all.update(|a| *a = !*a)>{move || if all.get() { "Свернуть" } else { "Все изменения" }}</Button>
+                        </Show>
+                    </div>
                 </Show>
-            </div>
-            <Show when=move || found.get()>
-                <div class="upd-versions">
-                    <span><b>{move || version.get()}</b><small>"установлена"</small></span>
-                    <span><b>{move || new_version.get()}</b><small>"новая"</small></span>
-                </div>
-            </Show>
-            <div class="upd-say">
-                <Show when=move || !found.get()>
-                    <b class="upd-now" aria-label=move || format!("Установлена версия {}", version.get())>{move || version.get()}</b>
-                </Show>
-                <div role="status">
-                    <h3>{move || said.with(|(title, _)| title.clone())}</h3>
-                    <Show when=move || said.with(|(_, text)| !text.is_empty())>
-                        <p>{move || said.with(|(_, text)| text.clone())}</p>
-                    </Show>
-                </div>
-            </div>
-            <Show when=move || found.get()>
-                <Show when=move || step.get() == UpdateStep::Available>
-                    <Notes lines=notes />
-                </Show>
-                <Show when=move || matches!(step.get(), UpdateStep::Available | UpdateStep::Failed)>
-                    <Button class="upd-go" disabled=offline on:click=move |_| store.update.start()>
-                        {move || if step.get() == UpdateStep::Failed { "Повторить" } else { "Обновить" }}
-                    </Button>
-                </Show>
-            </Show>
-            <p class="source">"Новые версии берутся с GitHub и устанавливаются, только если подписаны автором."</p>
-        </section>
+            </section>
+        </Show>
     }
 }

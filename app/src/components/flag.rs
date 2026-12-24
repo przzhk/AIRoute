@@ -21,7 +21,12 @@ pub async fn load(code: &str) -> bool {
 }
 
 #[component]
-pub fn Flag(#[prop(into)] code: Signal<String>, #[prop(into)] size: Signal<f64>) -> impl IntoView {
+pub fn Flag(
+    #[prop(into)] code: Signal<String>,
+    /// Сторона, px; без неё размер задают стили.
+    #[prop(optional)]
+    size: Option<u32>,
+) -> impl IntoView {
     // показанный флаг меняется, когда новый уже нарисован: пустого кружка между странами нет
     let shown = RwSignal::new(code.get_untracked());
     Effect::new(move |_| {
@@ -34,14 +39,14 @@ pub fn Flag(#[prop(into)] code: Signal<String>, #[prop(into)] size: Signal<f64>)
             shown.set(if ready { next } else { String::new() });
         });
     });
-    let px = move || format!("{}px", size.get());
+    let px = size.map(|size| format!("{size}px"));
     let known = Memo::new(move |_| shown.with(|c| !c.is_empty()));
     view! {
-        <Show when=move || known.get() fallback=move || view! { <span class="flag none" style:width=px style:height=px><Ico icon=Icon::PROXY /></span> }>
-            <span class="flag" style:width=px style:height=px>
+        <span class="flag" class:none=move || !known.get() style:width=px.clone() style:height=px>
+            <Show when=move || known.get() fallback=|| view! { <Ico icon=Icon::GLOBE /> }>
                 // имя берётся из подсказки: alt вместе с ней читался бы дважды
                 <img src=move || file(&shown.get()) title=move || country_name(&shown.get()) draggable="false" />
-            </span>
-        </Show>
+            </Show>
+        </span>
     }
 }

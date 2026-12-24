@@ -1,30 +1,32 @@
-//! Главная: схема, связь и защита.
+//! Главная: маршрут с ответом на него, задержка и защита.
 
-pub mod check_result;
-pub mod conn_panel;
+pub mod answer;
+pub mod dock;
 pub mod event_list;
-pub mod guard_panel;
 pub mod speed;
 
-use self::conn_panel::ConnPanel;
-use self::guard_panel::GuardPanel;
-use crate::components::button::{Button, Size, Variant};
-use crate::components::check_list::CheckList;
-use crate::components::scheme::field::Field;
-use crate::components::scheme::power::use_power;
-use crate::components::scheme::stations::StationId;
-use crate::components::sheet::Sheet;
-use crate::store::{Checks, St};
+use self::answer::Answer;
+use self::dock::{GuardCard, LatencyCard};
+use crate::components::route::power::{use_power, PowerSwitch};
+use crate::components::route::stations::{stations, StationId};
+use crate::components::route::words::state_word;
+use crate::components::route::{Country, RouteLine, Stops};
+use crate::kit::format::{country_name, format_uptime};
+use crate::store::{St, Store};
+use crate::views::add_proxy::{ask_to_add, FirstProxy};
 use crate::windows::Tab;
+use airoute_contract::LinkPhase;
 use leptos::prelude::*;
 use std::cell::Cell;
-use wasm_bindgen_futures::spawn_local;
+
+/// Столько программ помещается на линии при обычной ширине.
+const USUAL: usize = 4;
 
 thread_local! {
     static WANTED: Cell<Option<StationId>> = const { Cell::new(None) };
 }
 
-/// Станция на схеме ведёт в «Программы»: главная запоминает, какую программу открыть, раздел забирает при появлении.
+/// Программа на маршруте ведёт в «Программы»: главная запоминает, какую открыть, раздел забирает при появлении.
 pub fn take_wanted_app() -> Option<StationId> {
     WANTED.take()
 }
@@ -33,62 +35,64 @@ pub fn take_wanted_app() -> Option<StationId> {
 pub fn Home(go: Callback<Tab>, open_setup: Callback<()>) -> impl IntoView {
     let ready = St::get().pick(|s| s.proxies.iter().any(|p| p.active));
     view! {
-        <Show when=move || ready.get() fallback=move || view! { <Start go=go open_setup=open_setup /> }>
+        <Show when=move || ready.get() fallback=move || view! { <FirstProxy on_setup=open_setup /> }>
             <Dashboard go=go />
         </Show>
     }
 }
 
-/// Пока прокси нет, вместо схемы приглашение его добавить.
+/// Слово состояния и сколько всё работает.
 #[component]
-fn Start(go: Callback<Tab>, open_setup: Callback<()>) -> impl IntoView {
+fn Head(phase: Memo<LinkPhase>) -> impl IntoView {
+    let st = St::get();
+    let word = st.pick(|s| state_word(s.link.phase, &country_name(&s.country)));
+    let since = st.pick(|s| s.on_since);
+    let uptime = Store::get().clock.read(move || {
+        let on = phase.get() == LinkPhase::Online && since.get() != 0;
+        on.then(|| format_uptime((js_sys::Date::now() as i64 - since.get()) / 1000))
+    });
     view! {
-        <main class="page start">
-            <h1>"Добавьте прокси, чтобы начать"</h1>
-            <p>"AIRoute пустит через него Claude, ChatGPT и другие ИИ-программы. Остальные сайты и программы будут работать как раньше."</p>
-            <div class="btns">
-                <Button variant=Variant::Primary size=Size::Large on:click=move |_| open_setup.run(())>"Начать настройку"</Button>
-                <Button size=Size::Large on:click=move |_| go.run(Tab::Proxies)>"Добавить вручную"</Button>
-            </div>
-        </main>
+        <div class="head">
+            <h1 role="status" class:long=move || word.with(|w| w.chars().count() > 11)>{move || word.get()}</h1>
+            {move || uptime.get().map(|time| view! { <p title="Без перерыва">{time}</p> })}
+        </div>
     }
 }
 
 #[component]
 fn Dashboard(go: Callback<Tab>) -> impl IntoView {
+    let st = St::get();
+    let installed = Store::get().native.installed();
     let power = use_power();
-    let checks = Checks::new();
-    let sheet = RwSignal::new(false);
-    let check = move |()| {
-        spawn_local(async move {
-            if checks.run().await.is_some_and(|checked| checked.problems() > 0) {
-                sheet.try_set(true);
-            }
-        });
-    };
-    let station = move |id| {
+    let phase = st.pick(|s| s.link.phase);
+    let stops = Memo::new(move |_| installed.with(|i| st.with(|s| stations(s, i))));
+    // линия кончается на последней выбранной программе
+    let missing = Memo::new(move |_| stops.with(|all| all.len().max(USUAL) - all.iter().filter(|s| s.on).count()));
+    let open_app = move |id| {
         WANTED.set(Some(id));
         go.run(Tab::Apps);
     };
-    let answered = Memo::new(move |_| checks.last.with(Option::is_some));
-    let items = Signal::derive(move || checks.last.with(|c| c.as_ref().map(|c| c.items.clone()).unwrap_or_default()));
+    let add = Callback::new(move |()| {
+        ask_to_add();
+        go.run(Tab::Proxies);
+    });
     view! {
-        <main class="page home">
-            <Field on_toggle=move |()| power.toggle() on_station=station on_proxy=move |()| go.run(Tab::Proxies) />
-            <div class="low">
-                <ConnPanel checked=checks.last checking=checks.checking on_check=check on_details=move |()| sheet.set(true) />
-                <GuardPanel />
-            </div>
-
-            {power.sheet()}
-            <Sheet open=sheet on_close=move |()| sheet.set(false) title="Проверка прокси">
-                <Show when=move || answered.get()>
-                    <CheckList items=items />
-                </Show>
-                <div class="btns end">
-                    <Button on:click=move |_| sheet.set(false)>"Закрыть"</Button>
+        <main class="home">
+            <section class="stage tint" aria-label="Состояние">
+                <div class="route" class:five=move || stops.with(|all| all.len() > USUAL) style=("--missing", move || missing.get().to_string())>
+                    <Head phase=phase />
+                    <RouteLine phase=phase />
+                    <PowerSwitch phase=phase on_toggle=move |()| power.toggle() />
+                    <Country phase=phase />
+                    <Stops stations=stops on_open=open_app />
+                    <Answer phase=phase power=power on_add=add />
                 </div>
-            </Sheet>
+            </section>
+            <div class="dock">
+                <LatencyCard phase=phase />
+                <GuardCard />
+            </div>
+            {power.sheet()}
         </main>
     }
 }

@@ -1,7 +1,5 @@
 //! Разделы главного окна.
 
-use crate::components::ico::Icon;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Home,
@@ -29,15 +27,6 @@ impl Tab {
             Tab::Proxies => "Прокси",
             Tab::Apps => "Программы",
             Tab::Settings => "Настройки",
-        }
-    }
-
-    pub fn icon(self) -> Icon {
-        match self {
-            Tab::Home => Icon::HOME,
-            Tab::Proxies => Icon::SERVERS,
-            Tab::Apps => Icon::APPS,
-            Tab::Settings => Icon::SETTINGS,
         }
     }
 

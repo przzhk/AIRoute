@@ -11,7 +11,7 @@ use leptos::prelude::*;
 pub fn AutostartRow(#[prop(into)] on: Signal<bool>) -> impl IntoView {
     let store = Store::get();
     view! {
-        <Row title="Запускать вместе с Windows" desc="Откроется в трее, без окна">
+        <Row title="Запускать вместе с Windows">
             <Switch label="Запускать вместе с Windows" on=on on_change=move |v| store.set_option(OptionName::Autostart, v) />
         </Row>
     }
@@ -21,7 +21,7 @@ pub fn AutostartRow(#[prop(into)] on: Signal<bool>) -> impl IntoView {
 pub fn NotifyRow(#[prop(into)] on: Signal<bool>) -> impl IntoView {
     let store = Store::get();
     view! {
-        <Row title="Уведомления" desc="Когда прокси пропал, вернулся или сменилась страна">
+        <Row title="Уведомления" info="Когда прокси пропал, вернулся или сменилась страна">
             <Switch label="Уведомления" on=on on_change=move |v| store.set_option(OptionName::Notify, v) />
         </Row>
     }

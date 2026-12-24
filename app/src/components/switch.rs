@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-/// Маленький переключатель для строк настроек и программ. Главный выключатель — PowerPill.
+/// Маленький переключатель для строк настроек и программ. Главный выключатель — PowerSwitch.
 #[component]
 pub fn Switch(
     #[prop(into)] on: Signal<bool>,

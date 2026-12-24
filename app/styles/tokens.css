@@ -1,40 +1,44 @@
-/* Цвета, формы и движение. Тёмная тема по умолчанию, светлая по data-theme="light". */
-:root{
+/* Цвета, размеры и движение. Тёмная тема по умолчанию, светлая по data-theme="light".
+   Меню берёт цвета заново: открытое на красном поле, оно остаётся обычным. */
+:root,.menu{
   color-scheme:dark;
-  /* окно */
-  --ground:#11130f; --surface:#1a1d17; --raised:#262a22; --raised-2:#343a2d;
-  --line:#30352b; --line-2:#474d3f; --control:#7d8474;
-  --text:#f1f3ea; --soft:#a9afa0; --faint:#8f9685;
-  /* меню слева чернильное в обеих темах */
-  --rail:#090a07; --rail-text:#8f9686; --rail-hi:#e8ebdd;
-  /* поле, когда выключено, и пока проверяем */
-  --rest:#23271e; --rest-ink:#c9cfbd; --rest-line:#474d3f;
-  /* поля состояния: на любом из них текст и линии чернильные */
-  --ink:#141a02; --lime:#c8ff3d; --lime-hi:#d6ff6b; --amber:#ffc24a; --coral:#ff6f5b; --frost:#cfe9ff; --frost-ink:#123a5c;
-  /* те же смыслы словом на обычном фоне */
-  --good:#c8ff3d; --warn:#ffc24a; --danger:#ff8a75;
+  --bg:#0f0f15; --surface:#191921; --raised:#262632; --hover:#313140;
+  --border:#2c2c39; --border-strong:#73738a;
+  --text:#f4f4f8; --text-2:#aeaec0;
+  /* смысл словом и линией на обычном фоне */
+  --good:#c8ff3d; --warn-text:#ffca66; --danger-text:#ff9484;
+  --warn-bg:#3a2a08; --danger-bg:#35130e;
+  /* маршрут: обводка нужна лайму только на светлом, серая линия — когда выключено */
+  --route-case:transparent; --route-off:#56566a;
+  --focus:#a99bff; --tip-bg:#f4f4f8; --tip-text:#16161f;
+  --scrim:rgba(4,4,8,.68); --shadow:0 24px 64px rgba(0,0,0,.56);
 
-  /* форма */
-  --r-field:20px; --r-panel:20px; --r-ctl:10px; --r-tile:15px; --line-w:8px;
-  --rail-w:64px; --rail-open:208px; --strip-h:44px; --gutter:16px;
+  /* одинаковы в обеих темах */
+  --lime:#c8ff3d; --lime-hi:#b6ec2c; --on-lime:#14180a;
+  --warn:#ffb938; --on-warn:#1d1300;
+  --danger:#ff5d47; --on-danger:#200602;
+  --frost:#b5e1ff; --on-frost:#0c2c42;
+
+  --r-card:18px; --r-ctl:12px; --r-full:999px;
+  --gutter:28px;
 
   /* движение (те же значения в kit/motion.rs) */
-  --ease-out:cubic-bezier(.23,1,.32,1);
-  --ease-in-out:cubic-bezier(.77,0,.175,1);
-  --t-press:140ms; --t-quick:160ms; --t-open:220ms; --t-close:160ms;
-  --t-danger:200ms; --t-drain:350ms; --t-flood:550ms;
+  --t-fast:120ms; --t-mid:180ms; --t-route:260ms;
+  --ease:cubic-bezier(.2,.8,.2,1);
 
-  --f-ui:"Onest",system-ui,sans-serif;
-  --f-mono:"JetBrains Mono",ui-monospace,monospace;
-  /* только слово состояния на поле и заголовки страниц */
+  --f-ui:"Onest","Segoe UI Variable","Segoe UI",sans-serif;
+  --f-mono:"JetBrains Mono",Consolas,monospace;
+  /* только слово состояния и заголовки мастера */
   --f-display:"Unbounded",var(--f-ui);
 }
-:root[data-theme="light"]{
+:root[data-theme="light"],:root[data-theme="light"] .menu{
   color-scheme:light;
-  --ground:#f1f3ee; --surface:#fff; --raised:#e8ebe3; --raised-2:#dce0d5;
-  --line:#dfe3d8; --line-2:#c3c9b9; --control:#7f8676;
-  --text:#171a12; --soft:#515848; --faint:#656c5c;
-  --rail:#14170f;
-  --rest:#dfe3d8; --rest-ink:#3d4335; --rest-line:#aeb5a3;
-  --good:#3f6a00; --warn:#855100; --danger:#b42318;
+  --bg:#f2f2f6; --surface:#fff; --raised:#e8e8ef; --hover:#dadae4;
+  --border:#dedee8; --border-strong:#7b7b8f;
+  --text:#16161f; --text-2:#595969;
+  --good:#456200; --warn-text:#7a4900; --danger-text:#b3260f;
+  --warn-bg:#ffe7b8; --danger-bg:#ffe3de;
+  --route-case:#16161f; --route-off:#a5a5b5;
+  --focus:#5a3fe0; --tip-bg:#16161f; --tip-text:#f4f4f8;
+  --scrim:rgba(22,22,31,.44); --shadow:0 24px 64px rgba(22,22,31,.24);
 }

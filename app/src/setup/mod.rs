@@ -5,9 +5,9 @@ pub mod power_step;
 pub mod proxy_step;
 pub mod restart_list;
 pub mod screen;
-pub mod setup_checks;
 pub mod tool_offers;
 
+use crate::components::ico::{Ico, Icon};
 use crate::kit::dom::reduced_motion;
 use crate::kit::leave::leave;
 use crate::kit::motion::{animate, Frame, Timing, EASE_OUT};
@@ -24,9 +24,9 @@ use web_sys::{Element, FocusOptions, HtmlElement};
 const STEPS: [&str; 3] = ["Прокси", "Программы", "Включение"];
 const LAST: usize = STEPS.len() - 1;
 /// На сколько px шаг отъезжает при уходе и откуда приезжает.
-const SHIFT: f64 = 24.0;
-/// Сколько кадров ждать выключатель: он появляется позже, сначала измеряется поле.
-const AIM_FRAMES: u32 = 30;
+const SHIFT: f64 = 8.0;
+/// Сколько кадров ждать заголовок нового шага.
+const AIM_FRAMES: u32 = 10;
 
 /// Откуда приезжает новый шаг.
 #[derive(Clone, Copy)]
@@ -70,14 +70,13 @@ impl Steps {
         }
     }
 
-    /// Фокус на заголовок шага, на последнем на выключатель.
+    /// Фокус на заголовок шага.
     fn aim(self, step: usize, frames_left: u32) {
         if self.step.try_get_untracked() != Some(step) {
             return;
         }
         let Some(stage) = self.stage.try_get_untracked().flatten() else { return };
-        let slide = format!(".setup-slide[data-step=\"{step}\"]:not([inert])");
-        match find(&stage, &format!("{slide} h1[tabindex], {slide} .setup-field [role=switch]")) {
+        match find(&stage, &format!(".setup-slide[data-step=\"{step}\"]:not([inert]) h1")) {
             Some(target) => {
                 let options = FocusOptions::new();
                 options.set_prevent_scroll(true);
@@ -110,33 +109,42 @@ fn arrive(slide: &Element, from: Arrival) {
     animate(slide, [start, end], &Timing::out(220.0));
 }
 
-/// Три станции на одной линии: пройденные нажимаются, чтобы вернуться.
+/// Кусок пути между соседними шагами, в поле 272×608.
+const CLIMB: [&str; LAST] = ["M20 496C20 386 76 386 76 276", "M76 276C76 166 132 166 132 56"];
+/// Где стоят кружки шагов: левый верхний угол.
+const PLACES: [(&str, &str); STEPS.len()] = [
+    ("0px", "calc(81.58% - 20px)"),
+    ("calc(27.94% - 20px)", "calc(45.39% - 20px)"),
+    ("calc(48.53% - 20px)", "calc(9.21% - 20px)"),
+];
+
+/// Три шага на одной поднимающейся линии: пройденные нажимаются, чтобы вернуться.
 #[component]
-fn Path(steps: Steps, finished: Memo<bool>) -> impl IntoView {
+fn Climb(steps: Steps, finished: Memo<bool>) -> impl IntoView {
     let step = steps.step;
-    let stations = STEPS.iter().enumerate().map(|(i, name)| {
+    let lines = move || CLIMB.iter().take(step.get()).map(|d| view! { <path class="cs" d=*d /><path class="fg" d=*d /> }).collect_view();
+    let items = STEPS.iter().zip(PLACES).enumerate().map(|(i, (name, (left, top)))| {
+        let done = Memo::new(move |_| i < step.get() || finished.get());
         view! {
-            <li class:past=move || { i < step.get() || finished.get() } class:now=move || { i == step.get() }
+            <li class:done=move || done.get() class:cur=move || { i == step.get() && !finished.get() } style:left=left style:top=top
                 aria-current=move || (i == step.get()).then_some("step")>
                 <button type="button" disabled=move || { i >= step.get() } on:click=move |_| steps.go(i)>
-                    <span class="node"></span>
+                    <b>{move || if done.get() { view! { <Ico icon=Icon::CHECK /> }.into_any() } else { (i + 1).into_any() }}</b>
                     {*name}
                 </button>
             </li>
         }
     });
     view! {
-        <nav class="path" aria-label="Шаги настройки">
-            <span class="path-line" aria-hidden="true">
-                <i style:transform=move || format!("scaleX({})", step.get() as f64 / LAST as f64)></i>
-            </span>
-            <ol>{stations.collect_view()}</ol>
+        <nav class="climb" aria-label="Шаги настройки">
+            <svg viewBox="0 0 272 608" preserveAspectRatio="none" aria-hidden="true">{CLIMB.map(|d| view! { <path class="bg" d=d /> })}{lines}</svg>
+            <ol>{items.collect_view()}</ol>
         </nav>
     }
 }
 
 #[component]
-fn Slide(step: usize, steps: Steps, forward: [Callback<()>; LAST], on_close: Callback<()>) -> impl IntoView {
+fn Slide(step: usize, steps: Steps, forward: [Callback<()>; LAST], skip: Memo<&'static str>, on_close: Callback<()>) -> impl IntoView {
     let node = NodeRef::<Div>::new();
     node.on_load(move |slide| {
         if let Some(arrival) = steps.arrival.try_get_value().flatten() {
@@ -145,10 +153,10 @@ fn Slide(step: usize, steps: Steps, forward: [Callback<()>; LAST], on_close: Cal
     });
     let back = Callback::new(move |()| steps.go(step.saturating_sub(1)));
     let body = match step {
-        0 => view! { <ProxyStep next=forward[0] /> }.into_any(),
+        0 => view! { <ProxyStep next=forward[0] skip=skip on_close=on_close /> }.into_any(),
         1 => view! { <AppsStep next=forward[1] back=back /> }.into_any(),
         _ => view! {
-            <PowerStep back=back fix=Callback::new(move |()| steps.go(0)) choose=Callback::new(move |()| steps.go(1)) done=on_close />
+            <PowerStep back=back fix=Callback::new(move |()| steps.go(0)) done=on_close />
         }
         .into_any(),
     };
@@ -169,7 +177,7 @@ pub fn Setup(on_close: Callback<()>) -> impl IntoView {
     let forward = [0, 1].map(|from| Callback::new(move |()| steps.next(from)));
     let on = st.pick(|s| s.on);
     let online = st.pick(|s| s.link.phase == LinkPhase::Online);
-    let setup_done = st.pick(|s| s.setup_done);
+    let skip = st.pick(|s| if s.setup_done { "Закрыть настройку" } else { "Пропустить настройку" });
     let last = Memo::new(move |_| step.get() == LAST);
     let finished = Memo::new(move |_| last.get() && on.get() && online.get());
 
@@ -184,20 +192,13 @@ pub fn Setup(on_close: Callback<()>) -> impl IntoView {
     });
 
     view! {
-        <div class="setup">
-            <header class="setup-head">
-                <Path steps=steps finished=finished />
-                <Show when=move || !last.get()>
-                    <button type="button" class="link quiet" on:click=move |_| on_close.run(())>
-                        {move || if setup_done.get() { "Закрыть настройку" } else { "Пропустить настройку" }}
-                    </button>
-                </Show>
-            </header>
+        <main class="setup">
+            <Climb steps=steps finished=finished />
             <div class="setup-stage" node_ref=steps.stage>
                 <For each=move || [step.get()] key=|step| *step let:shown>
-                    <Slide step=shown steps=steps forward=forward on_close=on_close />
+                    <Slide step=shown steps=steps forward=forward skip=skip on_close=on_close />
                 </For>
             </div>
-        </div>
+        </main>
     }
 }

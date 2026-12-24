@@ -1,6 +1,6 @@
 //! Подделка программы для обычного браузера: те же команды и события, что у src-tauri.
 //! Подключается только с feature demo. Все состояния открываются адресом, например
-//! /?demo=reconnecting&theme=light&view=apps&rail=open&update=2.5.1
+//! /?demo=reconnecting&theme=light&view=apps&update=2.7.0
 //! Ещё: apps=claude,chatgpt · running= · routed= · tools=claudeCode,codexCli · long=1 · noproxy=1 · setup=1 ·
 //! released=1 · freeze=0 · protect=0 · backup=1 · relay=1 · checks=warn|fail · live=1 · #mini
 //! fail=1 (установка не удаётся) · many=1 (60 адресов в группе) · proxies=12 · notraffic=1 ·
@@ -13,7 +13,7 @@ mod data;
 mod internals;
 mod js;
 mod rules;
-mod scenario;
+pub mod scenario;
 mod state;
 
 use airoute_contract::LinkPhase;

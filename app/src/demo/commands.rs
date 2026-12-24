@@ -108,14 +108,14 @@ fn route_of(address: &str) -> Answer {
 }
 
 fn parse_proxy(raw: &str) -> Answer {
-    let display = rules::proxy_display(raw).ok_or("Не получается разобрать адрес прокси")?;
+    let display = rules::proxy_parsed(raw).ok_or("Не получается разобрать адрес прокси")?;
     Ok(object([("display", display.into())]).into())
 }
 
 fn edit_proxies(edit: impl FnOnce(&mut State)) -> Answer {
     let mut state = state::read()?;
     edit(&mut state);
-    Ok(applied(&object([("active", to_js(&state.active)), ("proxies", to_js(&state.proxies))]), &[]))
+    Ok(applied(&object([("active", to_js(&state.active)), ("home", to_js(&state.home)), ("link", to_js(&state.link)), ("proxies", to_js(&state.proxies))]), &[]))
 }
 
 fn set_extra_domains(text: &str) -> Answer {
@@ -269,7 +269,11 @@ pub async fn invoke(cmd: &str, args: JsValue) -> Answer {
         }
         "ping_proxy" => {
             wait(300).await;
-            84.into()
+            // у каждого прокси своя задержка; четвёртый не отвечает
+            match text("id").trim_start_matches('p').parse::<u32>().unwrap_or(1) {
+                4 => return Err("Прокси не ответил вовремя".into()),
+                n => (84 + (n - 1) * 34).into(),
+            }
         }
         "parse_proxy_cmd" => parse_proxy(&text("raw"))?,
         "add_proxy" => edit_proxies(|s| rules::add_proxy(s, &text("raw"), &text("name")))?,
