@@ -1,0 +1,19 @@
+/* Движение. Двигается только то, что изменилось: линия рисуется, когда связь появилась, листы приезжают на 8 px. */
+@keyframes draw{from{clip-path:inset(-20px 100% -20px -4px)}to{clip-path:inset(-20px -4px -20px -4px)}}
+@keyframes appear{from{opacity:0;translate:0 8px}}
+@keyframes fade{from{opacity:0}}
+@keyframes spin{to{rotate:360deg}}
+@keyframes wait{from{transform:translateX(0)}to{transform:translateX(194%)}}
+.drawn{animation:draw var(--t-route) var(--ease)}
+.drawn.rest{animation:fade var(--t-mid) var(--ease)}
+
+/* окно скрыто: всё, что движется, стоит (kit/dom.rs) */
+:root[data-hidden] *,:root[data-hidden] *::before,:root[data-hidden] *::after{animation-play-state:paused!important}
+
+/* просьба Windows убрать движение: остаётся только ожидание, оно показывает, что программа работает */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:0s!important}
+  *:not(.spin):not(.prog i),*::before,*::after{animation:none!important}
+  .spin{animation-duration:2.4s}
+  .sheet,.sheet.drawer,.sheet[open]{translate:none}
+}

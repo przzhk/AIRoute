@@ -5,26 +5,24 @@
 <style>
   html, body { margin: 0; height: 100%; font: 14px "Segoe UI", sans-serif; }
   #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-    background: #11130f; color: #a9afa0; border-radius: 12px; }
-  @media (prefers-color-scheme: light) { #boot { background: #f1f3ee; color: #515848; } }
-  #boot-error { display: none; max-width: 80%; color: #ff8a75; white-space: pre-wrap; }
+    background: #0f0f15; color: #aeaec0; border-radius: 12px; }
+  @media (prefers-color-scheme: light) { #boot { background: #f2f2f6; color: #595969; } }
+  #boot-error { display: none; max-width: 80%; color: #ff9484; white-space: pre-wrap; }
 </style>
-<!-- AIRoute 2.5, «Схема линий»: два цвета, толстые чернильные линии на поле ровного цвета; цвет поля — это состояние.
-     Порядок файлов: сначала переменные и основа, потом общие части, в конце страницы. -->
+<!-- AIRoute 2.6, «Подъём»: путь от компьютера поднимается через страну прокси к программам, а когда выключено,
+     идёт понизу мимо неё. Состояние видно по форме линии. Порядок файлов: переменные и основа, общие части, страницы. -->
 <link data-trunk rel="css" href="styles/fonts.css" />
 <link data-trunk rel="css" href="styles/tokens.css" />
 <link data-trunk rel="css" href="styles/base.css" />
 <link data-trunk rel="css" href="styles/controls.css" />
-<link data-trunk rel="css" href="styles/surfaces.css" />
-<link data-trunk rel="css" href="styles/pill.css" />
-<link data-trunk rel="css" href="styles/status.css" />
-<link data-trunk rel="css" href="styles/field.css" />
-<link data-trunk rel="css" href="styles/parts.css" />
-<link data-trunk rel="css" href="styles/programs.css" />
-<link data-trunk rel="css" href="styles/screens.css" />
-<link data-trunk rel="css" href="styles/setup.css" />
+<link data-trunk rel="css" href="styles/popups.css" />
 <link data-trunk rel="css" href="styles/shell.css" />
+<link data-trunk rel="css" href="styles/route.css" />
 <link data-trunk rel="css" href="styles/home.css" />
+<link data-trunk rel="css" href="styles/pages.css" />
+<link data-trunk rel="css" href="styles/setup.css" />
+<link data-trunk rel="css" href="styles/mini.css" />
+<link data-trunk rel="css" href="styles/motion.css" />
 <link data-trunk rel="copy-dir" href="fonts" />
 <link data-trunk rel="copy-dir" href="assets/apps" />
 <link data-trunk rel="copy-dir" href="assets/flags" />

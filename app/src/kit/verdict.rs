@@ -1,6 +1,5 @@
 //! Слова о маршруте: что идёт через прокси, что нет и почему. Без DOM: проверяется тестами.
 
-use crate::kit::format::list_text;
 use airoute_contract::{Decision, LinkPhase, RouteOf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,19 +9,6 @@ pub enum Tone {
     Danger,
     Idle,
     Frost,
-}
-
-impl Tone {
-    /// Имя для стилей: `st-good`, `st-warn` и так далее.
-    pub fn name(self) -> &'static str {
-        match self {
-            Tone::Good => "good",
-            Tone::Warn => "warn",
-            Tone::Danger => "danger",
-            Tone::Idle => "idle",
-            Tone::Frost => "frost",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,38 +26,35 @@ impl Verdict {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Facts {
-    /// Главный переключатель AIRoute.
-    pub on: bool,
-    /// Переключатель этой программы или набора.
+    /// Переключатель этой программы.
     pub chosen: bool,
     pub phase: LinkPhase,
     pub frozen: bool,
     /// Защита включена: без связи выход закрыт. Без неё обещать это нельзя.
     pub protect: bool,
-    /// Программа сейчас открыта: тогда «напрямую» заметнее.
-    pub running: bool,
+    /// Установлена на этом компьютере.
+    pub here: bool,
+    /// Переключатель меняли, пока она открыта.
+    pub stale: bool,
 }
 
-/// Куда сейчас идёт программа или набор адресов.
-pub fn verdict(facts: Facts) -> Verdict {
-    let Facts { on, chosen, phase, frozen, protect, running } = facts;
+/// Что сказать под названием программы. Обычное — включена, выключена — и так видно по переключателю.
+pub fn exception(facts: Facts) -> Option<(Tone, &'static str)> {
+    let Facts { chosen, phase, frozen, protect, here, stale } = facts;
+    if !here {
+        return Some((Tone::Idle, "Не установлен"));
+    }
     if frozen {
-        return Verdict::new(Tone::Frost, "заморожен", "ждёт связь с прокси");
+        return Some((Tone::Frost, "Заморожен, ждёт связь"));
     }
-    if !chosen {
-        let tone = if on && running { Tone::Warn } else { Tone::Idle };
-        return Verdict::new(tone, "напрямую", "переключатель выключен");
+    if stale {
+        return Some((Tone::Warn, "Нужен перезапуск"));
     }
-    if !on {
-        return Verdict::new(Tone::Idle, "напрямую", "AIRoute выключен");
-    }
-    let shut = if protect { "выход закрыт" } else { "нет связи" };
     match phase {
-        LinkPhase::Online => Verdict { tone: Tone::Good, word: "через прокси", why: None },
-        LinkPhase::Off | LinkPhase::Starting | LinkPhase::Checking => Verdict::new(Tone::Idle, "подключается", "проверяем прокси"),
-        LinkPhase::Reconnecting => Verdict::new(Tone::Warn, shut, "прокси не отвечает"),
-        LinkPhase::Offline => Verdict::new(Tone::Warn, shut, "нет сети"),
-        LinkPhase::Blocked => Verdict::new(Tone::Danger, shut, "страна прокси не подходит"),
+        LinkPhase::Reconnecting | LinkPhase::Offline | LinkPhase::Blocked if chosen => {
+            Some((Tone::Warn, if protect { "Выход закрыт" } else { "Может выйти напрямую" }))
+        }
+        _ => None,
     }
 }
 
@@ -88,8 +71,6 @@ pub struct Answer {
 pub struct Where<'a> {
     pub on: bool,
     pub phase: LinkPhase,
-    /// Название списка, по которому программа решила маршрут; None — это свой адрес или списка нет.
-    pub list: Option<&'a str>,
     /// Выключенный список, в котором этот адрес всё же есть.
     pub off_list: Option<&'a str>,
 }
@@ -100,60 +81,43 @@ fn answer(tone: Tone, title: &'static str, text: impl Into<String>) -> Answer {
 
 /// Ответ на «Куда идёт адрес?». Программа отвечает по спискам, а включено ли всё и есть ли связь — добавляем здесь.
 pub fn route_answer(route: &RouteOf, at: Where) -> Answer {
-    let Where { on, phase, list, off_list } = at;
-    let from = list.map_or_else(|| "Это один из ваших адресов.".to_string(), |list| format!("Есть в списке «{list}»."));
+    let Where { on, phase, off_list } = at;
+    let direct = |text: String| answer(Tone::Idle, "Идёт напрямую", text);
     match route.route {
-        Decision::Blocked if on => answer(
-            Tone::Danger,
-            "Не открывается",
-            format!("Адрес слежки или рекламы из списка «{}»: программа его не пропускает.", list.unwrap_or("AIRoute")),
-        ),
-        Decision::Blocked => {
-            answer(Tone::Idle, "Напрямую", "AIRoute выключен. Когда включите, этот адрес слежки или рекламы не будет открываться.")
-        }
+        Decision::Blocked if on => answer(Tone::Danger, "Не открывается", "Это слежка или реклама, AIRoute её не пропускает"),
+        Decision::Blocked => direct("AIRoute выключен. Это слежка или реклама: после включения не откроется".into()),
         Decision::Direct => match off_list {
-            Some(off) => answer(Tone::Idle, "Напрямую", format!("Есть в списке «{off}», но его переключатель выключен.")),
-            None => Answer { addable: true, ..answer(Tone::Idle, "Напрямую", "Этого адреса нет в списках.") },
+            Some(off) => direct(format!("Сайт видит ваш настоящий адрес. Список «{off}» выключен")),
+            None => Answer { addable: true, ..direct("Сайт видит ваш настоящий адрес".into()) },
         },
-        Decision::Proxy if !on => answer(Tone::Idle, "Напрямую", format!("{from} AIRoute выключен, после включения пойдёт через прокси.")),
+        Decision::Proxy if !on => direct("AIRoute выключен. После включения пойдёт через прокси".into()),
         Decision::Proxy => match phase {
-            LinkPhase::Online => answer(Tone::Good, "Через прокси", from),
+            LinkPhase::Online => answer(Tone::Good, "Идёт через прокси", "Сайт видит адрес прокси"),
             LinkPhase::Starting | LinkPhase::Checking | LinkPhase::Off => {
-                answer(Tone::Idle, "Подключаемся", format!("{from} Пойдёт через прокси, как только связь будет проверена."))
+                answer(Tone::Idle, "Подключается", "Пойдёт через прокси, как только проверим связь")
             }
-            _ => answer(Tone::Danger, "Сейчас закрыт", format!("{from} Связи с прокси нет, а напрямую он не выпускается.")),
+            _ => answer(Tone::Danger, "Сейчас закрыт", "Связи с прокси нет, а напрямую он не выйдет"),
         },
     }
-}
-
-/// «Claude, ChatGPT и ещё 3»: больше `limit` названий в одной строке не читаются (обычно три).
-pub fn short_list<S: AsRef<str>>(names: &[S], limit: usize) -> String {
-    if names.len() <= limit {
-        return list_text(names);
-    }
-    let shown = limit.saturating_sub(1);
-    let head = names[..shown].iter().map(AsRef::as_ref).collect::<Vec<_>>().join(", ");
-    format!("{head} и ещё {}", names.len() - shown)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn base() -> Facts {
-        Facts { on: true, chosen: true, phase: LinkPhase::Online, frozen: false, protect: true, running: false }
-    }
-
     #[test]
-    fn a_program_row_says_where_it_goes_and_why() {
-        assert_eq!(verdict(base()), Verdict { tone: Tone::Good, word: "через прокси", why: None });
-        assert_eq!(verdict(Facts { chosen: false, ..base() }).why.as_deref(), Some("переключатель выключен"));
-        assert_eq!(verdict(Facts { chosen: false, running: true, ..base() }).tone, Tone::Warn);
-        assert_eq!(verdict(Facts { on: false, phase: LinkPhase::Off, ..base() }).why.as_deref(), Some("AIRoute выключен"));
-        assert_eq!(verdict(Facts { phase: LinkPhase::Reconnecting, ..base() }).word, "выход закрыт");
-        assert_eq!(verdict(Facts { phase: LinkPhase::Reconnecting, protect: false, ..base() }).word, "нет связи");
-        assert_eq!(verdict(Facts { phase: LinkPhase::Blocked, ..base() }).tone, Tone::Danger);
-        assert_eq!(verdict(Facts { phase: LinkPhase::Blocked, frozen: true, ..base() }).word, "заморожен");
+    fn a_program_row_speaks_only_of_exceptions() {
+        let calm = Facts { chosen: true, phase: LinkPhase::Online, frozen: false, protect: true, here: true, stale: false };
+        let word = |facts| exception(facts).map(|(_, word)| word);
+        assert_eq!(word(calm), None);
+        assert_eq!(word(Facts { chosen: false, ..calm }), None);
+        assert_eq!(word(Facts { here: false, ..calm }), Some("Не установлен"));
+        assert_eq!(word(Facts { stale: true, ..calm }), Some("Нужен перезапуск"));
+        let lost = Facts { phase: LinkPhase::Reconnecting, ..calm };
+        assert_eq!(word(lost), Some("Выход закрыт"));
+        assert_eq!(word(Facts { protect: false, ..lost }), Some("Может выйти напрямую"));
+        assert_eq!(word(Facts { chosen: false, ..lost }), None);
+        assert_eq!(word(Facts { frozen: true, stale: true, ..lost }), Some("Заморожен, ждёт связь"));
     }
 
     fn route(host: &str, route: Decision, group: Option<&str>) -> RouteOf {
@@ -163,27 +127,19 @@ mod tests {
     #[test]
     fn the_route_answer_counts_the_switch_and_the_link_not_only_the_lists() {
         let claude = route("claude.ai", Decision::Proxy, Some("claude"));
-        let at = Where { on: true, phase: LinkPhase::Online, list: Some("Claude"), off_list: None };
-        assert_eq!(route_answer(&claude, at).title, "Через прокси");
-        assert_eq!(route_answer(&claude, Where { on: false, phase: LinkPhase::Off, ..at }).title, "Напрямую");
+        let at = Where { on: true, phase: LinkPhase::Online, off_list: None };
+        assert_eq!(route_answer(&claude, at).title, "Идёт через прокси");
+        assert_eq!(route_answer(&claude, Where { on: false, phase: LinkPhase::Off, ..at }).title, "Идёт напрямую");
         assert_eq!(route_answer(&claude, Where { phase: LinkPhase::Reconnecting, ..at }).title, "Сейчас закрыт");
 
-        let unknown = route_answer(&route("x.ru", Decision::Direct, None), Where { list: None, ..at });
-        assert!(unknown.text.contains("нет в списках"));
+        let unknown = route_answer(&route("x.ru", Decision::Direct, None), Where { ..at });
+        assert!(unknown.text.contains("настоящий адрес"));
         assert!(unknown.addable);
 
-        let off = route_answer(&route("perplexity.ai", Decision::Direct, None), Where { list: None, off_list: Some("Perplexity"), ..at });
+        let off = route_answer(&route("perplexity.ai", Decision::Direct, None), Where { off_list: Some("Perplexity"), ..at });
         assert!(!off.addable);
         assert!(off.text.contains("Perplexity"));
 
         assert_eq!(route_answer(&route("a.claude.ai", Decision::Blocked, Some("claude")), at).title, "Не открывается");
-    }
-
-    #[test]
-    fn a_long_list_of_names_is_cut_with_words() {
-        assert_eq!(short_list::<&str>(&[], 3), "");
-        assert_eq!(short_list(&["Claude", "ChatGPT"], 3), "Claude и ChatGPT");
-        assert_eq!(short_list(&["Claude", "ChatGPT", "Grok"], 3), "Claude, ChatGPT и Grok");
-        assert_eq!(short_list(&["a", "b", "c", "d", "e"], 3), "a, b и ещё 3");
     }
 }

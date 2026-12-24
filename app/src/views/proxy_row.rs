@@ -1,40 +1,33 @@
-//! Строка прокси в цепочке: выбор, название, состояние рабочего и действия.
+//! Прокси в списке: рабочий карточкой, запасной строкой. Действия у них общие и лежат в меню.
 
-use crate::components::button::{Button, Size};
+use crate::components::button::{Button, Size, Variant};
+use crate::components::flag::Flag;
 use crate::components::ico::{Ico, Icon};
+use crate::components::menu::Menu;
+use crate::components::route::{use_exit, CountryNode};
 use crate::ipc::{api, host};
 use crate::kit::format::country_name;
-use crate::store::{St, Store};
+use crate::store::{Ping, St, Store};
 use airoute_contract::{LinkPhase, ProxyView, State};
+use leptos::ev::{KeyboardEvent, SubmitEvent};
 use leptos::html::Input;
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-/// Замер связи с прокси.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Ping {
-    Busy,
-    Ms(u64),
-    /// Связи нет.
-    Dead,
-}
-
-/// Прокси и его место в цепочке.
+/// Прокси и куда его можно передвинуть среди запасных.
 #[derive(Clone, PartialEq)]
 struct Link {
     proxy: ProxyView,
-    index: usize,
-    last: bool,
-    /// Номер запасного; 0, если переход на запасные выключен или это рабочий прокси.
-    spare: usize,
+    /// Сколько шагов по всему списку до соседнего запасного; рабочий между ними не считается.
+    up: Option<usize>,
+    down: Option<usize>,
 }
 
 fn link_of(state: &State, id: &str) -> Option<Link> {
     let index = state.proxies.iter().position(|p| p.id == id)?;
-    let proxy = state.proxies[index].clone();
-    // номера запасных идут по списку, без того, что работает сейчас
-    let spare = if state.failover && !proxy.active { state.proxies[..index].iter().filter(|p| !p.active).count() + 1 } else { 0 };
-    Some(Link { last: index + 1 == state.proxies.len(), proxy, index, spare })
+    let up = state.proxies[..index].iter().rev().position(|p| !p.active);
+    let down = state.proxies[index + 1..].iter().position(|p| !p.active);
+    Some(Link { proxy: state.proxies[index].clone(), up: up.map(|n| n + 1), down: down.map(|n| n + 1) })
 }
 
 /// Часть строки; пустая, когда прокси уже убран, а строка ещё не успела.
@@ -42,187 +35,231 @@ fn part<T: Default + PartialEq + Send + Sync + 'static>(link: Memo<Option<Link>>
     Memo::new(move |_| link.with(|link| link.as_ref().map(read).unwrap_or_default()))
 }
 
-/// Что сейчас с рабочим прокси: слова из состояния связи, а пока ждём — сколько до новой попытки.
-#[component]
-fn LinkLine() -> impl IntoView {
-    let st = St::get();
-    let store = Store::get();
-    let phase = st.pick(|s| s.link.phase);
-    let next_try = st.pick(|s| s.link.next_try_at);
-    let on_backup = st.pick(|s| s.link.on_backup);
-    let country = st.pick(|s| s.country.clone());
-    let left = store.clock.read(move || match (phase.get(), next_try.get()) {
-        (LinkPhase::Reconnecting, Some(at)) => Some(((at as f64 - js_sys::Date::now()) / 1000.0).ceil().max(0.0) as u64),
-        _ => None,
-    });
-    let words = move || {
-        let named = |country: &str| if country.is_empty() { String::new() } else { format!("выход: {}", country_name(country)) };
-        match phase.get() {
-            LinkPhase::Online => ("good", "Работает", country.with(|c| named(c))),
-            LinkPhase::Off => ("idle", "AIRoute выключен", String::new()),
-            LinkPhase::Starting | LinkPhase::Checking => ("idle", "Проверяем связь", String::new()),
-            LinkPhase::Reconnecting => {
-                let wait = left.get().filter(|&s| s > 0);
-                ("warn", "Не отвечает", wait.map_or_else(|| "пробуем снова".into(), |s| format!("снова попробуем через {s} с")))
-            }
-            LinkPhase::Offline => ("warn", "Нет подключения к сети", String::new()),
-            LinkPhase::Blocked => ("danger", "Выход в закрытой стране", country.with(|c| country_name(c))),
-        }
-    };
-    let stuck = Memo::new(move |_| matches!(phase.get(), LinkPhase::Reconnecting | LinkPhase::Offline));
-    let retry = move |_| {
-        spawn_local(async move {
-            if let Err(error) = api::retry_link().await {
-                store.toasts.error(error);
-            }
-        });
-    };
-
-    view! {
-        <div class="px-state">
-            <span>
-                {move || {
-                    let (tone, word, rest) = words();
-                    view! {
-                        <span class=format!("st st-{tone}")>{word}</span>
-                        {(!rest.is_empty()).then(|| format!(", {rest}"))}
-                    }
-                }}
-            </span>
-            <Show when=move || stuck.get()>
-                <Button size=Size::Small on:click=retry>"Проверить сейчас"</Button>
-            </Show>
-            <Show when=move || on_backup.get()>
-                <span class="px-note">"Это запасной. Вернёмся к выбранному, когда он заработает."</span>
-            </Show>
-        </div>
-    }
+/// То, что известно и о карточке, и о строке.
+#[derive(Clone, Copy)]
+struct Entry {
+    id: StoredValue<String>,
+    link: Memo<Option<Link>>,
+    name: Memo<String>,
+    /// Набираемое название; None, пока прокси не переименовывают.
+    typed: RwSignal<Option<String>>,
+    store: Store,
 }
 
-/// Поле нового названия. Enter и уход из поля сохраняют, Escape отменяет.
-#[component]
-fn NameInput(typed: RwSignal<Option<String>>, on_done: Callback<()>) -> impl IntoView {
-    let node = NodeRef::<Input>::new();
-    node.on_load(|input| {
-        let _ = input.focus();
-    });
-    view! {
-        <input class="input" aria-label="Название прокси" node_ref=node prop:value=move || typed.get().unwrap_or_default()
-            on:input=move |e| typed.set(Some(event_target_value(&e))) on:blur=move |_| { on_done.try_run(()); }
-            on:keydown=move |e| match e.key().as_str() {
-                "Enter" => {
-                    let _ = event_target::<web_sys::HtmlElement>(&e).blur();
-                }
-                "Escape" => typed.set(None),
-                _ => {}
-            } />
-    }
-}
-
-#[component]
-pub fn ProxyRow(id: String, #[prop(into)] ping: Signal<Option<Ping>>, on_ping: Callback<()>) -> impl IntoView {
+fn use_entry(id: String) -> Entry {
     let st = St::get();
-    let store = Store::get();
     let id = StoredValue::new(id);
     let link = Memo::new(move |_| st.with(|s| id.with_value(|id| link_of(s, id))));
-    let name = part(link, |l| l.proxy.name.clone());
-    let display = part(link, |l| l.proxy.display.clone());
-    let scheme = part(link, |l| l.proxy.scheme.to_uppercase());
-    let active = part(link, |l| l.proxy.active);
-    let incomplete = part(link, |l| l.proxy.incomplete);
-    let index = part(link, |l| l.index);
-    let last = part(link, |l| l.last);
-    let spare = part(link, |l| l.spare);
-    let phase = st.pick(|s| s.link.phase);
-    let pinged = Memo::new(move |_| ping.get().is_some());
+    Entry { id, link, name: part(link, |l| l.proxy.name.clone()), typed: RwSignal::new(None), store: Store::get() }
+}
 
-    // набираемое новое название; None, пока строка не переименовывается
-    let typed = RwSignal::new(None::<String>);
-    let renaming = Memo::new(move |_| typed.with(Option::is_some));
-    let rename = Callback::new(move |()| {
-        let Some(new) = typed.try_get_untracked().flatten() else { return };
-        typed.set(None);
-        if !new.trim().is_empty() && new != name.get_untracked() {
-            store.start(api::update_proxy(id.get_value(), String::new(), new));
-        }
-    });
+impl Entry {
+    fn address(self) -> Memo<String> {
+        part(self.link, |l| format!("{} {}", l.proxy.scheme.to_uppercase(), l.proxy.display))
+    }
 
-    let choose = move |_| {
-        if !active.get_untracked() {
-            store.start(api::set_active(id.get_value()));
-        }
-    };
-    let shift = move |up| store.start(api::move_proxy(id.get_value(), up));
-    let remove = move |_| {
-        let (id, question) = (id.get_value(), format!("Удалить прокси «{}»?", name.get_untracked()));
+    fn ping(self) -> Memo<Option<Ping>> {
+        Memo::new(move |_| self.id.with_value(|id| self.store.pings.of(id)))
+    }
+
+    /// Порядок меняет сама программа, по одному шагу: рабочий прокси перешагиваем вместе с соседом.
+    fn shift(self, up: bool, steps: usize) {
         spawn_local(async move {
-            if host::ask(question).await == Ok(true) {
-                store.run(api::remove_proxy(id)).await;
+            for _ in 0..steps {
+                if self.store.run(api::move_proxy(self.id.get_value(), up)).await.is_none() {
+                    return;
+                }
             }
         });
-    };
-    let labelled = move |what: &'static str| move || format!("{what}: {}", name.get());
+    }
 
+    fn remove(self) {
+        let (id, question) = (self.id.get_value(), format!("Удалить прокси «{}»?", self.name.get_untracked()));
+        spawn_local(async move {
+            if host::ask(question).await == Ok(true) {
+                self.store.run(api::remove_proxy(id)).await;
+            }
+        });
+    }
+
+    fn rename(self) {
+        let Some(new) = self.typed.try_update(Option::take).flatten() else { return };
+        if !new.trim().is_empty() && new != self.name.get_untracked() {
+            self.store.start(api::update_proxy(self.id.get_value(), String::new(), new));
+        }
+    }
+}
+
+#[component]
+fn Actions(entry: Entry) -> impl IntoView {
+    let label = Signal::derive(move || format!("Действия: {}", entry.name.get()));
+    let (up, down) = (part(entry.link, |l| l.up), part(entry.link, |l| l.down));
+    // рабочий стоит отдельно, места в очереди у него нет
+    let spare = part(entry.link, |l| !l.proxy.active);
+    let ask = move |_| entry.store.pings.ask(entry.id.get_value(), Some(entry.store.toasts));
+    let step = move |up: bool, steps: Memo<Option<usize>>| {
+        if let Some(steps) = steps.get_untracked() {
+            entry.shift(up, steps);
+        }
+    };
     view! {
-        <li class=move || if active.get() { format!("px on {}", phase.get().name()) } else { "px".into() }>
-            <button type="button" class="node" aria-pressed=move || active.get().to_string() aria-label=move || format!("Использовать «{}»", name.get())
-                title=move || if active.get() { "Этот прокси используется" } else { "Использовать этот прокси" } on:click=choose>
-                {move || index.get() + 1}
-            </button>
-            <div class="grow">
-                <Show when=move || renaming.get()
-                    fallback=move || view! {
-                        <div class="px-name">
-                            <span class="px-title" title=move || name.get()>{move || name.get()}</span>
-                            {move || {
-                                let role = if active.get() {
-                                    Some("используется".to_string())
-                                } else {
-                                    (spare.get() > 0).then(|| format!("запасной {}", spare.get()))
-                                };
-                                role.map(|role| view! { <span class="px-role">{role}</span> })
-                            }}
-                        </div>
-                    }>
-                    <NameInput typed=typed on_done=rename />
+        <Menu label=label class="ib" name=label face=|| view! { <Ico icon=Icon::DOTS /> }>
+            <button type="button" role="menuitem" on:click=ask><Ico icon=Icon::REFRESH />"Проверить"</button>
+            <button type="button" role="menuitem" on:click=move |_| entry.typed.set(Some(entry.name.get_untracked()))><Ico icon=Icon::PEN />"Переименовать"</button>
+            <Show when=move || spare.get()>
+                <button type="button" role="menuitem" disabled=move || up.get().is_none() on:click=move |_| step(true, up)><Ico icon=Icon::ARROW_UP />"Выше"</button>
+                <button type="button" role="menuitem" disabled=move || down.get().is_none() on:click=move |_| step(false, down)><Ico icon=Icon::ARROW_DOWN />"Ниже"</button>
+            </Show>
+            <hr />
+            <button type="button" role="menuitem" class="bad" on:click=move |_| entry.remove()><Ico icon=Icon::TRASH />"Удалить"</button>
+        </Menu>
+    }
+}
+
+/// Новое название на месте старого. Enter сохраняет, Escape отменяет.
+#[component]
+fn Rename(entry: Entry) -> impl IntoView {
+    let node = NodeRef::<Input>::new();
+    node.on_load(|input| {
+        // после кадра: закрывшееся меню сначала возвращает фокус своей кнопке
+        request_animation_frame(move || {
+            let _ = input.focus();
+            input.select();
+        });
+    });
+    let save = move |e: SubmitEvent| {
+        e.prevent_default();
+        entry.rename();
+    };
+    let cancel = move |e: KeyboardEvent| {
+        if e.key() == "Escape" {
+            entry.typed.set(None);
+        }
+    };
+    view! {
+        <form class="edit" on:submit=save on:keydown=cancel>
+            <label class="field">
+                <input aria-label="Название прокси" node_ref=node prop:value=move || entry.typed.get().unwrap_or_default()
+                    on:input=move |e| entry.typed.set(Some(event_target_value(&e))) />
+            </label>
+            <Button kind="submit" variant=Variant::Primary>"Сохранить"</Button>
+            <Button variant=Variant::Ghost on:click=move |_| entry.typed.set(None)>"Отмена"</Button>
+        </form>
+    }
+}
+
+/// Загружен из файла без пароля: работать не будет, и сказать об этом надо сразу.
+#[component]
+fn Incomplete(entry: Entry) -> impl IntoView {
+    let incomplete = part(entry.link, |l| l.proxy.incomplete);
+    view! {
+        <Show when=move || incomplete.get()>
+            <p class="why warn">"Загружен без пароля: удалите и добавьте заново"</p>
+        </Show>
+    }
+}
+
+#[component]
+pub fn NowCard(id: String) -> impl IntoView {
+    let entry = use_entry(id);
+    let st = St::get();
+    let phase = st.pick(|s| s.link.phase);
+    let country = use_exit();
+    let latency = entry.store.latency;
+    let ping = entry.ping();
+    let address = entry.address();
+    let home = st.pick(|s| s.proxies.iter().find(|p| Some(&p.id) == s.home.as_ref()).map(|p| p.name.clone()));
+    let lost = Memo::new(move |_| matches!(phase.get(), LinkPhase::Reconnecting | LinkPhase::Offline));
+    let place = Memo::new(move |_| match phase.get() {
+        LinkPhase::Reconnecting => "Не отвечает".into(),
+        LinkPhase::Offline => "Нет интернета".into(),
+        LinkPhase::Blocked => format!("{}: ИИ-сервисы закрыты", country.with(|c| country_name(c))),
+        _ => home.get().map_or_else(|| country.with(|c| country_name(c)), |home| format!("Временно вместо «{home}»")),
+    });
+    // пока всё работает, число берётся с графика; иначе — из разовой проверки
+    let ms = Memo::new(move |_| {
+        let live = latency.with(|points| points.last().and_then(|p| p.1)).filter(|_| phase.get() == LinkPhase::Online);
+        live.or(match ping.get() {
+            Some(Ping::Ok(ms)) => Some(ms),
+            _ => None,
+        })
+    });
+    let bad = move || matches!(phase.get(), LinkPhase::Reconnecting | LinkPhase::Offline | LinkPhase::Blocked);
+    let renaming = Memo::new(move |_| entry.typed.with(Option::is_some));
+    view! {
+        <section class="now-card" class:tint=move || lost.get() aria-label="Сейчас работает">
+            <CountryNode phase=phase />
+            <div>
+                <Show when=move || renaming.get() fallback=move || view! { <h2 title=move || entry.name.get()>{move || entry.name.get()}</h2> }>
+                    <Rename entry=entry />
                 </Show>
-                <div class="px-addr mono" title=move || display.get()>{move || scheme.get()} " " {move || display.get()}</div>
-                <Show when=move || active.get()>
-                    <LinkLine />
-                </Show>
-                <Show when=move || incomplete.get()>
-                    <div class="px-state warn">"Настройки загружены без пароля. Удалите этот прокси и добавьте заново."</div>
-                </Show>
+                <Show when=move || place.with(|p| !p.is_empty())><p class:bad=bad>{move || place.get()}</p></Show>
+                <p class="mono muted" title=move || address.get()>{move || address.get()}</p>
+                <Incomplete entry=entry />
             </div>
-            // место под замер есть только после проверки: без него названию достаётся больше
-            <Show when=move || pinged.get()>
-                <span class="pping" role="status">
+            <span class="num-big">
+                {move || match (ping.get(), ms.get()) {
+                    (Some(Ping::Waiting), _) => view! { <Ico icon=Icon::WAIT class="spin" /> }.into_any(),
+                    (_, Some(ms)) => format!("{ms} мс").into_any(),
+                    _ => ().into_any(),
+                }}
+            </span>
+            <Actions entry=entry />
+        </section>
+    }
+}
+
+#[component]
+pub fn SpareRow(id: String) -> impl IntoView {
+    let entry = use_entry(id);
+    let store = entry.store;
+    let country = Signal::derive(move || entry.id.with_value(|id| store.countries.of(id)).unwrap_or_default());
+    let ping = entry.ping();
+    let address = entry.address();
+    let renaming = Memo::new(move |_| entry.typed.with(Option::is_some));
+    let choose = move |_| store.start(api::set_active(entry.id.get_value()));
+    view! {
+        <li class="row" class:editing=move || renaming.get()>
+            <Flag code=country size=40 />
+            <Show when=move || renaming.get() fallback=move || view! {
+                <div class="who">
+                    <strong title=move || entry.name.get()>{move || entry.name.get()}</strong>
+                    <span class="mono muted clip" title=move || address.get()>{move || address.get()}</span>
+                    <Incomplete entry=entry />
+                </div>
+                <span class="muted">{move || country.with(|c| country_name(c))}</span>
+                <span class="lat-n" class:bad=move || matches!(ping.get(), Some(Ping::Failed(_))) role="status">
                     {move || match ping.get() {
-                        Some(Ping::Busy) => view! { <span class="spin"></span> }.into_any(),
-                        Some(Ping::Dead) => view! { <span class="bad">"нет связи"</span> }.into_any(),
-                        Some(Ping::Ms(ms)) => format!("{ms} мс").into_any(),
+                        Some(Ping::Waiting) => view! { <Ico icon=Icon::WAIT class="small spin" /> }.into_any(),
+                        Some(Ping::Ok(ms)) => format!("{ms} мс").into_any(),
+                        Some(Ping::Failed(_)) => "Не отвечает".into_any(),
                         None => ().into_any(),
                     }}
                 </span>
+                <Button size=Size::Small on:click=choose attr:aria-label=move || format!("Выбрать «{}»", entry.name.get())>"Выбрать"</Button>
+                <Actions entry=entry />
+            }>
+                <Rename entry=entry />
             </Show>
-            <div class="icons">
-                <button type="button" class="ib" title="Проверить связь" aria-label=labelled("Проверить связь") on:click=move |_| on_ping.run(())>
-                    <Ico icon=Icon::GAUGE />
-                </button>
-                <button type="button" class="ib" title="Переименовать" aria-label=labelled("Переименовать")
-                    on:click=move |_| typed.set(Some(name.get_untracked()))>
-                    <Ico icon=Icon::PEN />
-                </button>
-                <button type="button" class="ib" title="Выше" aria-label=labelled("Выше") disabled=move || index.get() == 0 on:click=move |_| shift(true)>
-                    <Ico icon=Icon::UP />
-                </button>
-                <button type="button" class="ib" title="Ниже" aria-label=labelled("Ниже") disabled=move || last.get() on:click=move |_| shift(false)>
-                    <Ico icon=Icon::DOWN />
-                </button>
-                <button type="button" class="ib del" title="Удалить" aria-label=labelled("Удалить") on:click=remove>
-                    <Ico icon=Icon::X />
-                </button>
-            </div>
         </li>
+    }
+}
+
+#[cfg(all(test, feature = "demo"))]
+mod tests {
+    use super::*;
+    use crate::demo::scenario::scenario;
+
+    #[test]
+    fn a_spare_steps_over_the_working_proxy() {
+        let mut state = scenario(|_| None, 0).state;
+        let moves = |state: &State, id| link_of(state, id).map(|l| (l.up, l.down));
+        assert_eq!(moves(&state, "p2"), Some((None, Some(1))));
+        assert_eq!(moves(&state, "p3"), Some((Some(1), None)));
+        state.proxies.swap(0, 1);
+        // теперь рабочий p1 стоит между p2 и p3
+        assert_eq!(moves(&state, "p2"), Some((None, Some(2))));
+        assert_eq!(moves(&state, "p3"), Some((Some(2), None)));
+        assert_eq!(moves(&state, "нет"), None);
     }
 }

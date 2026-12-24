@@ -103,8 +103,8 @@ pub fn stats(now: i64) -> Stats {
     let conn = |ago, host: &str, up, down, ms| ConnLog { ts: now - ago, host: host.into(), via: "Нидерланды".into(), up, down, ms, error: None };
     Stats {
         active: 3,
-        total_up: 4_200_000,
-        total_down: 61_000_000,
+        total_up: 13_000_000,
+        total_down: 185_000_000,
         hosts: vec![
             host("claude.ai", 2_100_000 + grown(300), 33_000_000 + grown(900), 41, 0),
             host("api.anthropic.com", 1_400_000, 18_000_000, 22, 0),

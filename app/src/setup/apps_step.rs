@@ -1,12 +1,11 @@
 use super::screen::{heading, Screen};
-use super::tool_offers::ToolOffers;
 use crate::components::app_icon::AppIcon;
 use crate::components::button::{Button, Variant};
-use crate::components::panel::Panel;
+use crate::components::ico::{Ico, Icon};
 use crate::ipc::api;
 use crate::kit::routing::{is_installed, is_routed, other_services};
 use crate::store::{St, Store};
-use airoute_contract::{AppId, AppView, OptionName, State};
+use airoute_contract::{AppId, OptionName, State};
 use leptos::prelude::*;
 use std::collections::HashMap;
 use wasm_bindgen_futures::spawn_local;
@@ -63,13 +62,11 @@ fn AppRow(id: AppId, choice: Choice, installed: Signal<HashMap<AppId, bool>>) ->
     let on = choice.picked(&id.route());
     let icon = Signal::derive(move || icons.with(|all| all.get(&id).cloned()));
     view! {
-        <label class="row pick">
-            <AppIcon id=id.as_str().to_string() icon=icon size=32.0 />
-            <span class="grow">
-                <span class="t">{name}</span>
-                <Show when=move || known.get()>
-                    <span class="d">{move || if here.get() { "Есть на этом компьютере" } else { "Не установлен. Можно отметить заранее" }}</span>
-                </Show>
+        <label class="row">
+            <AppIcon id=id.as_str().to_string() icon=icon />
+            <span class="who">
+                <strong>{name}</strong>
+                <Show when=move || known.get() && !here.get()><span class="why muted">"Не установлен"</span></Show>
             </span>
             <input type="checkbox" prop:checked=move || on.get() on:change=move |_| key.with_value(|key| choice.flip(key, on.get_untracked())) />
         </label>
@@ -88,10 +85,11 @@ fn Services(choice: Choice) -> impl IntoView {
                     let (key, group) = service;
                     let on = choice.picked(&key);
                     view! {
-                        <button type="button" class="pchip" aria-pressed=move || on.get().to_string() title=group.domains.join(", ")
+                        <button type="button" class="chip" aria-pressed=move || on.get().to_string() title=group.domains.join(", ")
                             on:click=move |_| choice.flip(&key, on.get_untracked())>
-                            <AppIcon id=group.id size=20.0 />
+                            <AppIcon id=group.id />
                             {group.name}
+                            {move || on.get().then(|| view! { <Ico icon=Icon::CHECK class="small good" /> })}
                         </button>
                     }
                 }
@@ -110,9 +108,6 @@ pub fn AppsStep(next: Callback<()>, back: Callback<()>) -> impl IntoView {
     let choice = Choice { options, touched };
     let any = Memo::new(move |_| options.with(|o| o.iter().any(|(_, on)| *on)));
     let ids = st.pick(|s| s.apps.iter().map(|a| a.id).collect::<Vec<_>>());
-    let chosen = Memo::new(move |_| {
-        st.with(|s| options.with(|o| s.apps.iter().filter(|a| o.iter().any(|(k, on)| *on && *k == a.id.route())).cloned().collect::<Vec<AppView>>()))
-    });
     let busy = RwSignal::new(false);
 
     let submit = move |()| {
@@ -139,25 +134,22 @@ pub fn AppsStep(next: Callback<()>, back: Callback<()>) -> impl IntoView {
             busy.try_set(false);
         });
     };
-    let hero = || heading("Что пустить через прокси", "Отмеченные программы и их сайты в браузере пойдут через прокси. Всё остальное не изменится.");
     let actions = move || {
         view! {
             <Show when=move || !any.get()>
-                <span class="hint">"Отметьте хотя бы одну программу"</span>
+                <span class="muted">"Отметьте хотя бы одну программу"</span>
             </Show>
             <Button kind="submit" variant=Variant::Primary busy=busy disabled=Signal::derive(move || !any.get())>"Продолжить"</Button>
         }
     };
 
     view! {
-        <Screen hero=hero actions=actions on_submit=submit back=back>
-            <Panel>
+        <Screen hero=|| heading("Что пустить через прокси", "") actions=actions on_submit=submit back=back>
+            <div class="list">
                 <For each=move || ids.get() key=|id| *id let:id>
                     <AppRow id=id choice=choice installed=installed />
                 </For>
-            </Panel>
-            <ToolOffers apps=chosen later="Установить можно на следующем шаге, когда заработает связь." />
-            <h2 class="sec">"Ещё сервисы"</h2>
+            </div>
             <Services choice=choice />
         </Screen>
     }

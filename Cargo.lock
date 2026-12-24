@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "airoute"
-version = "2.5.1"
+version = "2.6.0"
 dependencies = [
  "airoute-contract",
  "airoute-core",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "airoute-contract"
-version = "2.5.1"
+version = "2.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "airoute-ui"
-version = "2.5.1"
+version = "2.6.0"
 dependencies = [
  "airoute-contract",
  "js-sys",

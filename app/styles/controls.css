@@ -1,95 +1,74 @@
 /* кнопки */
-.btn{position:relative;display:inline-flex;flex:none;align-items:center;justify-content:center;gap:8px;height:34px;padding:0 14px;border-radius:var(--r-ctl);
-  font-weight:600;font-size:13px;white-space:nowrap;background:var(--raised);transition:transform var(--t-press) var(--ease-out),background-color var(--t-quick) ease}
-.btn-label{display:contents}
-.btn .ico{width:16px;height:16px}
-.btn:active:not(:disabled){transform:scale(.97)}
-.btn:disabled{opacity:.5}
-.btn.s{height:28px;padding:0 10px;font-size:12.5px;border-radius:8px}
-.btn.big{height:42px;padding:0 20px;font-size:14.5px}
-.btn.primary{background:var(--lime);color:var(--ink);font-weight:650}
-.btn.primary:disabled{background:var(--raised);color:var(--soft);opacity:.75}
-.btn.danger{color:var(--danger)}
-.btn.ghost{background:transparent}
-.btn[aria-busy]{opacity:1}
-.btn[aria-busy] .btn-label{display:inline-flex;align-items:center;gap:8px;visibility:hidden}
-.btn[aria-busy] .spin{position:absolute;left:50%;top:50%;margin:-7px 0 0 -7px}
-.btns{display:flex;align-items:center;gap:10px;margin-top:22px}
-.btns.end{justify-content:flex-end;margin-top:14px}
-.btns.wrap{flex-wrap:wrap}
-.link{color:var(--text);font-weight:600;text-decoration:underline;text-decoration-color:var(--line-2);text-underline-offset:3px;border-radius:4px;transition:text-decoration-color var(--t-quick) ease}
-.link:disabled{color:var(--faint);text-decoration:none}
-.link.quiet{color:var(--soft);text-decoration:none}
-.ib{width:32px;height:32px;border-radius:var(--r-ctl);display:grid;place-items:center;color:var(--soft);transition:transform var(--t-press) var(--ease-out),color var(--t-quick) ease,background-color var(--t-quick) ease}
-.ib:active:not(:disabled){transform:scale(.94)}
-.ib:disabled{opacity:.3}
-.icons{display:flex;gap:2px}
-.spin{width:14px;height:14px;flex:none;display:inline-block;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .7s linear infinite}
-@keyframes spin{to{transform:rotate(1turn)}}
+.btn{position:relative;display:inline-flex;align-items:center;justify-content:center;height:40px;padding:0 16px;border-radius:var(--r-ctl);background:var(--raised);
+  font-weight:600;white-space:nowrap;transition:background var(--t-fast),transform var(--t-fast)}
+.btn-label{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.btn.primary{background:var(--lime);color:var(--on-lime)}
+.btn.ghost{background:transparent;color:var(--text-2)}
+.btn.danger{background:var(--danger-bg);color:var(--danger-text)}
+.btn.small{height:34px;padding:0 12px;border-radius:10px;font-size:13px}
+.btn:active:not(:disabled){transform:scale(.98)}
+.btn:disabled:not([aria-busy]){background:var(--raised);color:var(--text-2);opacity:.7}
+.btn[aria-busy] .btn-label{visibility:hidden}
+.btn>.spin{position:absolute;inset:0;margin:auto}
+.ib{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:10px;color:var(--text-2);transition:background var(--t-fast),color var(--t-fast)}
+.ib[aria-expanded=true]{background:var(--raised);color:var(--text)}
+.info{display:grid;place-items:center;flex:none;width:32px;height:32px;margin:-6px 0;border-radius:50%;color:var(--text-2)}
+.link{color:var(--text);font-weight:600;text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px;border-radius:4px;min-height:24px}
+.link:disabled{color:var(--text-2);text-decoration:none}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+.btns.end{justify-content:flex-end}
+
+/* переключатель: включён — заливка и бегунок справа, форма разная и без цвета */
+.sw{position:relative;flex:none;width:46px;height:28px;border-radius:var(--r-full);box-shadow:inset 0 0 0 2px var(--border-strong);transition:background var(--t-mid),box-shadow var(--t-mid)}
+.sw::before{content:"";position:absolute;inset:-4px}
+.sw::after{content:"";position:absolute;left:6px;top:6px;width:16px;height:16px;border-radius:50%;background:var(--border-strong);transition:transform var(--t-mid) var(--ease),background var(--t-mid)}
+.sw[aria-checked=true]{background:var(--lime);box-shadow:inset 0 0 0 1.5px var(--route-case)}
+.sw[aria-checked=true]::after{transform:translateX(18px) scale(1.125);background:var(--on-lime)}
+.sw:disabled{opacity:.5}
 
 /* поля */
-.input{width:100%;height:38px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:var(--ground);box-shadow:inset 0 0 0 1px var(--line-2);user-select:text;transition:box-shadow var(--t-quick) ease}
-.input:focus{outline:none;box-shadow:inset 0 0 0 2px var(--good)}
-.input::placeholder{color:var(--faint)}
-textarea.input{height:auto;padding:9px 12px;resize:vertical;display:block}
-select.input{cursor:pointer}
-select.input option{background:var(--surface);color:var(--text)}
-.field{display:block}
-.field>span{display:block;margin-bottom:6px;color:var(--soft);font-size:13px;font-weight:600}
-.num{display:inline-flex;flex:none;align-items:center;gap:6px;height:34px;padding:0 11px;border-radius:var(--r-ctl);background:var(--ground);box-shadow:inset 0 0 0 1px var(--line-2);
-  color:var(--soft);font-size:13px;cursor:text;transition:box-shadow var(--t-quick) ease}
-.num:focus-within{box-shadow:inset 0 0 0 2px var(--good)}
-.num:has([aria-invalid]){box-shadow:inset 0 0 0 2px var(--danger)}
-.num-in{width:calc(4ch + 2px);border:0;background:none;color:var(--text);font-variant-numeric:tabular-nums;font-weight:600;text-align:right;user-select:text}
-.num-in:focus{outline:none}
-.num-in::placeholder{color:var(--faint);font-weight:500}
+.field{display:flex;align-items:center;gap:10px;min-width:0;height:44px;padding:0 14px;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--border-strong);font-size:14px;font-weight:500}
+.field:focus-within{box-shadow:inset 0 0 0 2px var(--focus)}
+.field.error{box-shadow:inset 0 0 0 2px var(--danger-text)}
+.field.big{height:52px}
+.field>.ico{color:var(--text-2)}
+.field input{flex:1;min-width:0;height:40px;border:0;background:none;user-select:text}
+.field input:focus-visible{outline:0}
+.sheet .field,.sheet textarea{background:var(--bg)}
+.lbl{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0;font-size:13px;font-weight:600}
+textarea{display:block;width:100%;min-height:150px;padding:12px 14px;border:0;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--border-strong);resize:vertical;user-select:text}
+textarea:focus-visible{outline:0;box-shadow:inset 0 0 0 2px var(--focus)}
 
-/* флажки и кружки выбора */
-.check{display:inline-flex;align-items:center;gap:8px;margin-top:5px;color:var(--soft);font-size:13px;cursor:pointer}
-input[type=checkbox],input[type=radio]{appearance:none;flex:none;width:20px;height:20px;border-radius:6px;box-shadow:inset 0 0 0 1.5px var(--control);display:grid;place-items:center;cursor:pointer;transition:background-color var(--t-quick) ease,box-shadow var(--t-quick) ease}
-.check input{width:17px;height:17px;border-radius:5px}
-input[type=radio]{border-radius:50%}
-input[type=checkbox]::before{content:"";width:62%;height:62%;background:var(--ink);clip-path:polygon(12% 52%,0 65%,40% 100%,100% 22%,87% 10%,39% 74%);opacity:0;transform:scale(.8);transition:opacity 120ms ease,transform var(--t-quick) var(--ease-out)}
-input[type=checkbox]:checked{background:var(--lime);box-shadow:inset 0 0 0 1.5px var(--lime)}
-input[type=checkbox]:checked::before{opacity:1;transform:none}
-:root[data-theme="light"] input[type=checkbox]:checked{box-shadow:inset 0 0 0 1.5px #6f9a0c}
-input[type=radio]:checked{box-shadow:inset 0 0 0 6px var(--good)}
+/* выбор одного из нескольких */
+.tabs{display:inline-flex;flex:none;justify-self:start;gap:2px;padding:3px;border-radius:var(--r-ctl);background:var(--raised)}
+.tabs button{height:34px;padding:0 12px;border-radius:9px;color:var(--text-2);font-size:13px;font-weight:600;white-space:nowrap;transition:background var(--t-fast),color var(--t-fast)}
+.tabs button[aria-pressed=true]{background:var(--surface);color:var(--text);box-shadow:0 0 0 1.5px var(--text)}
 
-/* маленький переключатель */
-.sw{position:relative;width:42px;height:24px;flex:none;border-radius:99px;background:var(--raised);box-shadow:inset 0 0 0 1.5px var(--control);transition:background-color var(--t-quick) ease,box-shadow var(--t-quick) ease}
-.sw::after{content:"";position:absolute;left:4px;top:4px;width:16px;height:16px;border-radius:50%;background:var(--soft);transition:transform var(--t-open) var(--ease-out),background-color var(--t-quick) ease}
-.sw[aria-checked=true]{background:var(--lime);box-shadow:inset 0 0 0 1.5px var(--lime)}
-.sw[aria-checked=true]::after{transform:translateX(18px);background:var(--ink)}
-.sw:active:not(:disabled)::after{width:19px}
-.sw[aria-checked=true]:active:not(:disabled)::after{transform:translateX(15px)}
-:root[data-theme="light"] .sw[aria-checked=true]{box-shadow:inset 0 0 0 1.5px #6f9a0c}
-.sw:disabled{opacity:.4}
+/* флажок */
+.check{display:inline-flex;align-items:center;gap:10px;min-height:32px;cursor:pointer}
+input[type=checkbox]{appearance:none;flex:none;width:20px;height:20px;border-radius:6px;box-shadow:inset 0 0 0 2px var(--border-strong);cursor:pointer}
+input[type=radio]{appearance:none;flex:none;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 2px var(--border-strong);cursor:pointer}
+input[type=radio]:checked{box-shadow:inset 0 0 0 1.5px var(--route-case),inset 0 0 0 6px var(--lime);background:var(--on-lime)}
+input[type=checkbox]:checked{box-shadow:inset 0 0 0 1.5px var(--route-case);background:var(--lime) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2314180a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5.5 10.2 3 3 6-6.4'/%3E%3C/svg%3E") center/20px}
 
-/* выбор из нескольких */
-.seg{position:relative;display:inline-flex;flex:none;align-self:center;gap:2px;padding:3px;border-radius:var(--r-ctl);background:var(--ground);box-shadow:inset 0 0 0 1px var(--line)}
-.seg button,.seg-on span{display:flex;align-items:center;height:28px;padding:0 11px;border-radius:7px;font-size:13px;font-weight:600;white-space:nowrap}
-.seg button{color:var(--soft);transition:color var(--t-quick) ease,transform var(--t-press) var(--ease-out)}
-.seg button:active{transform:scale(.97)}
-.seg-on{position:absolute;inset:0;display:flex;gap:2px;padding:3px;background:var(--lime);color:var(--ink);pointer-events:none;transition:clip-path var(--t-open) var(--ease-out)}
+/* число */
+.num{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-radius:10px;background:var(--raised);font-weight:600}
+.num:focus-within{box-shadow:inset 0 0 0 2px var(--focus)}
+.num-in{border:0;background:none;text-align:right;user-select:text}
+.num-in:focus-visible{outline:0}
+.num-err{order:1;flex-basis:100%;color:var(--danger-text);font-size:13px;line-height:18px}
 
-/* наборы адресов кнопками */
-.chips{display:flex;flex-wrap:wrap;gap:8px}
-.pchip{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 13px 0 8px;border-radius:var(--r-ctl);font-weight:600;font-size:13px;color:var(--soft);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line);transition:transform var(--t-press) var(--ease-out),color var(--t-quick) ease,box-shadow var(--t-quick) ease}
-.pchip:active{transform:scale(.97)}
-.pchip[aria-pressed=true]{color:var(--text);box-shadow:inset 0 0 0 2px var(--good)}
+/* ход загрузки */
+.prog{height:8px;border-radius:4px;background:var(--raised);overflow:hidden}
+.prog i{display:block;height:100%;border-radius:4px;background:var(--good);transition:clip-path var(--t-mid) linear}
+.prog.wait i{width:34%;animation:wait 1200ms ease-in-out infinite alternate}
 
 @media (hover:hover) and (pointer:fine){
-  .btn:hover:not(:disabled){background:var(--raised-2)}
+  .btn:hover:not(:disabled){background:var(--hover)}
   .btn.primary:hover:not(:disabled){background:var(--lime-hi)}
-  .btn.ghost:hover:not(:disabled){background:var(--raised)}
-  .ib:hover:not(:disabled){background:var(--raised);color:var(--text)}
-  .ib.del:hover:not(:disabled){color:var(--danger)}
-  .seg button:hover,.pchip:hover{color:var(--text)}
+  .btn.ghost:hover:not(:disabled){background:var(--raised);color:var(--text)}
+  .btn.danger:hover:not(:disabled){background:var(--danger-bg);box-shadow:inset 0 0 0 2px var(--danger-text)}
+  .ib:hover{background:var(--raised);color:var(--text)}
+  .info:hover,.tabs button:hover{color:var(--text)}
   .link:hover:not(:disabled){text-decoration-color:currentColor}
-  .link.quiet:hover{color:var(--text)}
-}
-@media (prefers-reduced-motion:reduce){
-  .btn,.ib,.pchip,.sw::after,.seg-on,.seg button,input[type=checkbox]::before{transition-property:color,background-color,box-shadow,opacity}
-  .btn:active:not(:disabled),.ib:active:not(:disabled),.pchip:active,.seg button:active{transform:none}
-  .spin{animation-duration:1.8s}
 }

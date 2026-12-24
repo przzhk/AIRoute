@@ -1,21 +1,10 @@
 //! Окно поверх программы. Esc, возврат фокуса и блокировку фона даёт сам <dialog>.
 
+use super::ico::{Ico, Icon};
 use leptos::html::Dialog;
 use leptos::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use wasm_bindgen::prelude::*;
-use web_sys::Element;
-
-/// Откуда нажали: окно выезжает чуть с той стороны. Вектор от середины экрана, ужатый до нескольких пикселей.
-fn origin(pressed: Option<Element>) -> (String, String) {
-    let body = document().body().map(Element::from);
-    let Some(el) = pressed.filter(|el| Some(el) != body.as_ref()) else { return ("0px".into(), "0px".into()) };
-    let r = el.get_bounding_client_rect();
-    let side = |size: Result<JsValue, JsValue>| size.ok().and_then(|v| v.as_f64()).unwrap_or_default();
-    // половины округляются вверх, и «минус ноль» не получается
-    let pull = |d: f64| format!("{}px", ((d * 0.14).clamp(-48.0, 48.0) + 0.5).floor());
-    (pull(r.left() + r.width() / 2.0 - side(window().inner_width()) / 2.0), pull(r.top() + r.height() / 2.0 - side(window().inner_height()) / 2.0))
-}
 
 /// Заголовку нужно своё имя, чтобы окно на него сослалось.
 fn heading_id() -> String {
@@ -24,7 +13,15 @@ fn heading_id() -> String {
 }
 
 #[component]
-pub fn Sheet(#[prop(into)] open: Signal<bool>, #[prop(into)] on_close: Callback<()>, #[prop(into)] title: Signal<String>, children: Children) -> impl IntoView {
+pub fn Sheet(
+    #[prop(into)] open: Signal<bool>,
+    #[prop(into)] on_close: Callback<()>,
+    #[prop(into)] title: Signal<String>,
+    /// Лист во всю высоту у правого края: для длинного содержимого.
+    #[prop(optional)]
+    drawer: bool,
+    children: Children,
+) -> impl IntoView {
     let node = NodeRef::<Dialog>::new();
     let id = heading_id();
     let labelled_by = id.clone();
@@ -32,10 +29,6 @@ pub fn Sheet(#[prop(into)] open: Signal<bool>, #[prop(into)] on_close: Callback<
         let open = open.get();
         let Some(dialog) = node.get() else { return };
         if open && !dialog.open() {
-            let (x, y) = origin(document().active_element());
-            let style = web_sys::HtmlElement::style(&dialog);
-            let _ = style.set_property("--from-x", &x);
-            let _ = style.set_property("--from-y", &y);
             let _ = dialog.show_modal();
         }
         if !open && dialog.open() {
@@ -43,7 +36,7 @@ pub fn Sheet(#[prop(into)] open: Signal<bool>, #[prop(into)] on_close: Callback<
         }
     });
     view! {
-        <dialog node_ref=node class="sheet" aria-labelledby=labelled_by on:close=move |_| { on_close.try_run(()); }
+        <dialog node_ref=node class=if drawer { "sheet drawer" } else { "sheet" } aria-labelledby=labelled_by on:close=move |_| { on_close.try_run(()); }
             on:click=move |ev| {
                 // нажатие мимо содержимого приходит самому окну
                 let target = ev.target().map(JsValue::from);
@@ -51,7 +44,13 @@ pub fn Sheet(#[prop(into)] open: Signal<bool>, #[prop(into)] on_close: Callback<
                     on_close.run(());
                 }
             }>
-            <div class="sheet-in"><h2 id=id>{move || title.get()}</h2>{children()}</div>
+            <div class="sheet-in">
+                <div class="sheet-h">
+                    <h2 id=id tabindex="-1" autofocus>{move || title.get()}</h2>
+                    <button type="button" class="ib" aria-label="Закрыть" title="Закрыть" on:click=move |_| on_close.run(())><Ico icon=Icon::X /></button>
+                </div>
+                {children()}
+            </div>
         </dialog>
     }
 }

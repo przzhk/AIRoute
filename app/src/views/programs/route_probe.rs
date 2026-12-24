@@ -1,14 +1,17 @@
-use crate::components::button::{Button, Size};
+use crate::components::button::{Button, Variant};
 use crate::components::ico::{Ico, Icon};
 use crate::ipc::api;
 use crate::kit::list_traffic::{covers, split_addresses};
-use crate::kit::verdict::{route_answer, Answer, Where};
+use crate::kit::verdict::{route_answer, Answer, Tone, Where};
 use crate::store::{St, Store};
 use airoute_contract::{Decision, RouteOf, State};
-use leptos::ev::SubmitEvent;
+use leptos::ev::{FocusEvent, SubmitEvent};
+use leptos::html::{Form, Input};
 use leptos::prelude::*;
 use std::time::Duration;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
+use web_sys::Node;
 
 /// Пауза в наборе, после которой спрашиваем.
 const PAUSE: Duration = Duration::from_millis(250);
@@ -51,12 +54,11 @@ fn answer(route: &RouteOf, st: &State) -> Answer {
     let groups = st.groups.iter().map(|g| (g, st.groups_on.get(&g.id)));
     let presets = st.presets.iter().map(|g| (g, st.presets_on.get(&g.id)));
     let mut lists = groups.chain(presets);
-    let list = lists.clone().find(|(g, _)| route.group.as_ref() == Some(&g.id)).map(|(g, _)| g.name.as_str());
     let off_list = (route.route == Decision::Direct)
         .then(|| lists.find(|(g, on)| *on != Some(&true) && g.domains.iter().any(|d| covers(d, &route.host))))
         .flatten()
         .map(|(g, _)| g.name.as_str());
-    route_answer(route, Where { on: st.on, phase: st.link.phase, list, off_list })
+    route_answer(route, Where { on: st.on, phase: st.link.phase, off_list })
 }
 
 /// «Куда идёт адрес?»: набрали сайт — и сразу видно, через прокси он, напрямую или не открывается, и почему.
@@ -66,6 +68,9 @@ pub fn RouteProbe() -> impl IntoView {
     let st = St::get();
     let text = RwSignal::new(String::new());
     let entered = RwSignal::new(false);
+    let open = RwSignal::new(false);
+    let form = NodeRef::<Form>::new();
+    let input = NodeRef::<Input>::new();
     let query = Memo::new(move |_| text.with(|t| t.trim().to_string()));
     let seen = use_route(query, st);
     let shown = Memo::new(move |_| match seen.get() {
@@ -78,11 +83,22 @@ pub fn RouteProbe() -> impl IntoView {
         _ => None,
     });
     let host = move || shown.with(|a| a.as_ref().map(|(_, host)| host.clone()));
-    let tone = move || shown.with(|a| a.as_ref().map(|(a, _)| format!("st st-{}", a.tone.name())));
+    let line = move || shown.with(|a| match a.as_ref().map(|(a, _)| a.tone) {
+        Some(Tone::Good) => "way-line good",
+        Some(Tone::Danger) => "way-line shut",
+        _ => "way-line",
+    });
     let title = move || shown.with(|a| a.as_ref().map(|(a, _)| a.title));
     let why = move || shown.with(|a| a.as_ref().map(|(a, _)| a.text.clone()));
     let addable = move || shown.with(|a| a.as_ref().is_some_and(|(a, _)| a.addable));
+    let refocus = move || {
+        if let Some(input) = input.get_untracked() {
+            let _ = input.focus();
+        }
+    };
     let add = move |_| {
+        // кнопка сейчас исчезнет, а ответ виден, пока фокус внутри поля
+        refocus();
         let Some(host) = shown.with_untracked(|a| a.as_ref().map(|(_, host)| host.clone())) else { return };
         let mut list = split_addresses(&st.now().extra_domains);
         list.push(host);
@@ -91,14 +107,30 @@ pub fn RouteProbe() -> impl IntoView {
     let submit = move |event: SubmitEvent| {
         event.prevent_default();
         entered.set(true);
+        open.set(true);
+    };
+    let clear = move || {
+        text.set(String::new());
+        refocus();
+    };
+    let filled = Memo::new(move |_| text.with(|t| !t.is_empty()));
+    // ответ лежит поверх списка, поэтому виден, только пока человек занят полем
+    let away = move |event: FocusEvent| {
+        // при уходе из раздела фокус пропадает вместе с полем, когда сигналов уже нет
+        let Some(form) = form.try_get_untracked().flatten() else { return };
+        let next = event.related_target().and_then(|t| t.dyn_into::<Node>().ok());
+        if !form.contains(next.as_ref()) {
+            open.try_set(false);
+        }
     };
 
     view! {
-        <form class="probe" on:submit=submit role="search">
-            <label class="probe-field">
+        <form class="probe" node_ref=form on:submit=submit role="search" on:focusin=move |_| open.set(true) on:focusout=away
+            on:keydown=move |e| if e.key() == "Escape" { clear() }>
+            <label class="field">
                 <Ico icon=Icon::SEARCH />
                 <input
-                    class="input"
+                    node_ref=input
                     prop:value=move || text.get()
                     on:input=move |event| {
                         text.set(event_target_value(&event));
@@ -109,18 +141,23 @@ pub fn RouteProbe() -> impl IntoView {
                     spellcheck="false"
                     autocomplete="off"
                 />
+                <Show when=move || filled.get()>
+                    <button type="button" class="ib" title="Очистить" aria-label="Очистить" on:click=move |_| clear()><Ico icon=Icon::X /></button>
+                </Show>
             </label>
             <div role="status">
-                <Show when=move || shown.with(Option::is_some)>
-                    <div class="probe-answer">
-                        <p><b class=tone>{title}</b>" "<span class="mono probe-host" title=host>{host}</span></p>
-                        <p class="why">{why}</p>
-                        <Show when=addable>
-                            <Button size=Size::Small on:click=add>"Добавить в свои адреса"</Button>
-                        </Show>
+                <Show when=move || open.get() && shown.with(Option::is_some)>
+                    <div class="answer" tabindex="-1">
+                        <div class="way" aria-hidden="true"><Ico icon=Icon::COMPUTER /><span class=line></span><b class="mono">{host}</b></div>
+                        <div class="said">
+                            <div><h3>{title}</h3><p>{why}</p></div>
+                            <Show when=addable>
+                                <Button variant=Variant::Primary on:click=add><Ico icon=Icon::PLUS />"Пустить через прокси"</Button>
+                            </Show>
+                        </div>
                     </div>
                 </Show>
-                {move || error.get().map(|error| view! { <p class="probe-answer bad">{error}</p> })}
+                {move || error.get().filter(|_| open.get()).map(|error| view! { <div class="answer bad">{error}</div> })}
             </div>
         </form>
     }

@@ -7,24 +7,41 @@ use leptos::prelude::*;
 pub struct Icon(&'static str);
 
 impl Icon {
-    pub const HOME: Icon = Icon(r#"<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>"#);
-    pub const SERVERS: Icon = Icon(r#"<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>"#);
-    pub const PROXY: Icon = Icon(r#"<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5S9.6 5.8 12 3.5z"/>"#);
-    pub const APPS: Icon = Icon(r#"<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>"#);
-    pub const SETTINGS: Icon = Icon(r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#);
-    pub const PANEL_OPEN: Icon = Icon(r#"<rect x="4" y="5" width="16" height="14" rx="3"/><path d="M9.5 5v14M13 10l2 2-2 2"/>"#);
-    pub const PANEL_CLOSE: Icon = Icon(r#"<rect x="4" y="5" width="16" height="14" rx="3"/><path d="M9.5 5v14M15.5 10l-2 2 2 2"/>"#);
-    pub const COMPUTER: Icon = Icon(r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#);
-    pub const SNOW: Icon = Icon(r#"<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/>"#);
-    pub const GAUGE: Icon = Icon(r#"<path d="M4.5 16a8 8 0 1 1 15 0"/><path d="m12 13 3.5-4"/>"#);
-    pub const REFRESH: Icon = Icon(r#"<path d="M20 11a8 8 0 0 0-14.7-4.3M4 5v4h4M4 13a8 8 0 0 0 14.7 4.3M20 19v-4h-4"/>"#);
-    pub const UP: Icon = Icon(r#"<path d="m6 15 6-6 6 6"/>"#);
-    pub const DOWN: Icon = Icon(r#"<path d="m6 9 6 6 6-6"/>"#);
-    pub const X: Icon = Icon(r#"<path d="m6 6 12 12M18 6 6 18"/>"#);
+    pub const MINI: Icon = Icon(r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M13 12h5v4h-5z"/>"#);
+    pub const MINUS: Icon = Icon(r#"<path d="M6 12h12"/>"#);
+    pub const SQUARE: Icon = Icon(r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#);
+    pub const X: Icon = Icon(r#"<path d="M6 6l12 12M18 6 6 18"/>"#);
+    pub const COMPUTER: Icon = Icon(r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/>"#);
+    pub const POWER: Icon = Icon(r#"<path d="M12 3v8M6.6 6.6a7.6 7.6 0 1 0 10.8 0"/>"#);
+    pub const WAIT: Icon = Icon(r#"<path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/>"#);
+    pub const NO_NET: Icon = Icon(
+        r#"<path d="M4 4l16 16M5 12.5a10 10 0 0 1 4-2.3M19 12.5a10 10 0 0 0-5-2.6M8.5 16a5 5 0 0 1 6 0M12 19.5h.01M2.5 9A14 14 0 0 1 6 6.7M21.5 9A14 14 0 0 0 11 5.6"/>"#,
+    );
+    pub const SNOW: Icon = Icon(r#"<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 4.5 12 7l2.5-2.5M9.5 19.5 12 17l2.5 2.5"/>"#);
+    pub const GLOBE: Icon =
+        Icon(r#"<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5S9.6 5.8 12 3.5z"/>"#);
+    pub const APPS: Icon = Icon(
+        r#"<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>"#,
+    );
+    pub const GAUGE: Icon = Icon(r#"<path d="M4.5 18a9 9 0 1 1 15 0M12 14l4-5"/><circle cx="12" cy="14" r="1.2"/>"#);
+    pub const REFRESH: Icon = Icon(r#"<path d="M20 11a8 8 0 0 0-14.3-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 4L20 15M20 20v-5h-5"/>"#);
+    pub const SWAP: Icon = Icon(r#"<path d="M7 4 3.5 7.5 7 11M4 7.5h16M17 13l3.5 3.5L17 20M20 16.5H4"/>"#);
+    pub const DOWN: Icon = Icon(r#"<path d="m7 10 5 5 5-5"/>"#);
+    pub const UP: Icon = Icon(r#"<path d="m7 14 5-5 5 5"/>"#);
+    pub const ARROW_UP: Icon = Icon(r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
+    pub const ARROW_DOWN: Icon = Icon(r#"<path d="M12 5v14M6 13l6 6 6-6"/>"#);
     pub const PLUS: Icon = Icon(r#"<path d="M12 5v14M5 12h14"/>"#);
-    pub const SEARCH: Icon = Icon(r#"<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/>"#);
-    pub const PEN: Icon = Icon(r#"<path d="M14.5 4.5 19.5 9.5 9 20H4v-5z"/><path d="m12 7 5 5"/>"#);
-    pub const ALERT: Icon = Icon(r#"<path d="M12 4 21 19.5H3z"/><path d="M12 10v4M12 16.8h.01"/>"#);
+    pub const DOTS: Icon = Icon(
+        r#"<circle cx="5.5" cy="12" r="1.1" fill="currentColor"/><circle cx="12" cy="12" r="1.1" fill="currentColor"/><circle cx="18.5" cy="12" r="1.1" fill="currentColor"/>"#,
+    );
+    pub const INFO: Icon = Icon(r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>"#);
+    pub const PEN: Icon = Icon(r#"<path d="M4 20l1-4L16 5l3 3L8 19zM13.5 7.5l3 3"/>"#);
+    pub const TRASH: Icon = Icon(r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>"#);
+    pub const SEARCH: Icon = Icon(r#"<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>"#);
+    pub const LIST: Icon = Icon(r#"<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>"#);
+    pub const COPY: Icon = Icon(r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>"#);
+    pub const OPEN: Icon = Icon(r#"<path d="M14 4h6v6M20 4l-7 7M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/>"#);
+    pub const ALERT: Icon = Icon(r#"<path d="M12 4 2.8 19.5h18.4zM12 10v4M12 17h.01"/>"#);
     pub const CHECK: Icon = Icon(r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#);
 }
 

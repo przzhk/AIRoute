@@ -1,31 +1,39 @@
 use super::restart_list::{use_restarts, RestartList};
 use super::screen::Screen;
-use super::setup_checks::SetupChecks;
 use super::tool_offers::ToolOffers;
 use crate::components::button::{Button, Variant};
-use crate::components::panel::Panel;
+use crate::components::check_list::CheckList;
 use crate::components::pref_rows::AutostartRow;
-use crate::components::scheme::field::Field;
-use crate::components::scheme::power::use_power;
+use crate::components::route::power::{use_power, PowerSwitch};
+use crate::components::route::words::{explain, state_name, state_word, Facts};
+use crate::components::route::{Country, Place, RouteLine};
+use crate::kit::format::country_name;
 use crate::kit::routing::is_routed;
 use crate::store::{Checks, St};
-use airoute_contract::{AppView, LinkPhase, Status};
+use airoute_contract::{AppView, LinkPhase, State, Status};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-/// Подсказка под схемой: что сделать дальше. Что происходит, говорит само поле.
-fn hint(on: bool, checking: bool) -> &'static str {
-    if !on {
-        "Нажмите на переключатель. Выключить можно в любой момент, прежние настройки Windows вернутся."
-    } else if checking {
-        "Проверяю, открываются ли сайты. Обычно это занимает до 20 секунд."
-    } else {
-        ""
+/// Заголовок шага: до включения — что осталось, потом — слово состояния.
+fn title(state: &State, checked: bool) -> String {
+    match state.link.phase {
+        LinkPhase::Off => "Осталось включить".into(),
+        LinkPhase::Online if checked => "Всё работает".into(),
+        phase => state_word(phase, &country_name(&state.country)),
     }
 }
 
+/// Что случилось и что делать; когда всё спокойно, пусто.
+fn words(state: &State) -> String {
+    if state.link.phase == LinkPhase::Off {
+        return "Выключить можно в любой момент: прежние настройки Windows вернутся".into();
+    }
+    let proxy = state.proxies.iter().find(|p| p.active).map_or("", |p| p.name.as_str());
+    explain(&Facts { phase: state.link.phase, reason: &state.link.reason, proxy, home: None, released: state.guard.released, open: &[] })
+}
+
 #[component]
-pub fn PowerStep(back: Callback<()>, fix: Callback<()>, choose: Callback<()>, done: Callback<()>) -> impl IntoView {
+pub fn PowerStep(back: Callback<()>, fix: Callback<()>, done: Callback<()>) -> impl IntoView {
     let st = St::get();
     let checks = Checks::new();
     let restarts = use_restarts();
@@ -41,10 +49,14 @@ pub fn PowerStep(back: Callback<()>, fix: Callback<()>, choose: Callback<()>, do
     let bad = Memo::new(move |_| {
         broken.get() || matches!(phase.get(), LinkPhase::Blocked | LinkPhase::Reconnecting | LinkPhase::Offline)
     });
-    // при обрыве и стопе прежний итог проверки уже неверен: что случилось, говорит поле
+    // при обрыве и стопе прежний итог проверки уже неверен: что случилось, говорит фраза
     let shown = Memo::new(move |_| checks.last.get().filter(|_| phase.get() == LinkPhase::Online).map(|c| c.items));
+    let items = Signal::derive(move || shown.get().unwrap_or_default());
+    let answered = Memo::new(move |_| phase.get() == LinkPhase::Online && (checks.checking.get() || shown.with(Option::is_some)));
     let restartable = Memo::new(move |_| shown.with(Option::is_some) && !broken.get() && reopen.with(|apps| !apps.is_empty()));
-    let next = Memo::new(move |_| hint(on.get(), checks.checking.get()));
+    let fine = Memo::new(move |_| shown.with(|c| c.as_ref().is_some_and(|c| c.iter().all(|c| c.status != Status::Fail))));
+    let title = Memo::new(move |_| st.with(|s| title(s, fine.get())));
+    let text = st.pick(words);
 
     // включили здесь, из трея или сочетанием клавиш: проверка идёт заново, а после выключения убирается
     Effect::new(move |_| {
@@ -55,12 +67,7 @@ pub fn PowerStep(back: Callback<()>, fix: Callback<()>, choose: Callback<()>, do
     });
 
     let hero = move || {
-        view! {
-            <div class="setup-field">
-                <Field on_toggle=Callback::new(move |()| power.toggle()) on_station=Callback::new(move |_| { choose.try_run(()); })
-                    on_proxy=fix />
-            </div>
-        }
+        view! { <header><h1 tabindex="-1" role="status">{move || title.get()}</h1></header> }
     };
     let actions = move || {
         view! {
@@ -75,19 +82,26 @@ pub fn PowerStep(back: Callback<()>, fix: Callback<()>, choose: Callback<()>, do
 
     view! {
         <Screen hero=hero actions=actions on_submit=done back=back>
-            <Show when=move || !next.get().is_empty()>
-                <p class="hint">{move || next.get()}</p>
+            <div class="setup-route" data-state=move || state_name(phase.get(), true)>
+                <div class="route tint">
+                    <RouteLine phase=phase place=Place::Setup />
+                    <PowerSwitch phase=phase on_toggle=move |()| power.toggle() />
+                    <Country phase=phase />
+                </div>
+            </div>
+            <Show when=move || answered.get()>
+                <CheckList items=items waiting=checks.checking />
             </Show>
-            {move || shown.get().map(|checks| view! { <SetupChecks checks=checks /> })}
+            <Show when=move || text.with(|t| !t.is_empty())>
+                <p class:muted=move || !bad.get()>{move || text.get()}</p>
+            </Show>
             <Show when=move || restartable.get()>
                 <RestartList apps=reopen restarts=restarts />
             </Show>
-            <Show when=move || on.get()>
-                <ToolOffers apps=chosen later="Установить можно позже в разделе «Программы»." />
+            <Show when=move || on.get() && !bad.get()>
+                <ToolOffers apps=chosen />
             </Show>
-            <Panel class="boot-row">
-                <AutostartRow on=autostart />
-            </Panel>
+            <div class="list"><AutostartRow on=autostart /></div>
             {power.sheet()}
         </Screen>
     }

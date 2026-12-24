@@ -1,10 +1,10 @@
-//! Текущий раздел. Мышью: страница проявляется, приезжая на несколько пикселей с той стороны меню,
-//! где стоит раздел. С клавиатуры (Ctrl+1 … Ctrl+4, Enter) — сразу, без движения.
+//! Текущий раздел. Мышью: страница проявляется, приезжая на несколько пикселей с той стороны,
+//! где в меню стоит раздел. С клавиатуры (Ctrl+1 … Ctrl+4, Enter) — сразу, без движения.
 
 use super::Tab;
 use crate::kit::dom::reduced_motion;
 use crate::kit::motion::{animate, Timing, PAGE};
-use crate::kit::rail_keys::{section_shortcut, Press};
+use crate::kit::nav_keys::{section_shortcut, Press};
 use leptos::ev;
 use leptos::html::Div;
 use leptos::prelude::*;
@@ -23,8 +23,6 @@ struct Current {
 pub struct Section {
     current: RwSignal<Current>,
     pub tab: Memo<Tab>,
-    /// Последний переход сделан без движения: отметка меню тоже не едет.
-    pub instant: Memo<bool>,
 }
 
 impl Section {
@@ -51,8 +49,7 @@ pub fn use_section(stage: NodeRef<Div>, enabled: Memo<bool>) -> Section {
     let first = first_tab();
     let current = RwSignal::new(Current { tab: first, from: first, animate: false });
     let tab = Memo::new(move |_| current.get().tab);
-    let instant = Memo::new(move |_| !current.get().animate);
-    let section = Section { current, tab, instant };
+    let section = Section { current, tab };
 
     let shortcuts = window_event_listener(ev::keydown, move |e| {
         if !enabled.get_untracked() {
@@ -84,7 +81,7 @@ pub fn use_section(stage: NodeRef<Div>, enabled: Memo<bool>) -> Section {
         let shift = if reduced_motion() {
             "none".to_string()
         } else {
-            format!("translateY({}px)", if tab.index() > from.index() { 10 } else { -10 })
+            format!("translateX({}px)", if tab.index() > from.index() { 8 } else { -8 })
         };
         running.set_value(Some(animate(
             &el,

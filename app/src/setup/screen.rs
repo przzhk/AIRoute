@@ -1,27 +1,29 @@
+use crate::components::button::Button;
 use leptos::children::ViewFn;
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 
-/// Заголовок шага с пояснением. Фокус переходит на заголовок при смене шага.
+/// Заголовок шага с пояснением, если оно нужно. Фокус переходит на заголовок при смене шага.
 pub fn heading(title: impl Into<Signal<&'static str>>, text: impl Into<Signal<&'static str>>) -> impl IntoView {
     let (title, text) = (title.into(), text.into());
     view! {
         <header>
             <h1 tabindex="-1">{title}</h1>
-            <p class="lead">{text}</p>
+            <Show when=move || !text.get().is_empty()><p>{text}</p></Show>
         </header>
     }
 }
 
-/// Один шаг мастера: шапка, содержимое и ряд кнопок внизу. Enter нажимает главную.
+/// Один шаг мастера: заголовок, содержимое и ряд кнопок внизу. Enter нажимает главную.
 #[component]
 pub fn Screen(
-    /// Заголовок с пояснением (`heading`) или поле со схемой на последнем шаге.
-    #[prop(into)]
-    hero: ViewFn,
+    #[prop(into)] hero: ViewFn,
     #[prop(into)] actions: ViewFn,
     #[prop(into)] on_submit: Callback<()>,
     #[prop(optional, into)] back: Option<Callback<()>>,
+    /// Что стоит слева внизу, когда возвращаться некуда.
+    #[prop(optional, into)]
+    start: Option<ViewFn>,
     children: Children,
 ) -> impl IntoView {
     let submit = move |e: SubmitEvent| {
@@ -29,15 +31,13 @@ pub fn Screen(
         on_submit.run(());
     };
     view! {
-        <form class="setup-screen" on:submit=submit>
-            <div class="setup-body">
-                {hero.run()}
-                {children()}
-            </div>
-            <div class="setup-actions">
-                {back.map(|back| view! {
-                    <button type="button" class="btn ghost back" on:click=move |_| { back.try_run(()); }>"Назад"</button>
-                })}
+        <form on:submit=submit>
+            {hero.run()}
+            {children()}
+            <div class="foot">
+                {start.map(|start| start.run())}
+                {back.map(|back| view! { <Button on:click=move |_| { back.try_run(()); }>"Назад"</Button> })}
+                <span class="grow"></span>
                 {actions.run()}
             </div>
         </form>

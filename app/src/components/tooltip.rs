@@ -20,7 +20,7 @@ fn now() -> f64 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
     #[default]
-    Right,
+    Top,
     Bottom,
 }
 
@@ -42,11 +42,15 @@ impl Shown {
     /// Ставится по элементу и не выходит за край окна.
     fn place(&self, tip: &web_sys::HtmlElement, side: Side) {
         let (width, height) = (f64::from(tip.offset_width()), f64::from(tip.offset_height()));
-        let gap = 10.0;
-        let (x, y) = match side {
-            Side::Right => (self.right + gap, (self.top + self.bottom - height) / 2.0),
-            Side::Bottom => ((self.left + self.right - width) / 2.0, self.bottom + gap - 2.0),
+        const GAP: f64 = 8.0;
+        let below = self.bottom + GAP;
+        let y = match side {
+            // над элементом места нет: встаёт под ним
+            Side::Top if self.top - GAP - height < 6.0 => below,
+            Side::Top => self.top - GAP - height,
+            Side::Bottom => below,
         };
+        let x = (self.left + self.right - width) / 2.0;
         let limit = |size: Result<JsValue, JsValue>| size.ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
         let fit = |at: f64, max: f64| format!("{}px", at.min(max - 6.0).max(6.0).round());
         let _ = tip.style().set_property("left", &fit(x, limit(window().inner_width()) - width));
@@ -54,7 +58,7 @@ impl Shown {
     }
 }
 
-/// Сама подсказка: живёт прямо в body, поверх всего.
+/// Сама подсказка: живёт прямо в body. Поповер кладёт её в верхний слой, поэтому видна и над открытым листом.
 fn mount_tip(shown: RwSignal<Option<Shown>>, side: Side, label: Signal<String>, hint: Option<String>) -> impl Sized {
     let body = document().body().expect("подсказку показывают на странице");
     mount_to(body, move || {
@@ -62,15 +66,12 @@ fn mount_tip(shown: RwSignal<Option<Shown>>, side: Side, label: Signal<String>, 
         Effect::new(move |_| {
             label.track();
             if let (Some(tip), Some(at)) = (node.get(), shown.get()) {
+                let _ = tip.show_popover();
                 at.place(&tip, side);
             }
         });
-        let class = match side {
-            Side::Right => "tip right",
-            Side::Bottom => "tip bottom",
-        };
         view! {
-            <div node_ref=node role="tooltip" class=class data-instant=move || shown.with(|s| s.as_ref().is_some_and(|s| s.instant)).then_some("true")>
+            <div node_ref=node role="tooltip" popover="manual" class="tip" data-instant=move || shown.with(|s| s.as_ref().is_some_and(|s| s.instant)).then_some("true")>
                 {label}
                 {hint.map(|hint| view! { <kbd>{hint}</kbd> })}
             </div>
@@ -88,6 +89,9 @@ pub fn Tooltip(
     hint: Option<String>,
     #[prop(optional)] side: Side,
     #[prop(optional, into)] disabled: Signal<bool>,
+    /// Без задержки, и нажатие её не прячет: для значка «i», который ради неё и стоит.
+    #[prop(optional)]
+    at_once: bool,
     children: Children,
 ) -> impl IntoView {
     let anchor = NodeRef::<Span>::new();
@@ -104,10 +108,10 @@ pub fn Tooltip(
             shown.set(None);
         }
     };
-    let show = move |target: Option<Element>, at_once: bool| {
+    let show = move |target: Option<Element>, now_please: bool| {
         stop();
         let Some(target) = target.filter(|_| !disabled.get_untracked()) else { return };
-        let delay = if at_once { 0 } else { WARM.with_borrow(|warm| warm.delay(now())) };
+        let delay = if now_please { 0 } else { WARM.with_borrow(|warm| warm.delay(now())) };
         let open = move || {
             shown.try_set(Some(Shown::new(target.get_bounding_client_rect(), delay == 0)));
         };
@@ -157,10 +161,11 @@ pub fn Tooltip(
     view! {
         <span class="tip-anchor" node_ref=anchor
             on:pointerenter=move |e| if e.pointer_type() != "touch" {
-                show(anchor.get_untracked().and_then(|a| a.first_element_child()), false);
+                show(anchor.get_untracked().and_then(|a| a.first_element_child()), at_once);
             }
             on:pointerleave=move |_| hide()
-            on:pointerdown=move |_| hide()
+            on:pointerdown=move |_| if !at_once { hide() }
+            on:click=move |_| if at_once { show(anchor.get_untracked().and_then(|a| a.first_element_child()), true) }
             on:focusin=move |e| {
                 let target = event_target::<Element>(&e);
                 if target.matches(":focus-visible").unwrap_or(false) {

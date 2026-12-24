@@ -1,0 +1,86 @@
+/* Маршрут: выключатель → линия → страна → программы. Одна сетка для главной, мастера и мини-окна
+   (components/route). Размеры задаёт место, где он стоит: --u до верхней линии, --lvl высота подъёма. */
+.route{position:relative;display:grid;height:calc(var(--u) + var(--lvl) + var(--ph)/2);
+  grid-template-columns:var(--pw) minmax(100px,1fr) var(--cw) minmax(32px,72px) calc(var(--app)*var(--n,4))}
+.route.five{--n:5;--app:76px}
+.route.five .stops button{font-size:12px}
+.route.five .stops span:not([class]){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;max-width:100%}
+.stops small{font-size:11px}
+.route>*{grid-row:1;min-width:0}
+
+/* линия. case — тёмная обводка, нужна лайму на светлом; ink — сама линия */
+.rise{align-self:start;width:calc(100% + 4px);height:var(--lvl);margin:var(--u) -2px 0;overflow:visible}
+.rise path{fill:none;vector-effect:non-scaling-stroke}
+.rise .case{stroke:var(--case,var(--route-case));stroke-width:calc(var(--w) + 5px)}
+.rise .ink{stroke:var(--ink,var(--lime));stroke-width:var(--w)}
+.rise .ink.rest{stroke-linecap:round;stroke-dasharray:.1 20}
+.rise.a{grid-column:2}
+.rise.b{grid-column:4}
+.flat{align-self:start;height:var(--w);margin-top:calc(var(--u) - var(--w)/2);background:var(--ink,var(--lime));
+  box-shadow:0 -2.5px var(--case,var(--route-case)),0 2.5px var(--case,var(--route-case))}
+/* линия кончается на последней программе: --missing — сколько мест справа пусто */
+.flat.top{grid-column:3/6;margin-right:calc(var(--app)*(.5 + var(--missing,0)))}
+.flat.tail{grid-column:5;margin-right:calc(var(--app)*(.5 + var(--missing,0)))}
+.flat.low{grid-column:2/4;margin-top:calc(var(--u) + var(--lvl) - var(--w)/2)}
+.flat.dots{box-shadow:none;background:radial-gradient(circle,var(--ink,var(--lime)) 4px,transparent 4.6px) right calc(var(--app)/8) top 50%/calc(var(--app)/4) 12px repeat-x}
+.wall{grid-column:3;justify-self:start;align-self:start;width:12px;height:104px;margin:calc(var(--u) - 52px) 0 0 2px;border-radius:7px;background:var(--ink);z-index:2}
+
+/* главный выключатель: компьютер на бегунке, поэтому линия начинается от него */
+.power{grid-column:1;align-self:end;position:relative;z-index:2;width:var(--pw);height:var(--ph);border-radius:var(--r-full);background:var(--power,var(--lime));
+  box-shadow:inset 0 0 0 2.5px var(--route-case);transition:background var(--t-mid)}
+.power i{--gap:calc(var(--ph)*.094);position:absolute;top:var(--gap);left:var(--gap);width:calc(var(--ph) - var(--gap)*2);height:calc(var(--ph) - var(--gap)*2);
+  display:grid;place-items:center;border-radius:50%;background:var(--knob,var(--on-lime));color:var(--knob-ink,var(--lime));
+  transform:translateX(calc(var(--pw) - var(--ph)));transition:transform var(--t-mid) var(--ease),background var(--t-mid)}
+.power .ico{width:41%;height:41%}
+.power b{position:absolute;inset:0 14px 0 var(--ph);display:grid;place-items:center;font-size:16px;font-weight:700;opacity:0}
+.power[aria-checked=false]{--power:var(--raised);--knob:var(--lime);--knob-ink:var(--on-lime);box-shadow:inset 0 0 0 2px var(--border-strong)}
+.power[aria-checked=false] i{transform:none;box-shadow:0 0 0 2.5px var(--route-case)}
+.power[aria-checked=false] b{opacity:1}
+
+/* страна выхода */
+.country{grid-column:3;align-self:start;z-index:1;display:grid;justify-items:center;margin-top:calc(var(--u) - var(--flag)/2);text-align:center}
+.node{position:relative;display:block;flex:none;width:var(--flag);height:var(--flag);padding:calc(var(--flag)*.09);border-radius:50%;background:var(--node,var(--lime));
+  box-shadow:0 0 0 2.5px var(--route-case);transition:background var(--t-mid)}
+.node .flag{width:100%;height:100%}
+.node .flag.none{background:var(--stage)}
+.node .x{display:grid;place-items:center;width:100%;height:100%;border-radius:50%;background:var(--stage);color:var(--ink)}
+.node .x .ico{width:44%;height:44%}
+.country strong{margin-top:10px;font-size:20px;line-height:26px;font-weight:700;white-space:nowrap}
+.country strong.long{font-size:15px;line-height:19px;white-space:normal;text-wrap:balance}
+.country .mono{color:var(--text-2);user-select:text}
+
+/* программы на верхней линии */
+.stops{grid-column:5;align-self:start;z-index:1;display:grid;grid-template-columns:repeat(var(--n,4),var(--app));margin-top:calc(var(--u) - var(--tile)/2)}
+.stops button{display:grid;align-content:start;justify-items:center;border-radius:14px;text-align:center;font-size:13px;line-height:18px;font-weight:600}
+.stops .tile{--tile:inherit;--ring:var(--stage);margin-bottom:14px;box-shadow:0 0 0 5px var(--stage);transition:box-shadow var(--t-fast)}
+.stops small{font-size:12px;line-height:16px;font-weight:500;color:var(--sub,var(--text-2))}
+
+[data-state=blocked] .now-card{--node:var(--danger)}
+
+/* состояния: громкость растёт вместе с важностью */
+[data-state=off]{--ink:var(--route-off);--case:transparent;--node:var(--route-off)}
+[data-state=off] .route .flag{filter:grayscale(1);opacity:.5}
+[data-state=starting]{--node:var(--route-off)}
+[data-state=starting] .node .flag{opacity:.5}
+[data-state=starting] .rest{--ink:var(--good)}
+:is([data-state=off],[data-state=starting]) .country strong{color:var(--text-2)}
+:is([data-state=lost],[data-state=offline]) .tint{--ink:var(--warn);--power:var(--warn);--knob:var(--on-warn);--knob-ink:var(--warn);--node:var(--warn);--sub:var(--warn-text)}
+:is([data-state=lost],[data-state=offline]) .rest{--ink:var(--warn-text);opacity:.75}
+:is([data-state=lost],[data-state=offline]) .node .x{color:var(--warn-text)}
+:is([data-state=lost],[data-state=offline]) .tint .btn{background:var(--surface)}
+:is([data-state=lost],[data-state=offline]) .tint .btn.primary{background:var(--warn);color:var(--on-warn)}
+[data-state=blocked] .tint{color:var(--on-danger);--text:var(--on-danger);--text-2:var(--on-danger);--ink:var(--on-danger);--case:transparent;--power:var(--on-danger);
+  --knob:var(--danger);--knob-ink:var(--on-danger);--node:var(--on-danger);--route-case:transparent;--focus:var(--on-danger)}
+[data-state=blocked] .rest{opacity:.8}
+[data-state=blocked] .flat.dots{margin-left:calc(var(--cw)/2)}
+[data-state=blocked] .tint .btn{background:rgba(32,6,2,.14);color:var(--on-danger)}
+[data-state=blocked] .tint .btn.primary{background:var(--on-danger);color:#fff}
+
+@media (hover:hover) and (pointer:fine){
+  .power[aria-checked=false]:hover{--power:var(--hover)}
+  .stops button:hover .tile{box-shadow:0 0 0 5px var(--border-strong)}
+  :is([data-state=lost],[data-state=offline]) .tint .btn:hover{background:var(--raised)}
+  :is([data-state=lost],[data-state=offline]) .tint .btn.primary:hover{background:color-mix(in srgb,var(--warn) 88%,var(--on-warn))}
+  [data-state=blocked] .tint .btn:hover{background:rgba(32,6,2,.26)}
+  [data-state=blocked] .tint .btn.primary:hover{background:#3a0f08}
+}

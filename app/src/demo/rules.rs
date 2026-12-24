@@ -16,6 +16,19 @@ pub fn proxy_display(raw: &str) -> Option<&str> {
     display.contains(':').then_some(display)
 }
 
+/// То же со схемой, логином и точками вместо пароля, как отвечает программа.
+pub fn proxy_parsed(raw: &str) -> Option<String> {
+    let (scheme, rest) = raw.trim().split_once("://").unwrap_or(("http", raw.trim()));
+    // «адрес:порт:логин:пароль»
+    if let [host, port, user, _] = rest.split(':').collect::<Vec<_>>()[..] {
+        if !rest.contains('@') {
+            return Some(format!("{scheme}://{user}:•••@{host}:{port}"));
+        }
+    }
+    let user = rest.split_once('@').and_then(|(auth, _)| auth.split_once(':')).map(|(user, _)| format!("{user}:•••@"));
+    proxy_display(rest).map(|address| format!("{scheme}://{}{address}", user.unwrap_or_default()))
+}
+
 /// Имя сайта из адреса; None — на адрес не похоже.
 fn host_of(address: &str) -> Option<String> {
     let text = address.trim().to_lowercase();
@@ -54,9 +67,11 @@ pub fn split_domains(text: &str) -> (Vec<&str>, Vec<&str>) {
 pub fn add_proxy(s: &mut State, raw: &str, name: &str) {
     let id = format!("p{}", s.proxies.len() + 1);
     let name = if name.is_empty() { "Новый прокси" } else { name };
-    let display = raw.rsplit('@').next().unwrap_or(raw);
+    let parsed = proxy_parsed(raw).unwrap_or_else(|| raw.into());
+    let (scheme, rest) = parsed.split_once("://").unwrap_or(("http", &parsed));
+    let display = rest.rsplit('@').next().unwrap_or(rest);
     let first = s.active.as_deref().is_none_or(str::is_empty);
-    s.proxies.push(data::proxy(id.clone(), name.into(), "socks5", display.into(), first));
+    s.proxies.push(data::proxy(id.clone(), name.into(), scheme, display.into(), first));
     s.active.get_or_insert(id);
 }
 
@@ -76,6 +91,8 @@ pub fn remove_proxy(s: &mut State, id: &str) {
 
 pub fn set_active(s: &mut State, id: &str) {
     s.active = Some(id.into());
+    s.home = None;
+    s.link.on_backup = false;
     mark_active(s);
 }
 
@@ -112,6 +129,9 @@ mod tests {
         assert_eq!(proxy_display("user:pass@"), Some("user:pass@"));
         assert_eq!(proxy_display("example.net"), None);
         assert_eq!(proxy_display(""), None);
+        assert_eq!(proxy_parsed("203.0.113.10:8080:login:secret").as_deref(), Some("http://login:•••@203.0.113.10:8080"));
+        assert_eq!(proxy_parsed("socks5://me:secret@fi.example.net:1080").as_deref(), Some("socks5://me:•••@fi.example.net:1080"));
+        assert_eq!(proxy_parsed("example.net"), None);
     }
 
     #[test]

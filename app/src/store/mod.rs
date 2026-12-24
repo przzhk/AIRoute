@@ -4,18 +4,24 @@
 mod app_state;
 mod checks;
 mod clock;
+mod countries;
 mod installs;
 mod link_events;
 mod native;
+mod pings;
+mod stale;
 mod toasts;
 mod update;
 
 pub use app_state::{AppState, St};
-pub use checks::{Checked, Checks};
+pub use checks::Checks;
 pub use clock::Clock;
+pub use countries::Countries;
 pub use installs::{Installs, Job};
 pub use link_events::LinkEvents;
 pub use native::Native;
+pub use pings::{Ping, Pings};
+pub use stale::Stale;
 pub use toasts::{ToastItem, ToastKind, Toasts};
 pub use update::Updates;
 
@@ -42,6 +48,9 @@ pub struct Store {
     pub installs: Installs,
     pub update: Updates,
     pub native: Native,
+    pub countries: Countries,
+    pub pings: Pings,
+    pub stale: Stale,
 }
 
 impl Store {
@@ -56,8 +65,12 @@ impl Store {
             installs: Installs::new(),
             update: Updates::new(),
             native: Native::new(),
+            countries: Countries::new(),
+            pings: Pings::new(),
+            stale: Stale::new(),
         };
         store.app.watch();
+        store.countries.watch(store.app);
         store.watch_latency();
         on("stats", move |stats| store.show_stats(stats));
         store

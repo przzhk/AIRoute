@@ -1,10 +1,10 @@
-//! Настройки.
+//! Настройки в две колонки: слева поведение, справа обновления, файл и обслуживание.
 
 pub mod guard;
 pub mod updates;
 
-use crate::components::button::{Button, Variant};
-use crate::components::panel::Panel;
+use crate::components::button::{Button, Size, Variant};
+use crate::components::copy::CopyButton;
 use crate::components::pref_rows::{AutostartRow, NotifyRow, ThemeRow};
 use crate::components::row::Row;
 use crate::ipc::{api, host};
@@ -35,26 +35,23 @@ fn Transfer() -> impl IntoView {
         });
     };
     view! {
-        <Panel>
-            <div class="row">
-                <div class="grow">
-                    <span class="t">"Файл настроек"</span>
-                    <label class="check">
-                        <input type="checkbox" prop:checked=move || with_passwords.get()
-                            on:change=move |e| with_passwords.set(event_target_checked(&e)) />
-                        "Сохранить вместе с паролями (в файле они будут открытым текстом)"
-                    </label>
-                </div>
-                <Button on:click=import_file>"Загрузить"</Button>
-                <Button on:click=export_file>"Сохранить"</Button>
-            </div>
-        </Panel>
+        <section class="list" aria-label="Файл настроек">
+            <Row title="Файл настроек">
+                <Button size=Size::Small on:click=import_file>"Загрузить"</Button>
+                <Button size=Size::Small on:click=export_file>"Сохранить"</Button>
+            </Row>
+            <label class="set check">
+                <input type="checkbox" prop:checked=move || with_passwords.get() on:change=move |e| with_passwords.set(event_target_checked(&e)) />
+                <span class="words">"Сохранять с паролями"<small class="warn">"В файле они будут открытым текстом"</small></span>
+            </label>
+        </section>
     }
 }
 
 #[component]
-fn Maintenance(relay_port: Memo<u16>) -> impl IntoView {
+fn Maintenance() -> impl IntoView {
     let store = Store::get();
+    let address = St::get().pick(|s| format!("127.0.0.1:{}", s.relay_port));
     let turn_off = move |_| {
         spawn_local(async move {
             let question = "Выключить прокси для всех программ и вернуть прежние настройки Windows?";
@@ -64,16 +61,19 @@ fn Maintenance(relay_port: Memo<u16>) -> impl IntoView {
         });
     };
     view! {
-        <Panel>
-            <Row title="Журнал и файлы программы"
-                desc=move || view! { "Локальный адрес: "<span class="mono">"127.0.0.1:"{move || relay_port.get()}</span> }>
-                <Button on:click=move |_| quietly(api::open_log(), |_| {})>"Журнал"</Button>
-                <Button on:click=move |_| quietly(api::open_dir(), |_| {})>"Папка настроек"</Button>
+        <section class="list" aria-label="Обслуживание">
+            <Row title="Диагностика">
+                <Button size=Size::Small on:click=move |_| quietly(api::open_log(), |_| {})>"Журнал"</Button>
+                <Button size=Size::Small on:click=move |_| quietly(api::open_dir(), |_| {})>"Папка"</Button>
             </Row>
-            <Row title="Вернуть Windows как было" desc="Отключит прокси у всех программ и восстановит прежние настройки">
-                <Button variant=Variant::Danger on:click=turn_off>"Выключить всё"</Button>
+            <Row title="Локальный адрес">
+                <span class="mono">{move || address.get()}</span>
+                <CopyButton text=address label="Копировать" />
             </Row>
-        </Panel>
+            <Row title="Вернуть Windows как было" note="Прокси отключится у всех программ".to_string()>
+                <Button size=Size::Small variant=Variant::Danger on:click=turn_off>"Выключить всё"</Button>
+            </Row>
+        </section>
     }
 }
 
@@ -83,32 +83,27 @@ pub fn Settings(open_setup: Callback<()>) -> impl IntoView {
     let theme = st.pick(|s| s.theme);
     let autostart = st.pick(|s| s.autostart);
     let notify = st.pick(|s| s.notify);
-    let relay_port = st.pick(|s| s.relay_port);
     view! {
         <main class="page settings">
-            <header class="ph"><div><h1>"Настройки"</h1></div></header>
-
-            <h2 class="sec first">"Вид и запуск"</h2>
-            <Panel>
-                <ThemeRow theme=theme />
-                <AutostartRow on=autostart />
-                <NotifyRow on=notify />
-                <Row title="Быстрая настройка" desc="Прокси, программы и включение по шагам">
-                    <Button on:click=move |_| open_setup.run(())>"Пройти заново"</Button>
-                </Row>
-            </Panel>
-
-            <h2 class="sec">"Защита и проверки"</h2>
-            <Guard />
-
-            <h2 class="sec">"Обновления"</h2>
-            <Updates />
-
-            <h2 class="sec">"Перенос на другой компьютер"</h2>
-            <Transfer />
-
-            <h2 class="sec">"Обслуживание"</h2>
-            <Maintenance relay_port=relay_port />
+            <h1 class="sr">"Настройки"</h1>
+            <div class="cols">
+                <div>
+                    <section class="list" aria-label="Вид и запуск">
+                        <ThemeRow theme=theme />
+                        <AutostartRow on=autostart />
+                        <NotifyRow on=notify />
+                        <Row title="Быстрая настройка">
+                            <Button size=Size::Small on:click=move |_| open_setup.run(())>"Пройти заново"</Button>
+                        </Row>
+                    </section>
+                    <Guard />
+                </div>
+                <div>
+                    <Updates />
+                    <Transfer />
+                    <Maintenance />
+                </div>
+            </div>
         </main>
     }
 }

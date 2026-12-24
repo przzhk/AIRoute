@@ -3,11 +3,11 @@
 use wasm_bindgen::prelude::*;
 use web_sys::{Animation, Element};
 
-pub const EASE_OUT: &str = "cubic-bezier(.23,1,.32,1)";
+pub const EASE_OUT: &str = "cubic-bezier(.2,.8,.2,1)";
 
 /// Миллисекунды. Открытие медленнее закрытия: открытие человек разглядывает, закрытие уже решил.
-pub const OPEN: f64 = 220.0;
-pub const CLOSE: f64 = 160.0;
+pub const OPEN: f64 = 180.0;
+pub const CLOSE: f64 = 120.0;
 pub const PAGE: f64 = 180.0;
 
 /// Какая доля раскрыта сейчас, если нажали посреди движения: оттуда оно и развернётся. progress — доля прошедшего пути.

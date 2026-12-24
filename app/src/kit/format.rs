@@ -35,9 +35,10 @@ pub fn capitalize(s: &str) -> String {
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
-/// Мбит/с с одним знаком после запятой.
+/// Мбит/с; десятые важны только у медленной связи.
 pub fn fmt_speed(mbit: f64) -> String {
-    format!("{mbit:.1}").replace('.', ",")
+    let digits = usize::from(mbit < 10.0);
+    format!("{mbit:.digits$}").replace('.', ",")
 }
 
 pub fn fmt_bytes(n: u64) -> String {
@@ -64,18 +65,14 @@ pub fn list_text<S: AsRef<str>>(items: &[S]) -> String {
     }
 }
 
+/// «1 ч 02 мин», «4 мин», «3 д 4 ч». Секунды не показываются: число не мельтешит.
 pub fn format_uptime(seconds: i64) -> String {
-    format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
-}
-
-/// Оценка задержки: класс цвета и слово. None — замеров ещё не было, Some(None) — связи нет.
-pub fn quality(ms: Option<Option<u64>>) -> (&'static str, &'static str) {
-    match ms {
-        None => ("st-idle", "измеряю"),
-        Some(None) => ("st-fail", "нет связи"),
-        Some(Some(ms)) if ms < 250 => ("st-on", "отлично"),
-        Some(Some(ms)) if ms < 600 => ("st-idle", "нормально"),
-        Some(Some(_)) => ("st-direct", "медленно"),
+    let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
+    match (days, hours, minutes) {
+        (0, 0, 0) => "меньше минуты".into(),
+        (0, 0, m) => format!("{m} мин"),
+        (0, h, m) => format!("{h} ч {m:02} мин"),
+        (d, h, _) => format!("{d} д {h} ч"),
     }
 }
 
@@ -99,9 +96,9 @@ mod tests {
 
     #[test]
     fn numbers_as_people_write_them() {
-        assert_eq!(fmt_speed(48.3), "48,3");
-        assert_eq!(format_uptime(3725), "01:02:05");
-        assert_eq!(format_uptime(360_000), "100:00:00");
+        assert_eq!((fmt_speed(48.3), fmt_speed(4.26)), ("48".into(), "4,3".into()));
+        let times = [5, 240, 3725, 360_000].map(format_uptime);
+        assert_eq!(times, ["меньше минуты", "4 мин", "1 ч 02 мин", "4 д 4 ч"]);
         assert_eq!(capitalize("связь"), "Связь");
     }
 }
