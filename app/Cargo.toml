@@ -16,4 +16,4 @@ web-sys = { version = "0.3", features = ["Animation", "AnimationEffect", "Comput
 
 [features]
 # Программу изображает src/demo: для проверки вида в обычном браузере (trunk serve --features demo).
-demo = []
+demo = ["web-sys/Location", "web-sys/UrlSearchParams"]
