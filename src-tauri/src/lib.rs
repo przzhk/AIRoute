@@ -17,12 +17,12 @@ mod view;
 mod window;
 
 use airoute_core::config::Config;
-use diag::log_message;
+use diag::{error_box, log_message, startup_log};
 use state::{load, AppState};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
-pub use diag::{error_box, install_crash_guard, startup_log};
+pub use diag::install_crash_guard;
 pub use lifecycle::release_system;
 
 pub fn run() {

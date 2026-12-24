@@ -13,13 +13,12 @@ use tauri::{AppHandle, Manager};
 #[derive(Serialize)]
 pub(crate) struct ParsedProxy {
     display: String,
-    scheme: String,
 }
 
 #[tauri::command]
 pub(crate) fn parse_proxy_cmd(raw: String) -> Result<ParsedProxy, String> {
     let p = parse_proxy(&raw)?;
-    Ok(ParsedProxy { display: p.display(), scheme: p.scheme })
+    Ok(ParsedProxy { display: p.display() })
 }
 
 #[tauri::command]
@@ -144,7 +143,7 @@ mod tests {
     fn parsed_proxy_answer() {
         let v = serde_json::to_value(parse_proxy_cmd("1.2.3.4:80".into()).unwrap()).unwrap();
         let expected = parse_proxy("1.2.3.4:80").unwrap();
-        assert_eq!(v, json!({"display": expected.display(), "scheme": "http"}));
+        assert_eq!(v, json!({"display": expected.display()}));
     }
 
     #[test]

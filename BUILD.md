@@ -10,7 +10,8 @@
    В корне: app/node_modules/.bin/tauri build --target x86_64-pc-windows-gnu --bundles nsis
    Сторож airoute-guard.exe собирается вместе с программой и попадает в установщик сам.
    Версия с консолью: cargo build --release -p airoute --target x86_64-pc-windows-gnu --features console,tauri/custom-protocol
-Тесты ядра: SINGBOX=путь/к/sing-box cargo test -p airoute-core
+Тесты ядра: cargo test -p airoute-core
+   С настоящим sing-box: SINGBOX=путь/к/sing-box cargo test -p airoute-core --test e2e --test singbox_life -- --include-ignored
 
 Выпуск новой версии на GitHub
 1. Поднимите version в src-tauri/tauri.conf.json и src-tauri/Cargo.toml, соберите установщик (шаг 4) с ключом подписи.

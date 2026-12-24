@@ -94,7 +94,7 @@ async fn update_loop(app: AppHandle) {
     loop {
         match find_update(&app).await {
             Ok(found) => {
-                if let Some(u) = found.update {
+                if let Some(u) = found {
                     let _ = app.emit("update", Release::from(&u));
                     if told != u.version {
                         told = u.version.clone();
