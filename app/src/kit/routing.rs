@@ -3,16 +3,6 @@
 use airoute_contract::{AppId, AppView, Group, OptionName, State};
 use std::collections::HashMap;
 
-/// Имя программы в адресах, ключах списков и названиях картинок.
-pub fn app_key(id: AppId) -> &'static str {
-    match id {
-        AppId::Claude => "claude",
-        AppId::ChatGpt => "chatgpt",
-        AppId::Antigravity => "antigravity",
-        AppId::Cursor => "cursor",
-    }
-}
-
 pub fn is_routed(state: &State, option: &OptionName) -> bool {
     match option {
         OptionName::Preset(id) => state.presets_on.get(id) == Some(&true),

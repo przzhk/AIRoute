@@ -1,6 +1,6 @@
 //! Какие станции стоят на схеме и что под каждой написано. Без DOM.
 
-use crate::kit::routing::{app_key, is_installed, is_routed};
+use crate::kit::routing::{is_installed, is_routed};
 use airoute_contract::{AppId, Group, LinkPhase, OptionName, State};
 use std::collections::HashMap;
 
@@ -14,7 +14,7 @@ pub enum StationId {
 impl StationId {
     pub fn key(self) -> &'static str {
         match self {
-            StationId::App(id) => app_key(id),
+            StationId::App(id) => id.as_str(),
             StationId::Rest => "rest",
         }
     }

@@ -8,7 +8,6 @@ use super::size::use_size;
 use super::stations::{stations, Station, StationId};
 use crate::components::app_icon::AppIcon;
 use crate::components::ico::{Ico, Icon};
-use crate::kit::routing::app_key;
 use crate::store::{St, Store};
 use airoute_contract::{AppId, LinkPhase};
 use leptos::html::Div;
@@ -79,7 +78,7 @@ fn StationArt(art: Memo<Option<String>>, full: Memo<Option<&'static str>>, icons
     let icon = Signal::derive(move || {
         full.get()?;
         let id = id.get();
-        icons.with(|icons| icons.iter().find(|(app, _)| app_key(**app) == id).map(|(_, icon)| icon.clone()))
+        icons.with(|icons| icons.get(&id.parse().ok()?).cloned())
     });
     view! {
         <Show when=move || known.get() fallback=|| view! { <Ico icon=Icon::PROXY /> }>
