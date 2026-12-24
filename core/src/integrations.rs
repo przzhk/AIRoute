@@ -229,7 +229,7 @@ fn js(s: &str) -> String {
 fn sync_fields(s: &dyn Store, l: &Ledger, on: bool, fields: &[(&str, String)]) -> Result<(), String> {
     let mut errors = Vec::new();
     for (k, want) in fields {
-        let result = if on { l.apply(s, k, want, false) } else { l.release(s, k).map(|_| ()) };
+        let result = if on { l.apply(s, k, want) } else { l.release(s, k).map(|_| ()) };
         if let Err(err) = result {
             errors.push(format!("{k}: {err}"));
         }
@@ -432,7 +432,7 @@ pub fn remove_codex_wrapper() -> Result<(), String> {
 
 /// Свою папку AIRoute убирает, когда в ней ничего не осталось; чужие файлы рядом не трогает.
 fn cleanup_codex_wrapper(dir: &Path, cur: Result<String, String>, write: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
-    let path = rewrite_path(cur, dir, false, write);
+    let path = rewrite_path(cur, dir, write);
     let wrapper = dir.join("codex.cmd");
     let removed = match std::fs::remove_file(&wrapper) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("не удалось удалить {}: {e}", wrapper.display())),
@@ -468,32 +468,24 @@ fn path_appended(cur: &str, dir: &Path) -> Option<String> {
 }
 
 /// PATH в учёте нет и вернуть его нечем: не прочитали — не пишем.
-fn rewrite_path(cur: Result<String, String>, dir: &Path, add: bool, write: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
+fn rewrite_path(cur: Result<String, String>, dir: &Path, write: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
     let cur = cur?;
-    let nv = path_with(&cur, dir, add);
+    let nv = path_with(&cur, dir);
     if nv == cur {
         return Ok(());
     }
     write(&nv)
 }
 
-pub fn path_with(cur: &str, dir: &Path, add: bool) -> String {
+/// PATH без нашей папки; остальные записи на месте.
+pub fn path_with(cur: &str, dir: &Path) -> String {
     let sep = if cfg!(windows) { ';' } else { ':' };
-    let parts: Vec<&str> = if cur.is_empty() { vec![] } else { cur.split(sep).collect() };
+    let parts: Vec<&str> = cur.split(sep).collect();
     let ours = |d: &&str| !d.is_empty() && same_dir(d, dir);
-    if add {
-        if parts.first().is_some_and(&ours) && parts.iter().filter(|d| ours(d)).count() == 1 {
-            return cur.to_string();
-        }
-        let mut v: Vec<String> = vec![dir.to_string_lossy().into_owned()];
-        v.extend(parts.iter().filter(|d| !ours(d)).map(|d| d.to_string()));
-        v.join(&sep.to_string())
-    } else {
-        if !parts.iter().any(ours) {
-            return cur.to_string();
-        }
-        parts.iter().filter(|d| !ours(d)).copied().collect::<Vec<_>>().join(&sep.to_string())
+    if !parts.iter().any(ours) {
+        return cur.to_string();
     }
+    parts.iter().filter(|d| !ours(d)).copied().collect::<Vec<_>>().join(&sep.to_string())
 }
 
 #[cfg(test)]
@@ -503,18 +495,9 @@ mod tests {
     #[test]
     fn unreadable_path_is_never_overwritten() {
         let dir = Path::new("/ours");
-        for add in [true, false] {
-            let e = rewrite_path(Err("не удалось прочитать Path".into()), dir, add, |_| panic!("запись после неудачного чтения"));
-            assert_eq!(e, Err("не удалось прочитать Path".into()));
-        }
-        let mut written = None;
-        rewrite_path(Ok(String::new()), dir, true, |v| {
-            written = Some(v.to_string());
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(written.as_deref(), Some("/ours"));
-        rewrite_path(Ok("/x".into()), dir, false, |_| panic!("менять нечего")).unwrap();
+        let e = rewrite_path(Err("не удалось прочитать Path".into()), dir, |_| panic!("запись после неудачного чтения"));
+        assert_eq!(e, Err("не удалось прочитать Path".into()));
+        rewrite_path(Ok("/x".into()), dir, |_| panic!("менять нечего")).unwrap();
     }
 
     #[test]

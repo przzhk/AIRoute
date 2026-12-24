@@ -38,7 +38,7 @@ impl crate::owned::Store for PacStore {
 pub fn set_system_pac(on: bool, port: u16, _body: &str) -> Result<(), String> {
     let l = crate::owned::Ledger::standard();
     if on {
-        l.apply(&PacStore, "pac", &format!("http://127.0.0.1:{port}/proxy.pac"), false)
+        l.apply(&PacStore, "pac", &format!("http://127.0.0.1:{port}/proxy.pac"))
     } else {
         l.release(&PacStore, "pac").map(|_| ())
     }
@@ -82,7 +82,6 @@ pub fn wait_own_copies(_wait: Duration) -> bool {
 pub fn wait_copies(_exe: &std::path::Path, _wait: Duration) -> bool {
     true
 }
-pub fn on_session_end(_f: impl Fn() + Send + Sync + 'static) {}
 pub fn watch_signals(_f: impl Fn(super::Signal) + Send + Sync + 'static) {}
 pub fn ai_running() -> bool {
     false

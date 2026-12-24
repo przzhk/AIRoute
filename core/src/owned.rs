@@ -137,13 +137,11 @@ impl Ledger {
     }
 
     /// Ставит значение AIRoute. Перед первым изменением запоминает исходное.
-    /// `legacy_ours` — значение без записи в учёте, которое точно оставила старая версия AIRoute
-    /// (тогда исходным считается «параметра не было»).
-    pub fn apply(&self, s: &dyn Store, key: &str, want: &str, legacy_ours: bool) -> Result<(), String> {
-        self.apply_protected(s, key, want, legacy_ours, crate::platform::try_protect)
+    pub fn apply(&self, s: &dyn Store, key: &str, want: &str) -> Result<(), String> {
+        self.apply_protected(s, key, want, crate::platform::try_protect)
     }
 
-    fn apply_protected(&self, s: &dyn Store, key: &str, want: &str, legacy_ours: bool,
+    fn apply_protected(&self, s: &dyn Store, key: &str, want: &str,
                        protect: fn(&str) -> Result<String, String>) -> Result<(), String> {
         let _g = crate::lock(&BOOK_LOCK);
         let fk = full_key(s, key);
@@ -155,7 +153,7 @@ impl Ledger {
                 return Ok(());
             }
         }
-        let mut original = if legacy_ours { None } else { cur.clone() };
+        let mut original = cur.clone();
         let mut previous = None;
         if let Some(e) = book.entries.get(&fk) {
             if let Some(old) = e.matching(s, key, cur.as_deref())? {
@@ -349,7 +347,7 @@ mod tests {
         s.put("A", Some("http://corp:3128"));
         s.put("B", Some(""));
         for k in ["A", "B", "C"] {
-            l.apply(&s, k, "http://127.0.0.1:18765", false).unwrap();
+            l.apply(&s, k, "http://127.0.0.1:18765").unwrap();
             assert_eq!(s.val(k).as_deref(), Some("http://127.0.0.1:18765"));
         }
         for k in ["A", "B", "C"] {
@@ -365,9 +363,9 @@ mod tests {
         let (_d, l) = ledger();
         let s = MemStore::new("env");
         s.put("A", Some("orig"));
-        l.apply(&s, "A", "http://127.0.0.1:1", false).unwrap();
-        l.apply(&s, "A", "http://127.0.0.1:1", false).unwrap();
-        l.apply(&s, "A", "http://127.0.0.1:2", false).unwrap();
+        l.apply(&s, "A", "http://127.0.0.1:1").unwrap();
+        l.apply(&s, "A", "http://127.0.0.1:1").unwrap();
+        l.apply(&s, "A", "http://127.0.0.1:2").unwrap();
         assert_eq!(s.val("A").as_deref(), Some("http://127.0.0.1:2"));
         // перезапуск программы — новый объект учёта с тем же файлом
         let l2 = Ledger::at(l.path());
@@ -383,7 +381,7 @@ mod tests {
         let (_d, l) = ledger();
         let s = MemStore::new("env");
         s.put("A", Some("orig"));
-        l.apply(&s, "A", "ours", false).unwrap();
+        l.apply(&s, "A", "ours").unwrap();
         s.put("A", Some("user-new"));
         assert_eq!(l.release(&s, "A").unwrap(), Released::KeptUserValue);
         assert_eq!(s.val("A").as_deref(), Some("user-new"));
@@ -394,22 +392,12 @@ mod tests {
         let (_d, l) = ledger();
         let s = MemStore::new("env");
         s.put("A", Some("orig"));
-        l.apply(&s, "A", "ours:1", false).unwrap();
+        l.apply(&s, "A", "ours:1").unwrap();
         s.put("A", Some("user-new"));
-        l.apply(&s, "A", "ours:2", false).unwrap(); // повторное применение, например после смены порта
+        l.apply(&s, "A", "ours:2").unwrap(); // повторное применение, например после смены порта
         assert_eq!(s.val("A").as_deref(), Some("ours:2"));
         l.release(&s, "A").unwrap();
         assert_eq!(s.val("A").as_deref(), Some("user-new"));
-    }
-
-    #[test]
-    fn legacy_value_without_record() {
-        let (_d, l) = ledger();
-        let s = MemStore::new("env");
-        s.put("A", Some("http://127.0.0.1:18765"));
-        l.apply(&s, "A", "http://127.0.0.1:18765", true).unwrap();
-        l.release(&s, "A").unwrap();
-        assert_eq!(s.val("A"), None);
     }
 
     #[test]
@@ -418,12 +406,12 @@ mod tests {
         let s = MemStore::new("env");
         s.put("key", Some("secret"));
         let fail = |_: &str| Err("DPAPI error".to_string());
-        assert!(l.apply_protected(&s, "key", "B", false, fail).is_err());
+        assert!(l.apply_protected(&s, "key", "B", fail).is_err());
         assert!(!l.path().exists());
         assert_eq!(s.val("key").as_deref(), Some("secret"));
-        l.apply(&s, "key", "B", false).unwrap();
+        l.apply(&s, "key", "B").unwrap();
         let before = std::fs::read(l.path()).unwrap();
-        assert!(l.apply_protected(&s, "key", "C", false, fail).is_err());
+        assert!(l.apply_protected(&s, "key", "C", fail).is_err());
         assert_eq!(before, std::fs::read(l.path()).unwrap());
         assert_eq!(s.val("key").as_deref(), Some("B"));
     }
@@ -434,9 +422,9 @@ mod tests {
             let (_d, l) = ledger();
             let s = MemStore::new("env");
             s.put("key", Some("A"));
-            l.apply(&s, "key", "B", false).unwrap();
+            l.apply(&s, "key", "B").unwrap();
             *s.fail_set.lock().unwrap() = true;
-            assert!(l.apply(&s, "key", "C", false).is_err());
+            assert!(l.apply(&s, "key", "C").is_err());
             *s.fail_set.lock().unwrap() = false;
             s.put("key", Some(actual));
             let reopened = Ledger::at(l.path());
@@ -454,7 +442,7 @@ mod tests {
         let l = Ledger::at(blocker.join("owned.json"));
         let s = MemStore::new("env");
         s.put("A", Some("orig"));
-        assert!(l.apply(&s, "A", "ours", false).is_err());
+        assert!(l.apply(&s, "A", "ours").is_err());
         assert_eq!(s.val("A").as_deref(), Some("orig"));
     }
 
@@ -463,7 +451,7 @@ mod tests {
         let (_d, l) = ledger();
         let s = MemStore::new("env");
         s.put("A", Some("orig"));
-        l.apply(&s, "A", "ours", false).unwrap();
+        l.apply(&s, "A", "ours").unwrap();
         *s.fail_set.lock().unwrap() = true;
         assert!(l.release(&s, "A").is_err());
         assert!(l.has(&s, "A").unwrap(), "запись остаётся для повторной попытки");
@@ -478,7 +466,7 @@ mod tests {
         std::fs::write(l.path(), b"{not json").unwrap();
         let s = MemStore::new("env");
         s.put("A", Some("orig"));
-        let e = l.apply(&s, "A", "ours", false).unwrap_err();
+        let e = l.apply(&s, "A", "ours").unwrap_err();
         assert!(e.contains("повреждён"), "{e}");
         assert_eq!(s.val("A").as_deref(), Some("orig"));
         assert!(l.release(&s, "A").is_err());
@@ -492,7 +480,7 @@ mod tests {
         let b = MemStore::new("claude");
         a.put("X", Some("a-orig"));
         b.put("X", Some("b-orig"));
-        l.apply(&a, "X", "ours", false).unwrap();
+        l.apply(&a, "X", "ours").unwrap();
         assert_eq!(l.release(&b, "X").unwrap(), Released::NotOurs);
         assert_eq!(b.val("X").as_deref(), Some("b-orig"));
         l.release(&a, "X").unwrap();

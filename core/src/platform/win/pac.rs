@@ -209,7 +209,7 @@ pub fn set_system_pac(on: bool, port: u16, body: &str) -> Result<(), String> {
     let mut announced = crate::lock(&ANNOUNCED);
     let version = next_version(announced.as_ref(), &cur.url, port, body, chrono::Utc::now().timestamp_millis());
     let want = PerConn { flags: PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_PROXY_URL, server: cur.server, bypass: cur.bypass, url: versioned_url(port, version) };
-    l.apply(&PacStore, "pac", &json(&want)?, false)?;
+    l.apply(&PacStore, "pac", &json(&want)?)?;
     *announced = Some(Announced { body: body.to_string(), version });
     Ok(())
 }
@@ -252,9 +252,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ledger = Ledger::at(dir.path().join("owned.json"));
         let state = MockPac(RefCell::new(r#"{"flags":8,"server":"old","bypass":"old","url":"prior"}"#.into()));
-        ledger.apply(&state, "pac", r#"{"flags":5,"server":"old","bypass":"old","url":"ours"}"#, false).unwrap();
+        ledger.apply(&state, "pac", r#"{"flags":5,"server":"old","bypass":"old","url":"ours"}"#).unwrap();
         state.0.replace(r#"{"flags":7,"server":"edited","bypass":"edited","url":"ours"}"#.into());
-        assert!(ledger.apply(&state, "pac", r#"{"flags":5,"server":"edited","bypass":"edited","url":"failed"}"#, false).is_err());
+        assert!(ledger.apply(&state, "pac", r#"{"flags":5,"server":"edited","bypass":"edited","url":"failed"}"#).is_err());
         let reopened = Ledger::at(ledger.path());
         assert_eq!(reopened.release(&state, "pac").unwrap(), Released::Restored);
         let result: PerConn = serde_json::from_str(&state.0.borrow()).unwrap();
