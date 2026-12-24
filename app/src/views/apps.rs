@@ -18,10 +18,10 @@ use crate::kit::routing::{is_installed, is_routed};
 use crate::kit::tools::tool_of;
 use crate::kit::verdict::{short_list, verdict, Facts};
 use crate::store::{Job, St, Store};
+use crate::views::home::take_wanted_app;
 use airoute_contract::{AppId, LinkPhase, OptionName, Stage, State, Tool};
 use leptos::html::Main;
 use leptos::prelude::*;
-use std::cell::Cell;
 use std::collections::HashMap;
 use wasm_bindgen_futures::spawn_local;
 
@@ -30,13 +30,6 @@ const OWN: &str = "own";
 
 /// Раскладка трафика: по спискам и то, что не попало ни в один.
 type Split = (HashMap<String, Traffic>, Traffic);
-
-thread_local!(static WANTED: Cell<Option<StationId>> = const { Cell::new(None) });
-
-/// Станция на схеме ведёт в «Программы»: раздел заберёт это при появлении и раскроет нужную строку.
-pub fn want_app(station: StationId) {
-    WANTED.set(Some(station));
-}
 
 /// Одна фраза о том, что идёт через прокси, а что нет.
 fn summary(st: &State, dests: &[Dest], own: bool) -> String {
@@ -196,7 +189,7 @@ pub fn Apps() -> impl IntoView {
     store.reload_stats();
 
     // пришли по станции со схемы: её строка раскрыта и видна
-    let wanted = WANTED.take();
+    let wanted = take_wanted_app();
     let page = NodeRef::<Main>::new();
     if let Some(wanted) = wanted {
         Effect::new(move |_| {
