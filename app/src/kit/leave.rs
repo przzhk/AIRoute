@@ -138,16 +138,14 @@ pub fn leave(el: &Element, to: (f64, f64), timing: &Timing) {
 pub struct Places(Vec<(Element, (f64, f64))>);
 
 impl Places {
-    /// Дети узла, кроме уходящих копий.
+    /// Дети узла. Копии, что ещё уходят, тоже среди них: иначе перемена сдвинула бы их рывком.
     pub fn of(parent: &Element) -> Places {
         let mut places = vec![];
         let mut next = parent.first_element_child();
         while let Some(child) = next {
             next = child.next_element_sibling();
-            if !child.has_attribute("inert") {
-                let at = place(&child);
-                places.push((child, at));
-            }
+            let at = place(&child);
+            places.push((child, at));
         }
         Places(places)
     }
