@@ -60,7 +60,7 @@ pub fn ToolOffers(#[prop(into)] apps: Signal<Vec<AppView>>, later: &'static str)
         Face::Nothing => ().into_any(),
         Face::Later(names) => {
             let verb = if names.len() > 1 { "не установлены" } else { "не установлен" };
-            view! { <p class="hint offers-later">{format!("Для терминала: {} {verb}. {later}", list_text(&names))}</p> }.into_any()
+            view! { <p class="hint offers-later">"Для терминала: " {list_text(&names)} " " {verb} ". " {later}</p> }.into_any()
         }
         Face::Blocks => view! {
             <Panel pad=true class="offers">
