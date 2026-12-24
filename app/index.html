@@ -9,10 +9,40 @@
   @media (prefers-color-scheme: light) { #boot { background: #f1f3ee; color: #515848; } }
   #boot-error { display: none; max-width: 80%; color: #ff8a75; white-space: pre-wrap; }
 </style>
+<!-- AIRoute 2.5, «Схема линий»: два цвета, толстые чернильные линии на поле ровного цвета; цвет поля — это состояние.
+     Порядок файлов: сначала переменные и основа, потом общие части, в конце страницы. -->
+<link data-trunk rel="css" href="styles/fonts.css" />
+<link data-trunk rel="css" href="styles/tokens.css" />
+<link data-trunk rel="css" href="styles/base.css" />
+<link data-trunk rel="css" href="styles/controls.css" />
+<link data-trunk rel="css" href="styles/surfaces.css" />
+<link data-trunk rel="css" href="styles/pill.css" />
+<link data-trunk rel="css" href="styles/status.css" />
+<link data-trunk rel="css" href="styles/field.css" />
+<link data-trunk rel="css" href="styles/parts.css" />
+<link data-trunk rel="css" href="styles/programs.css" />
+<link data-trunk rel="css" href="styles/screens.css" />
+<link data-trunk rel="css" href="styles/setup.css" />
+<link data-trunk rel="css" href="styles/shell.css" />
+<link data-trunk rel="css" href="styles/home.css" />
+<link data-trunk rel="copy-dir" href="fonts" />
+<link data-trunk rel="copy-dir" href="assets/apps" />
+<link data-trunk rel="copy-dir" href="assets/flags" />
+<!-- Нужен до WASM и на случай, если тот не загрузится: сообщает программе об ошибках интерфейса. -->
+<script>
+  window.reportUiError = (msg) => {
+    window.__TAURI_INTERNALS__?.invoke("ui_error", { msg }).catch(() => {});
+    const el = document.getElementById("boot-error");
+    el.textContent = "Ошибка интерфейса: " + msg;
+    el.style.display = "block";
+  };
+  addEventListener("error", (e) => reportUiError(`${e.message} (${e.filename}:${e.lineno})`));
+  addEventListener("unhandledrejection", (e) => reportUiError(String(e.reason)));
+</script>
+<link data-trunk rel="rust" data-wasm-opt="z" />
 </head>
 <body>
 <div id="boot">AIRoute загружается…<div id="boot-error"></div></div>
 <div id="root"></div>
-<script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

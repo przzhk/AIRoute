@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["contract", "core", "src-tauri"]
+members = ["app", "contract", "core", "src-tauri"]
 
 [profile.release]
 opt-level = "s"
@@ -8,3 +8,9 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "unwind"
+
+# Окно в WASM: важен размер, а ловить панику там нечем
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+panic = "abort"
