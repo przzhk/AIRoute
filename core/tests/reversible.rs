@@ -3,7 +3,7 @@
 //! реальные настройки Windows, Claude Code и Antigravity не меняются.
 
 use airoute_core::integrations::{path_with, sync_antigravity, sync_claude, sync_env, JsonFieldStore};
-use airoute_core::owned::{Ledger, Released, Store};
+use airoute_core::owned::{Ledger, Store};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -285,19 +285,9 @@ fn path_only_our_dir_changes() {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let ours = Path::new("/home/u/.codex-proxy/bin");
     let cur = ["/a", "", "/b"].join(sep);
-    assert_eq!(path_with(&cur, ours, false), cur, "без нашей папки PATH не переписывается, пустые записи остаются");
-    let on = path_with(&cur, ours, true);
-    assert!(on.starts_with(&ours.to_string_lossy().to_string()));
-    assert_eq!(path_with(&on, ours, true), on, "повторное включение ничего не меняет");
-    assert_eq!(path_with(&on, ours, false), cur);
-}
-
-#[test]
-fn release_reports_kind() {
-    let d = tempfile::tempdir().unwrap();
-    let l = ledger(d.path());
-    let env = Env::with(&[]);
-    assert_eq!(l.release(&env, "X").unwrap(), Released::NotOurs);
+    assert_eq!(path_with(&cur, ours), cur, "без нашей папки PATH не переписывается, пустые записи остаются");
+    let on = format!("{}{sep}{cur}", ours.to_string_lossy());
+    assert_eq!(path_with(&on, ours), cur);
 }
 
 #[test]
@@ -319,7 +309,7 @@ fn relay_outage_releases_test_stores_without_accessing_windows_settings() {
         sync_env(&env, &l, e.env_vars, e.relay_port).unwrap();
         sync_claude(&file, &l, e.claude_code(), e.relay_port).unwrap();
         if e.system_pac {
-            l.apply(&env, "pac", "test-pac", false).unwrap();
+            l.apply(&env, "pac", "test-pac").unwrap();
         } else {
             l.release(&env, "pac").unwrap();
         }

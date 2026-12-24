@@ -12,7 +12,7 @@ use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Имена в командах и событиях окна (CONTRACT: "claudeCode" | "codexCli").
+/// Имена в командах и событиях окна ("claudeCode" | "codexCli").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tool {
@@ -21,8 +21,6 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 2] = [Tool::ClaudeCode, Tool::CodexCli];
-
     pub fn name(self) -> &'static str {
         match self {
             Tool::ClaudeCode => "Claude Code",
@@ -180,6 +178,8 @@ pub fn running(tool: Tool) -> bool {
 mod tests {
     use super::*;
 
+    const ALL: [Tool; 2] = [Tool::ClaudeCode, Tool::CodexCli];
+
     fn places(root: &Path) -> Places {
         Places {
             home: root.join("home"),
@@ -204,7 +204,7 @@ mod tests {
         let p = places(dir.path());
         std::fs::create_dir_all(p.home.join(".claude")).unwrap();
         std::fs::create_dir_all(&p.codex_home).unwrap();
-        for tool in Tool::ALL {
+        for tool in ALL {
             assert_eq!(find(tool, &p), None, "{tool:?}");
         }
     }
@@ -282,6 +282,6 @@ mod tests {
 
     #[test]
     fn names_for_the_window() {
-        assert_eq!(serde_json::to_string(&Tool::ALL).unwrap(), r#"["claudeCode","codexCli"]"#);
+        assert_eq!(serde_json::to_string(&ALL).unwrap(), r#"["claudeCode","codexCli"]"#);
     }
 }

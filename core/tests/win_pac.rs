@@ -60,9 +60,9 @@ fn unchanged_reapply_restores_the_same_as_a_rewrite() {
     let l = Ledger::at(d.path().join("owned.json"));
     let s = Pac(RefCell::new(v(9, "old", "prior")));
     let ours = v(5, "old", "ours");
-    l.apply(&s, "pac", &ours, false).unwrap();
+    l.apply(&s, "pac", &ours).unwrap();
     let written = std::fs::read(l.path()).unwrap();
-    l.apply(&s, "pac", &ours, false).unwrap();
+    l.apply(&s, "pac", &ours).unwrap();
     assert_eq!(std::fs::read(l.path()).unwrap(), written);
     s.0.replace(v(7, "typed later", "ours"));
     assert_eq!(l.release(&s, "pac").unwrap(), Released::Restored);

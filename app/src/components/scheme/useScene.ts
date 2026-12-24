@@ -15,7 +15,7 @@ const reachOf = (bucket: Bucket, l: Layout) => {
     if (bucket === "cut") return l.stopX - l.pcX;
     return Math.ceil(Math.max(l.forkX - l.pcX, ...l.branches.map((b) => Math.hypot(l.tileX + l.tile - l.pcX, b.y - l.base)))) + 24;
 };
-export const sceneOf = (bucket: Bucket, l: Layout): Scene => ({ flood: bucket === "open" || bucket === "cut" ? 1 : 0, reach: reachOf(bucket, l) });
+const sceneOf = (bucket: Bucket, l: Layout): Scene => ({ flood: bucket === "open" || bucket === "cut" ? 1 : 0, reach: reachOf(bucket, l) });
 
 /** Круг заливки, который из выключателя накрывает всё поле. */
 const radius = (l: Layout) => Math.ceil(Math.hypot(Math.max(l.swX, l.w - l.swX), Math.max(l.base, l.h - l.base))) + 2;

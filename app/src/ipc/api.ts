@@ -3,7 +3,7 @@ import type { CheckItem, LatencyPoint, LinkEvent, Options, Result, Route, State,
 
 export const api = {
     state: () => invoke<State>("get_state"),
-    parse: (raw: string) => invoke<{ display: string; scheme: string }>("parse_proxy_cmd", { raw }),
+    parse: (raw: string) => invoke<{ display: string }>("parse_proxy_cmd", { raw }),
     addProxy: (raw: string, name: string) => invoke<Result>("add_proxy", { raw, name }),
     updateProxy: (id: string, raw: string, name: string) => invoke<Result>("update_proxy", { id, raw, name }),
     removeProxy: (id: string) => invoke<Result>("remove_proxy", { id }),
@@ -18,12 +18,12 @@ export const api = {
     resetStats: () => invoke<void>("reset_stats"),
     latency: () => invoke<LatencyPoint[]>("get_latency"),
     appIcons: (refresh: boolean) => invoke<Record<string, string>>("get_app_icons", { refresh }),
-    installedApps: (refresh: boolean) => invoke<Record<string, boolean>>("get_installed_apps", { refresh }),
+    installedApps: () => invoke<Record<string, boolean>>("get_installed_apps"),
     restartApp: (id: string) => invoke<string>("restart_app", { id }),
     launchApp: (id: string) => invoke<string>("launch_app", { id }),
     turnOff: () => invoke<Result>("turn_off"),
     /** Закрыть открытые программы перед выключением. */
-    closeApps: (ids: string[]) => invoke<string>("close_apps", { ids }),
+    closeApps: (ids: string[]) => invoke<void>("close_apps", { ids }),
     openLog: () => invoke<void>("open_log"),
     openDir: () => invoke<void>("open_dir"),
     exportSettings: (path: string, withPasswords: boolean) => invoke<string>("export_settings", { path, withPasswords }),

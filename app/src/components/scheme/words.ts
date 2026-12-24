@@ -18,7 +18,7 @@ const WHERE: Record<string, string> = {
     RU: "в России", BY: "в Беларуси", CN: "в Китае", IR: "в Иране", KP: "в Северной Корее", CU: "на Кубе",
     SY: "в Сирии", HK: "в Гонконге", MO: "в Макао", VE: "в Венесуэле", AF: "в Афганистане",
 };
-export const exitedIn = (code: string) => {
+const exitedIn = (code: string) => {
     const where = WHERE[code.toUpperCase()];
     if (where) return `Прокси вышел ${where}.`;
     return code ? `Прокси вышел в стране, где сервисы ИИ закрыты: ${countryName(code)}.` : "Прокси вышел в стране, где сервисы ИИ закрыты.";

@@ -61,7 +61,6 @@ pub struct Setup {
     pub freeze: bool,
     /// Отличает один прокси от другого: id и адрес.
     pub proxy: String,
-    pub name: String,
     /// Есть запасные, и переход на них разрешён.
     pub backups: bool,
     /// Название выбранного прокси, пока работает запасной.
@@ -86,7 +85,7 @@ pub enum Input {
     /// Связь перешла на запасной: его название и страна, спрошенная через него.
     Switched { name: String, country: String },
     /// Ни один запасной не подошёл.
-    NoBackup { epoch: u64 },
+    NoBackup,
     /// Как ответил выбранный прокси, пока работает запасной. `blocked` — ответил, но из запрещённой страны.
     Home { epoch: u64, ok: bool, blocked: bool },
     Network { up: bool },
@@ -119,7 +118,7 @@ pub enum Do {
     /// `full` — спросить всех.
     Geo { epoch: u64, full: bool },
     /// Найти рабочий запасной и перейти на него.
-    Backups { epoch: u64 },
+    Backups,
     CheckHome { epoch: u64 },
     ReturnHome,
     Event(EventKind, String),
@@ -238,7 +237,6 @@ impl Machine {
             phase: self.phase,
             since: self.since,
             reason: self.reason.clone(),
-            attempt: self.attempt,
             next_try_at: self.next_try_at,
             on_backup: self.phase != LinkPhase::Off && self.setup.home.is_some(),
         }
@@ -342,7 +340,7 @@ impl Machine {
                 self.geo_result(now, full, verdict, &mut out);
             }
             // поиск запасного один: его конец важен, даже если прокси или сеть уже другие
-            Input::NoBackup { .. } => self.backups_busy = false,
+            Input::NoBackup => self.backups_busy = false,
             Input::Home { epoch, ok, blocked } if epoch == self.epoch => {
                 self.home_busy = false;
                 self.home_result(now, ok, blocked, &mut out);
@@ -599,7 +597,7 @@ impl Machine {
     fn try_backups(&mut self, out: &mut Vec<Do>) {
         if self.setup.backups && !self.offline && !self.backups_busy {
             self.backups_busy = true;
-            out.push(Do::Backups { epoch: self.epoch });
+            out.push(Do::Backups);
         }
     }
 

@@ -12,7 +12,7 @@ pub(crate) fn startup_log_path() -> String {
 }
 
 /// Журнал запуска: пишется с первых строк main, ещё до окна и настроек.
-pub fn startup_log(s: &str) {
+pub(crate) fn startup_log(s: &str) {
     write_startup(s, append);
 }
 
@@ -61,7 +61,7 @@ fn keep_tail(path: &Path) -> Result<(), String> {
 }
 
 /// Окно с ошибкой Windows (работает даже без окна программы и без WebView2).
-pub fn error_box(title: &str, text: &str) {
+pub(crate) fn error_box(title: &str, text: &str) {
     #[cfg(windows)]
     {
         #[link(name = "user32")]

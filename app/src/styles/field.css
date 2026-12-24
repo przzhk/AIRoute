@@ -35,7 +35,6 @@
 .scheme[data-lit] .pc{background:var(--ink);color:#fff}
 .sw-at .pill{--pill-off:var(--rest-line)}
 .scheme[data-lit] .pill{--pill-off:rgb(20 26 2 / .34);--pill-on:var(--ink);--pill-thumb-on:var(--lime)}
-.scheme:not([data-lit]) .pill{--pill-on:var(--lime);--pill-thumb-on:var(--ink)}
 .scheme[data-phase=reconnecting] .pill,.scheme[data-phase=offline] .pill{--pill-thumb-on:var(--amber)}
 .scheme[data-phase=blocked] .pill{--pill-thumb-on:var(--coral)}
 .scheme .pill:focus-visible,.scheme .hop:focus-visible,.station:focus-visible{outline:3px solid var(--rest-ink)}

@@ -82,7 +82,7 @@ fn reads_existing_owned_json() {
 fn written_shape() {
     let (_d, l) = ledger();
     let s = Mem::new(&[]);
-    l.apply(&s, "A", "ours", false).unwrap();
+    l.apply(&s, "A", "ours").unwrap();
     let v = file(&l);
     let text = std::fs::read_to_string(l.path()).unwrap();
     assert!(text.starts_with("{\n  \"version\": 0,\n  \"entries\": {\n    \"env:A\": {\n      \"original\": null,\n      \"applied\": \""), "{text}");
@@ -91,10 +91,10 @@ fn written_shape() {
     assert_eq!(applied.starts_with("dpapi:"), cfg!(windows));
     // после неудачной записи в систему остаётся previous
     s.fail.set(true);
-    assert_eq!(l.apply(&s, "A", "next", false).unwrap_err(), "запись запрещена");
+    assert_eq!(l.apply(&s, "A", "next").unwrap_err(), "запись запрещена");
     assert_eq!(file(&l)["entries"]["env:A"].as_object().unwrap().keys().collect::<Vec<_>>(), ["original", "applied", "previous"]);
     s.fail.set(false);
-    l.apply(&s, "A", "next", false).unwrap();
+    l.apply(&s, "A", "next").unwrap();
     assert!(file(&l)["entries"]["env:A"].get("previous").is_none());
 }
 
@@ -102,12 +102,12 @@ fn written_shape() {
 fn chain_of_failed_applies_still_restores_the_original() {
     let (_d, l) = ledger();
     let s = Mem::new(&[("K", "A")]);
-    l.apply(&s, "K", "B", false).unwrap();
+    l.apply(&s, "K", "B").unwrap();
     s.fail.set(true);
-    assert!(l.apply(&s, "K", "C", false).is_err());
-    assert!(l.apply(&s, "K", "D", false).is_err());
+    assert!(l.apply(&s, "K", "C").is_err());
+    assert!(l.apply(&s, "K", "D").is_err());
     s.fail.set(false);
-    l.apply(&s, "K", "D", false).unwrap();
+    l.apply(&s, "K", "D").unwrap();
     assert_eq!(l.release(&s, "K").unwrap(), Released::Restored);
     assert_eq!(s.val("K").as_deref(), Some("A"));
 }
@@ -116,9 +116,9 @@ fn chain_of_failed_applies_still_restores_the_original() {
 fn user_change_then_reapply_same_want() {
     let (_d, l) = ledger();
     let s = Mem::new(&[("K", "orig")]);
-    l.apply(&s, "K", "W", false).unwrap();
+    l.apply(&s, "K", "W").unwrap();
     s.put("K", "U");
-    l.apply(&s, "K", "W", false).unwrap();
+    l.apply(&s, "K", "W").unwrap();
     assert_eq!(s.val("K").as_deref(), Some("W"));
     l.release(&s, "K").unwrap();
     assert_eq!(s.val("K").as_deref(), Some("U"));
@@ -128,12 +128,12 @@ fn user_change_then_reapply_same_want() {
 fn unchanged_reapply_does_not_set_and_still_restores() {
     let (_d, l) = ledger();
     let s = Mem::new(&[("K", "orig")]);
-    l.apply(&s, "K", "W", false).unwrap();
+    l.apply(&s, "K", "W").unwrap();
     let written = std::fs::read(l.path()).unwrap();
     let stamp = std::fs::metadata(l.path()).unwrap().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     for _ in 0..3 {
-        l.apply(&s, "K", "W", false).unwrap();
+        l.apply(&s, "K", "W").unwrap();
     }
     assert_eq!(s.sets.get(), 1);
     assert_eq!(std::fs::read(l.path()).unwrap(), written);
@@ -148,7 +148,7 @@ fn apply_errors_on_read_back_mismatch() {
     let (_d, l) = ledger();
     let s = Mem::new(&[("K", "orig")]);
     s.deaf.set(true);
-    assert_eq!(l.apply(&s, "K", "W", false).unwrap_err(), "Не удалось подтвердить изменение K");
+    assert_eq!(l.apply(&s, "K", "W").unwrap_err(), "Не удалось подтвердить изменение K");
     assert!(l.has(&s, "K").unwrap());
     assert_eq!(s.val("K").as_deref(), Some("orig"));
 }
@@ -157,7 +157,7 @@ fn apply_errors_on_read_back_mismatch() {
 fn release_keeps_entry_on_read_back_mismatch() {
     let (_d, l) = ledger();
     let s = Mem::new(&[("K", "orig")]);
-    l.apply(&s, "K", "W", false).unwrap();
+    l.apply(&s, "K", "W").unwrap();
     s.deaf.set(true);
     assert_eq!(l.release(&s, "K").unwrap_err(), "Не удалось подтвердить восстановление K");
     assert!(l.has(&s, "K").unwrap());
@@ -172,7 +172,7 @@ fn undecryptable_entry_is_error_and_kept() {
     let s = Mem::new(&[("K", "W")]);
     for body in [r#"{"entries":{"env:K":{"original":"dpapi:AAAA","applied":"W"}}}"#, r#"{"entries":{"env:K":{"original":"o","applied":"dpapi:AAAA"}}}"#] {
         std::fs::write(l.path(), body).unwrap();
-        for result in [l.apply(&s, "K", "W", false).unwrap_err(), l.release(&s, "K").unwrap_err()] {
+        for result in [l.apply(&s, "K", "W").unwrap_err(), l.release(&s, "K").unwrap_err()] {
             assert_eq!(result, "не удалось расшифровать сохранённое исходное значение");
         }
         assert_eq!(std::fs::read_to_string(l.path()).unwrap(), body);

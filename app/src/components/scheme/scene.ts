@@ -8,13 +8,13 @@ export type Scene = {
     reach: number;
 };
 
-export type Kind = "flood" | "drain" | "snap" | "recover" | "none";
+type Kind = "flood" | "drain" | "snap" | "recover" | "none";
 export type Move = { kind: Kind; from: Scene; to: Scene; duration: number };
 
 type Ease = (x: number) => number;
 
 /** Кривая cubic-bezier как в CSS. */
-export function bezier(x1: number, y1: number, x2: number, y2: number): Ease {
+function bezier(x1: number, y1: number, x2: number, y2: number): Ease {
     const at = (a: number, b: number, t: number) => ((1 - 3 * b + 3 * a) * t + (3 * b - 6 * a)) * t * t + 3 * a * t;
     return (x) => {
         if (x <= 0) return 0;
@@ -67,9 +67,6 @@ export function samples(move: Move) {
     const n = Math.max(2, Math.ceil(move.duration / 32));
     return Array.from({ length: n + 1 }, (_, i) => (move.duration * i) / n);
 }
-
-/** Доля пройденного отрезка, начинающегося на расстоянии from и длиной len. */
-export const fraction = (reach: number, from: number, len: number) => clamp01((reach - from) / (len || 1));
 
 /** «Посадка» станции: от 0 до 1, пока чернила проходят последние пиксели перед ней. */
 export const arrived = (reach: number, distance: number) => clamp01((reach - (distance - 36)) / 36);

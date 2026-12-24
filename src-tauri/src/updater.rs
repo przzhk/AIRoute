@@ -87,10 +87,6 @@ fn github_message(e: &SourceError) -> &'static str {
     }
 }
 
-pub(crate) struct Found {
-    pub(crate) update: Option<Update>,
-}
-
 fn last_check_file() -> PathBuf {
     config::app_dir().join("last-update-check")
 }
@@ -109,7 +105,7 @@ fn save_check(file: &Path, ms: i64) -> Result<(), String> {
     airoute_core::owned::write_atomic(file, ms.to_string().as_bytes())
 }
 
-pub(crate) async fn find_update(app: &AppHandle) -> Result<Found, String> {
+pub(crate) async fn find_update(app: &AppHandle) -> Result<Option<Update>, String> {
     let c = load()?;
     let github: url::Url = UPDATE_URL.parse().map_err(|e| format!("адрес обновлений: {e}"))?;
     match check_source(app, &github, c.relay_port).await {
@@ -118,7 +114,7 @@ pub(crate) async fn find_update(app: &AppHandle) -> Result<Found, String> {
                 log_line(&format!("обновление: {e}"));
             }
             push_state_off_worker(app).await;
-            Ok(Found { update })
+            Ok(update)
         }
         Err(e) => {
             log_line(&format!("обновление: GitHub: {}", e.details()));
@@ -154,8 +150,8 @@ fn update_info(release: Option<Release>) -> UpdateInfo {
 
 #[tauri::command]
 pub(crate) async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
-    let f = find_update(&app).await?;
-    Ok(update_info(f.update.as_ref().map(Release::from)))
+    let update = find_update(&app).await?;
+    Ok(update_info(update.as_ref().map(Release::from)))
 }
 
 /// Событие "update_progress": сколько процентов установщика скачано.
@@ -201,7 +197,7 @@ pub(crate) async fn install_update(app: AppHandle) -> Result<(), String> {
 async fn download_and_restart(app: &AppHandle) -> Result<(), String> {
     // окно с ходом загрузки не должно исчезнуть из памяти, пока она идёт
     let _window = crate::window::hold();
-    let u = find_update(app).await?.update.ok_or("Обновлений нет")?;
+    let u = find_update(app).await?.ok_or("Обновлений нет")?;
     let mut downloaded = Downloaded::default();
     let window = app.clone();
     let progress = move |chunk, total| {

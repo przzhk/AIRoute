@@ -6,7 +6,7 @@ use super::{EventKind, LinkPhase};
 use crate::relay::GateState;
 
 fn setup() -> Setup {
-    Setup { enabled: true, protect: true, freeze: true, proxy: "a".into(), name: "A".into(), backups: false, home: None }
+    Setup { enabled: true, protect: true, freeze: true, proxy: "a".into(), backups: false, home: None }
 }
 
 struct Run {
@@ -122,7 +122,6 @@ fn loss_shuts_the_gate_freezes_and_retries_more_and_more_seldom() {
     }
     assert_eq!(waits, [1_000, 2_000, 3_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000]);
     assert_eq!(told, ["Прокси не отвечает"]);
-    assert_eq!(r.m.view().attempt, 9);
 
     // вернулся: сначала проверка страны, программы ещё заморожены
     r.next();
@@ -132,7 +131,7 @@ fn loss_shuts_the_gate_freezes_and_retries_more_and_more_seldom() {
     let out = r.geo(Verdict::Allowed("DE".into()));
     assert_eq!((events(&out), notices(&out)), (vec![EventKind::Back], vec!["Прокси снова работает"]));
     // сеть уже открыта, программы ждут второго ответа
-    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.view().attempt), (LinkPhase::Online, GateState::Open, true, 0));
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Online, GateState::Open, true));
     assert!(r.geo(Verdict::Allowed("DE".into())).is_empty() && r.m.frozen(), "ответ раньше чем через пять секунд не в счёт");
     let mut asked = vec![];
     while !asked.iter().any(|d| matches!(d, Do::Geo { .. })) {
@@ -496,7 +495,7 @@ fn no_network_is_offline_and_its_return_is_checked_at_once() {
     r.lose();
     let out = r.feed(Input::Network { up: true });
     assert_eq!(events(&out), [EventKind::Network]);
-    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.view().attempt), (LinkPhase::Checking, GateState::Hold, true, 0));
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Checking, GateState::Hold, true));
     // несколько извещений подряд — одна запись
     assert!(events(&r.feed(Input::Network { up: true })).is_empty());
     assert_eq!(r.next().len(), 2);
@@ -513,7 +512,7 @@ fn retry_tries_now_and_starts_the_pauses_again() {
     assert!(matches!(out[..], [Do::Live { .. }]), "{out:?}");
     assert_eq!(r.m.view().next_try_at, Some(r.now));
     r.alive(Err("нет связи"));
-    assert_eq!((r.m.view().attempt, r.wait()), (1, 1_000));
+    assert_eq!(r.wait(), 1_000);
 }
 
 #[test]
@@ -530,11 +529,10 @@ fn a_dead_relay_is_starting_again_not_a_dead_proxy() {
 fn backups_are_looked_for_on_every_failure_one_at_a_time() {
     let mut r = Run::online(Setup { backups: true, ..setup() });
     let out = r.lose();
-    assert!(out.iter().any(|d| matches!(d, Do::Backups { .. })), "{out:?}");
-    assert!(!r.lose().iter().any(|d| matches!(d, Do::Backups { .. })), "прежний поиск ещё идёт");
-    let epoch = r.m.epoch();
-    r.feed(Input::NoBackup { epoch });
-    assert!(r.lose().iter().any(|d| matches!(d, Do::Backups { .. })));
+    assert!(out.iter().any(|d| matches!(d, Do::Backups)), "{out:?}");
+    assert!(!r.lose().iter().any(|d| matches!(d, Do::Backups)), "прежний поиск ещё идёт");
+    r.feed(Input::NoBackup);
+    assert!(r.lose().iter().any(|d| matches!(d, Do::Backups)));
     let out = r.feed(Input::Switched { name: "Запасной".into(), country: "NL".into() });
     assert_eq!((events(&out), notices(&out)), (vec![EventKind::Switched], vec!["Переключился на запасной прокси"]));
     // человеку уже сказали, что работает запасной: «снова работает» было бы вторым уведомлением о том же

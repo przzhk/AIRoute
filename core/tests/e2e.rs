@@ -151,7 +151,6 @@ fn everything() {
 
     let mut c = Config::default();
     c.proxies = vec![
-        ProxyEntry { id: "dead".into(), name: "Мёртвый".into(), proxy: parse_proxy(&format!("127.0.0.1:{dead}:x:y")).unwrap() },
         ProxyEntry { id: "http".into(), name: "HTTP".into(), proxy: parse_proxy(&format!("127.0.0.1:{http}:bob:s3cret")).unwrap() },
         ProxyEntry { id: "socks".into(), name: "SOCKS".into(), proxy: parse_proxy(&format!("socks5://alice:pw@127.0.0.1:{socks}")).unwrap() },
     ];
@@ -160,8 +159,6 @@ fn everything() {
     c.save().unwrap();
 
     // relay в отдельном runtime
-    let switched = Arc::new(std::sync::Mutex::new(vec![]));
-    let sw = switched.clone();
     let (quit, stopped) = std::sync::mpsc::channel();
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
@@ -172,7 +169,6 @@ fn everything() {
             let port = ln.local_addr().unwrap().port();
             let mut r = Relay::new(port, Arc::new(|s| eprintln!("relay: {s}")));
             r.on_quit = Some(Arc::new(move || quit.send(()).unwrap()));
-        r.on_switch = Some(Arc::new(move |id| sw.lock().unwrap().push(id)));
             tx.send((port, r.stats.clone())).unwrap();
             r.serve(ln).await;
         });
@@ -186,22 +182,13 @@ fn everything() {
 
     // 2. SOCKS5
     let mut c2 = Config::load().unwrap();
-    assert_eq!(c2.proxies[1].proxy.pass, "s3cret");
+    assert_eq!(c2.proxies[0].proxy.pass, "s3cret");
     c2.active = "socks".into();
     c2.save().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(30));
     assert_eq!(get_via(rport, &format!("http://localhost:{target}/socks")).unwrap(), "hello /socks");
 
-    // 3. запасной: активный мёртвый -> релей сам переходит на следующий
-    let mut c3 = Config::load().unwrap();
-    c3.active = "dead".into();
-    c3.save().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    assert_eq!(get_via(rport, &format!("http://127.0.0.1:{target}/fo")).unwrap(), "hello /fo");
-    assert_eq!(switched.lock().unwrap().as_slice(), &["http".to_string()]);
-    assert_eq!(Config::load().unwrap().active, "http");
-
-    // 4. неверный пароль без запасных — понятная ошибка
+    // 3. неверный пароль — понятная ошибка
     let mut c4 = Config::load().unwrap();
     c4.proxies.retain(|e| e.id == "http");
     c4.proxies[0].proxy.pass = "wrong".into();
@@ -210,11 +197,11 @@ fn everything() {
     let e = get_via(rport, &format!("http://127.0.0.1:{target}/x")).unwrap_err();
     assert!(e.contains("407") && e.contains("логин"), "{e}");
 
-    // 5. PAC и статистика
+    // 4. PAC и статистика
     let pac = get_plain(rport, "/proxy.pac");
     assert!(pac.contains("\"claude.ai\"") && pac.contains(&format!("PROXY 127.0.0.1:{rport}\"")));
     let snap = stats.snapshot();
-    assert!(snap.log.len() >= 4, "{}", snap.log.len());
+    assert!(snap.log.len() >= 3, "{}", snap.log.len());
     assert!(snap.hosts.iter().any(|h| h.host == "127.0.0.1" && h.down > 0));
 
     // 6. остановка по токену

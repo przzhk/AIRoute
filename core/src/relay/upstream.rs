@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio_rustls::rustls::{crypto::ring, pki_types::ServerName, ClientConfig, RootCertStore};
 
-pub const RELAY_UA: &str = "AIRoute/2.0";
+const RELAY_UA: &str = "AIRoute/2.0";
 
 /// Ответ прокси на CONNECT длиннее этого — уже не ответ прокси.
 const REPLY_LIMIT: usize = 16 * 1024;

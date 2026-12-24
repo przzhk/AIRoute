@@ -23,14 +23,14 @@ pub struct Reply {
     pub pid: u32,
     /// Сколько процессов отпущено этой просьбой.
     pub thawed: usize,
-    /// (id, название, процессов, с какого момента)
-    pub frozen: Vec<(String, String, usize, i64)>,
+    /// (id, название, процессов)
+    pub frozen: Vec<(String, String, usize)>,
     /// Что не удалось заморозить, словами для журнала; каждое называется один раз.
     pub problems: Vec<String>,
 }
 
 impl Reply {
     pub fn views(&self) -> Vec<FrozenView> {
-        self.frozen.iter().map(|(id, name, processes, since)| FrozenView { id: id.clone(), name: name.clone(), processes: *processes, since: *since }).collect()
+        self.frozen.iter().map(|(id, name, processes)| FrozenView { id: id.clone(), name: name.clone(), processes: *processes }).collect()
     }
 }

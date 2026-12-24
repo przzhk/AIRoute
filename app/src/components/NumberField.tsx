@@ -11,12 +11,11 @@ type Props = {
     label: string;
     suffix?: string;
     placeholder?: string;
-    disabled?: boolean;
     /** Что сказать, если набрано не то. С этой подписью неверное не сохраняется, а остаётся в поле. */
     invalidText?: string;
 };
 
-export function NumberField({ value, min, max, onCommit, label, suffix, placeholder, disabled, invalidText }: Props) {
+export function NumberField({ value, min, max, onCommit, label, suffix, placeholder, invalidText }: Props) {
     // пока человек печатает, поле живёт своим текстом; null — показывает значение из программы
     const [draft, setDraft] = useState<string | null>(null);
     const text = draft ?? (value === null ? "" : String(value));
@@ -30,9 +29,9 @@ export function NumberField({ value, min, max, onCommit, label, suffix, placehol
     };
     return (
         <>
-            <label className={`num ${disabled ? "off" : ""}`}>
+            <label className="num">
                 <input className="num-in" inputMode="numeric" autoComplete="off" aria-label={label} aria-invalid={wrong || undefined}
-                    title={`От ${min} до ${max}`} value={text} placeholder={placeholder} disabled={disabled} size={String(max).length}
+                    title={`От ${min} до ${max}`} value={text} placeholder={placeholder} size={String(max).length}
                     onChange={(e) => setDraft(e.target.value)}
                     onBlur={() => draft !== null && commit()}
                     onKeyDown={(e) => {

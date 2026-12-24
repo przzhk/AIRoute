@@ -64,7 +64,6 @@ pub struct LinkView {
     pub since: i64,
     /// Обычными словами; пусто, когда всё хорошо.
     pub reason: String,
-    pub attempt: u32,
     /// Когда следующая попытка (мс с 1970).
     pub next_try_at: Option<i64>,
     /// Работает запасной прокси, программа вернётся к выбранному.
@@ -77,7 +76,6 @@ pub struct FrozenView {
     pub id: String,
     pub name: String,
     pub processes: usize,
-    pub since: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -108,5 +106,4 @@ pub trait Freeze: Send + Sync {
     fn freeze(&self) -> Vec<FrozenView>;
     /// Сколько процессов отпущено.
     fn thaw(&self) -> usize;
-    fn frozen(&self) -> Vec<FrozenView>;
 }
