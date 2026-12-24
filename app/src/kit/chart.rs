@@ -13,8 +13,6 @@ pub const PAD_TOP: f64 = 6.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gap {
-    /// Время начала: по нему промежуток узнаётся при следующей отрисовке.
-    pub key: i64,
     pub x: f64,
     pub width: f64,
 }
@@ -54,7 +52,7 @@ pub fn chart_geometry(points: &[LatencyPoint], width: f64, height: f64, now: i64
     let cw = (width - PAD_LEFT - 4.0).max(1.0);
     let ch = (height - PAD_BOTTOM - PAD_TOP).max(1.0);
     let x = |ts: i64| PAD_LEFT + cw * (1.0 - (now - ts).max(0) as f64 / SPAN as f64);
-    let gap = |from: i64, to: i64| Gap { key: from, x: x(from), width: (x(to) - x(from)).max(2.0) };
+    let gap = |from: i64, to: i64| Gap { x: x(from), width: (x(to) - x(from)).max(2.0) };
 
     let mut lines: Vec<Vec<(f64, f64)>> = vec![];
     let mut gaps = vec![];

@@ -15,6 +15,7 @@ use airoute_contract::LinkPhase;
 use leptos::html::Div;
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
+use web_sys::HtmlSelectElement;
 
 /// Без сообщений программы: в маленьком окне им не место, только ошибки.
 fn choose(store: Store, id: String) {
@@ -67,7 +68,13 @@ fn Choice() -> impl IntoView {
     let active = st.pick(|s| s.active.clone().unwrap_or_default());
     view! {
         <Show when=move || many.get()>
-            <select class="input" aria-label="Активный прокси" on:change=move |ev| choose(store, event_target_value(&ev))>
+            <select class="input" aria-label="Активный прокси" on:change=move |ev| {
+                let select = event_target::<HtmlSelectElement>(&ev);
+                let chosen = select.value();
+                // список показывает настоящий прокси: новый встанет, когда программа его примет
+                select.set_value(&active.get_untracked());
+                choose(store, chosen);
+            }>
                 <For each=move || proxies.get() key=|proxy| proxy.clone() let:proxy>
                     <option value=proxy.0.clone() prop:selected=move || active.with(|a| *a == proxy.0)>{proxy.1.clone()}</option>
                 </For>

@@ -45,7 +45,8 @@ pub fn NumberField(
             <input class="num-in" inputmode="numeric" autocomplete="off" aria-label=label aria-invalid=move || wrong.get().then_some("true")
                 title=format!("От {min} до {max}") placeholder=placeholder size=max.to_string().len().to_string() prop:value=text
                 on:input=move |e| draft.set(Some(event_target_value(&e)))
-                on:blur=move |_| if draft.get_untracked().is_some() { commit(None) }
+                // blur приходит и полю, которое убирают вместе со страницей: сигналов тогда уже нет
+                on:blur=move |_| if draft.try_get_untracked().flatten().is_some() { commit(None) }
                 on:keydown=move |e| match e.key().as_str() {
                     "Enter" => commit(None),
                     "Escape" if draft.get_untracked().is_some() => {

@@ -3,6 +3,7 @@ target = "index.html"
 dist = "dist"
 # страница и файлы лежат внутри exe, сверять суммы не с чем, а WebView2 ругается на них в консоли
 no_sri = true
+minify = "on_release"
 
 [tools]
 wasm_bindgen = "0.2.130"

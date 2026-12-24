@@ -13,7 +13,7 @@
    Сторож airoute-guard.exe собирается вместе с программой и попадает в установщик сам.
    Версия с консолью (сначала соберите окно, шаг 2): cargo build --release -p airoute --target x86_64-pc-windows-gnu --features console,tauri/custom-protocol
 Тесты ядра: cargo test -p airoute-core
-Тесты окна: cargo test -p airoute-ui -p airoute-contract
+Тесты окна: cargo test -p airoute-ui -p airoute-contract --features airoute-ui/demo
    С настоящим sing-box: SINGBOX=путь/к/sing-box cargo test -p airoute-core --test e2e --test singbox_life -- --include-ignored
 
 Выпуск новой версии на GitHub

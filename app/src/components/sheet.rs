@@ -43,7 +43,7 @@ pub fn Sheet(#[prop(into)] open: Signal<bool>, #[prop(into)] on_close: Callback<
         }
     });
     view! {
-        <dialog node_ref=node class="sheet" aria-labelledby=labelled_by on:close=move |_| on_close.run(())
+        <dialog node_ref=node class="sheet" aria-labelledby=labelled_by on:close=move |_| { on_close.try_run(()); }
             on:click=move |ev| {
                 // нажатие мимо содержимого приходит самому окну
                 let target = ev.target().map(JsValue::from);
