@@ -5,6 +5,7 @@ use crate::diag::log_line;
 use crate::pipeline::sync_singbox;
 use crate::state::{load, lock, notify, AppState};
 use crate::view::push_state;
+use airoute_contract::LatencyPoint;
 use airoute_core::config::Config;
 use airoute_core::link::engine::{snapshot_of, Host, Link, Snapshot, View};
 use airoute_core::link::{LinkEvent, LinkPhase, Targets, Timing};
@@ -122,7 +123,7 @@ fn push_event(ring: &mut VecDeque<LinkEvent>, event: LinkEvent) {
 
 /// Кольцо задержек для графика. Связь проверяется чаще, чем нужно графику: берётся одна точка на пять секунд,
 /// а обрыв виден всегда.
-fn push_latency(ring: &mut VecDeque<(i64, Option<u64>)>, point: (i64, Option<u64>)) -> bool {
+fn push_latency(ring: &mut VecDeque<LatencyPoint>, point: LatencyPoint) -> bool {
     let same_step = ring.back().is_some_and(|last| last.0 / POINT_EVERY == point.0 / POINT_EVERY);
     if same_step {
         if point.1.is_some() {

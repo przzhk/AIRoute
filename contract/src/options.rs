@@ -67,3 +67,16 @@ impl FromStr for OptionName {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_name_is_read_back() {
+        use OptionName::*;
+        for option in [TogglePower, Antigravity, EnvVars, Failover, Notify, Protect, Freeze, SetupDone, AutoCheckMin, Theme, Autostart, Group("claude".into()), Preset("cursor".into())] {
+            assert_eq!(option.to_string().parse(), Ok(option));
+        }
+    }
+}

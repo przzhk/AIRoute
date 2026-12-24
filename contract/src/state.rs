@@ -3,6 +3,7 @@
 use crate::OptionName;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::str::FromStr;
 
 /// Реже раза в сутки связь не проверяется.
 pub const MAX_CHECK_MIN: u32 = 1440;
@@ -87,6 +88,16 @@ pub enum AppId {
 }
 
 impl AppId {
+    /// Имя программы в командах окна, в JSON и в разговоре со сторожем.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AppId::Claude => "claude",
+            AppId::ChatGpt => "chatgpt",
+            AppId::Antigravity => "antigravity",
+            AppId::Cursor => "cursor",
+        }
+    }
+
     /// Настройка, которая отвечает за маршрут программы.
     pub fn route(self) -> OptionName {
         match self {
@@ -95,6 +106,20 @@ impl AppId {
             AppId::Antigravity => OptionName::Group("antigravity".into()),
             AppId::Cursor => OptionName::Preset("cursor".into()),
         }
+    }
+}
+
+impl FromStr for AppId {
+    type Err = String;
+
+    fn from_str(id: &str) -> Result<Self, String> {
+        Ok(match id {
+            "claude" => Self::Claude,
+            "chatgpt" => Self::ChatGpt,
+            "antigravity" => Self::Antigravity,
+            "cursor" => Self::Cursor,
+            _ => return Err(format!("неизвестная программа {id}")),
+        })
     }
 }
 
@@ -193,5 +218,116 @@ impl ToolsView {
             Tool::ClaudeCode => self.claude_code,
             Tool::CodexCli => self.codex_cli,
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::roundtrip;
+    use serde_json::{json, Value};
+
+    pub(crate) fn sample_state() -> State {
+        State {
+            revision: 7,
+            proxies: vec![ProxyView { id: "p1".into(), name: "Мой".into(), scheme: "http".into(), display: "http://10.0.0.1:80".into(), active: true, incomplete: false }],
+            active: Some("p1".into()),
+            failover: true,
+            relay_port: 18765,
+            relay_error: String::new(),
+            on: true,
+            on_since: 1000,
+            antigravity: false,
+            antigravity_installed: true,
+            env_vars: false,
+            autostart: true,
+            auto_check_min: 10,
+            notify: true,
+            theme: Theme::Dark,
+            setup_done: false,
+            groups: vec![Group { id: "claude".into(), name: "Claude".into(), hint: "чат".into(), domains: vec!["claude.ai".into()] }],
+            groups_on: [("claude".to_string(), true)].into(),
+            presets: vec![],
+            presets_on: BTreeMap::new(),
+            extra_domains: "a.com\nb.org".into(),
+            domains: vec!["a.com".into()],
+            apps: vec![AppView { id: AppId::ChatGpt, name: "ChatGPT".into(), running: true }],
+            country: "DE".into(),
+            ip: "1.2.3.4".into(),
+            version: "2.5.0".into(),
+            link: LinkView { phase: LinkPhase::Reconnecting, since: 5, reason: "нет ответа".into(), next_try_at: Some(9), on_backup: false },
+            guard: GuardView { protect: true, freeze: true, released: false, frozen: vec![FrozenView { id: AppId::Claude, name: "Claude".into(), processes: 3 }] },
+            tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, codex_cli: ToolView::default() },
+            last_update_check: None,
+        }
+    }
+
+    pub(crate) fn sample_state_json() -> Value {
+        let mut v = json!({
+            "revision": 7,
+            "proxies": [{"id": "p1", "name": "Мой", "scheme": "http", "display": "http://10.0.0.1:80", "active": true, "incomplete": false}],
+            "active": "p1",
+            "failover": true,
+            "relayPort": 18765,
+            "relayError": "",
+            "on": true,
+            "onSince": 1000,
+            "antigravity": false,
+            "antigravityInstalled": true,
+            "envVars": false,
+            "autostart": true,
+            "autoCheckMin": 10,
+            "notify": true,
+            "theme": "dark",
+            "setupDone": false,
+            "groups": [{"id": "claude", "name": "Claude", "hint": "чат", "domains": ["claude.ai"]}],
+            "groupsOn": {"claude": true},
+            "presets": [],
+            "presetsOn": {},
+            "extraDomains": "a.com\nb.org",
+            "domains": ["a.com"],
+            "apps": [{"id": "chatgpt", "name": "ChatGPT", "running": true}],
+            "country": "DE",
+            "ip": "1.2.3.4",
+            "version": "2.5.0",
+            "lastUpdateCheck": null,
+        });
+        // отдельно: одному json! столько ключей не осилить
+        v["link"] = json!({"phase": "reconnecting", "since": 5, "reason": "нет ответа", "nextTryAt": 9, "onBackup": false});
+        v["guard"] = json!({"protect": true, "freeze": true, "released": false, "frozen": [{"id": "claude", "name": "Claude", "processes": 3}]});
+        v["tools"] = json!({"claudeCode": {"installed": true, "connected": true, "running": false},
+                "codexCli": {"installed": false, "connected": false, "running": false}});
+        v
+    }
+
+    #[test]
+    fn state_json() {
+        roundtrip(sample_state(), sample_state_json());
+    }
+
+    #[test]
+    fn words_of_the_state() {
+        roundtrip([Theme::System, Theme::Light, Theme::Dark], json!(["system", "light", "dark"]));
+        use LinkPhase::*;
+        roundtrip(
+            [Off, Starting, Online, Checking, Reconnecting, Offline, Blocked],
+            json!(["off", "starting", "online", "checking", "reconnecting", "offline", "blocked"]),
+        );
+        roundtrip([Tool::ClaudeCode, Tool::CodexCli], json!(["claudeCode", "codexCli"]));
+    }
+
+    #[test]
+    fn app_ids_are_spelled_the_same_everywhere() {
+        for app in [AppId::Claude, AppId::ChatGpt, AppId::Antigravity, AppId::Cursor] {
+            roundtrip(app, json!(app.as_str()));
+            assert_eq!(app.as_str().parse(), Ok(app));
+        }
+        assert!("Claude".parse::<AppId>().is_err());
+    }
+
+    #[test]
+    fn every_app_has_its_route() {
+        let routes = [AppId::Claude, AppId::ChatGpt, AppId::Antigravity, AppId::Cursor].map(|app| app.route().to_string());
+        assert_eq!(routes, ["group:claude", "group:openai", "group:antigravity", "preset:cursor"]);
     }
 }

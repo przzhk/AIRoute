@@ -12,3 +12,13 @@ pub use replies::{Applied, CheckItem, ConnLog, Decision, HostStat, LatencyPoint,
 pub use state::{
     AppId, AppView, FrozenView, Group, GuardView, LinkPhase, LinkView, ProxyView, State, Theme, Tool, ToolView, ToolsView, MAX_CHECK_MIN,
 };
+
+/// Значение уходит ровно таким JSON и читается из него обратно без потерь.
+#[cfg(test)]
+fn roundtrip<T>(value: T, json: serde_json::Value)
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    assert_eq!(serde_json::to_value(&value).unwrap(), json);
+    assert_eq!(serde_json::from_value::<T>(json).unwrap(), value);
+}

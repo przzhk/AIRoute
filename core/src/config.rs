@@ -2,14 +2,13 @@
 
 use crate::hosts::{GROUPS, OLD_GEMINI};
 use crate::proxy::{looks_like_host, Proxy};
+use airoute_contract::MAX_CHECK_MIN;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub const APP_NAME: &str = "AIRoute";
-/// Самый редкий интервал автопроверки, минуты. 0 — автопроверка выключена.
-pub const MAX_CHECK_MIN: u32 = 1440;
 pub const NO_PROXY_LIST: &str = "localhost,127.0.0.1,::1";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
