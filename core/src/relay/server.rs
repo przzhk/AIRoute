@@ -1,6 +1,6 @@
 //! Приём соединений: CONNECT и обычный HTTP уходят в туннель, остальное — адреса самого релея.
 
-use super::gate::{gated, Report, HOLD, PROOF_WAIT};
+use super::gate::{gated, Report, HOLD};
 use super::local::respond;
 use super::streams::{copy_both, End};
 use super::upstream::{send, Stream, TunnelError};
@@ -17,7 +17,6 @@ use tokio::net::{TcpListener, TcpStream};
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\nProxy-Agent: airoute\r\n\r\n";
 const HEAD_LIMIT: usize = 64 * 1024;
 const BLOCKED: &str = "AIRoute отклонил адрес: телеметрия или реклама";
-const CLOSED: &str = "AIRoute закрылся из-за сбоя. Откройте программу снова.";
 const SHUT: &str = "AIRoute: прокси сейчас не работает или не подходит по стране, соединение с сервисом ИИ не открыто";
 
 /// Пауза после сбоя accept. Обрыв одного клиента ждать не заставляет; остальные ошибки (кончились
@@ -59,10 +58,7 @@ impl Relay {
         req.parse(&head).map_err(|e| format!("плохой запрос: {e}"))?;
         let target = req.path.unwrap_or("");
 
-        if self.pac_only && !target.starts_with('/') {
-            reject(client.get_mut(), 502, CLOSED).await;
-            Ok(())
-        } else if req.method == Some("CONNECT") {
+        if req.method == Some("CONNECT") {
             let own = self.own_probe(&req);
             self.connect(client, target, own).await
         } else if target.starts_with("http://") {
@@ -86,7 +82,7 @@ impl Relay {
         match self.dial_proven(target, guard.is_some()).await {
             Ok(None) => self.hold_back(client.get_mut(), target).await,
             Ok(Some((up, via))) => {
-                // пока открывался туннель, заслонка могла закрыться, а релей — перейти на непроверенный запасной
+                // пока открывался туннель, заслонка могла закрыться
                 if guard.is_some() && !self.admit().await {
                     return self.hold_back(client.get_mut(), target).await;
                 }
@@ -137,7 +133,7 @@ impl Relay {
             self.opened(&dialed.1, route, started);
             Ok(dialed)
         };
-        let proof = async { self.gate.proven(PROOF_WAIT).await.then_some(()).ok_or(None) };
+        let proof = async { self.gate.proven().await.then_some(()).ok_or(None) };
         match tokio::try_join!(dialing, proof) {
             Ok((dialed, ())) => Ok(Some(dialed)),
             Err(None) => Ok(None),
@@ -180,7 +176,7 @@ impl Relay {
         Ok(())
     }
 
-    /// Телеметрию и рекламу релей не открывает: ни соединения с прокси, ни перехода на запасной.
+    /// Телеметрию и рекламу релей не открывает: ни соединения с прокси.
     /// В service.log ничего не пишется — программы повторяют такие запросы без конца; в окне они видны в журнале.
     async fn deny(&self, client: &mut TcpStream, target: &str) -> Result<(), String> {
         self.stats.refused(target, BLOCKED);

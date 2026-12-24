@@ -18,8 +18,7 @@ impl Relay {
                 reply(&mut client, "200 OK", headers, &build_pac(&now.rules, self.port)).await
             }
             "/health" => {
-                let who = if self.pac_only { "guard" } else { "ok" };
-                let body = format!("airoute {who} port={} proxy={}\n", self.port, !now.cfg.proxies.is_empty());
+                let body = format!("airoute ok port={} proxy={}\n", self.port, !now.cfg.proxies.is_empty());
                 respond(&mut client, 200, &body).await
             }
             "/quit" => self.quit(client, req, &now.cfg).await,

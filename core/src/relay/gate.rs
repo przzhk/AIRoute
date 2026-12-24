@@ -14,7 +14,7 @@ pub const HOLD: Duration = Duration::from_secs(5);
 /// сменить не может, поэтому утечь могут только новые: каждое либо застаёт свежий ответ, либо ждёт своего.
 const FRESH: u64 = 500;
 /// Сколько соединение ждёт ответа о стране.
-pub(super) const PROOF_WAIT: Duration = Duration::from_secs(8);
+const PROOF_WAIT: Duration = Duration::from_secs(8);
 /// Прокси закрыл два соединения почти сразу или последнее из открытых: похоже на конец прокси, а не сайта, мс.
 const TOGETHER: u64 = 300;
 
@@ -183,7 +183,7 @@ impl Gate {
     }
 
     /// true — страна выхода только что подтверждена. Иначе просит связь спросить и ждёт ответа.
-    pub(super) async fn proven(&self, wait: Duration) -> bool {
+    pub(super) async fn proven(&self) -> bool {
         let need = self.now().saturating_sub(FRESH).max(1);
         let mut proof = self.proof.subscribe();
         let mut position = self.position.subscribe();
@@ -205,7 +205,7 @@ impl Gate {
                 }
             }
         };
-        tokio::time::timeout(wait, answered).await.unwrap_or(false)
+        tokio::time::timeout(PROOF_WAIT, answered).await.unwrap_or(false)
     }
 
     /// Прокси сам закрыл соединение. Сайты делают так постоянно, а вот несколько сразу или последнее из открытых —
@@ -216,11 +216,6 @@ impl Gate {
         if self.open_tunnels() == 0 || before > 0 && now - before <= TOGETHER {
             self.report(Report::Failure);
         }
-    }
-
-    /// Следит ли за этой заслонкой связь. Тогда и запасные прокси — её дело.
-    pub fn managed(&self) -> bool {
-        crate::lock(&self.hook).is_some()
     }
 
     /// Прошло соединение с сервисом ИИ.

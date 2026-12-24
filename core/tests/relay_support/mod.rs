@@ -143,14 +143,12 @@ pub struct Running {
     pub stats: Arc<Stats>,
     pub vless_ports: Ports,
     pub logs: Lines,
-    pub switched: Lines,
 }
 
 /// Релей в своём потоке и на своём порту. `on_quit` — куда сообщать о просьбе закрыться.
 pub fn relay_with(on_quit: Option<std::sync::mpsc::Sender<()>>) -> Running {
     let logs: Lines = Default::default();
-    let switched: Lines = Default::default();
-    let (l, sw) = (logs.clone(), switched.clone());
+    let l = logs.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -158,7 +156,6 @@ pub fn relay_with(on_quit: Option<std::sync::mpsc::Sender<()>>) -> Running {
             let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = ln.local_addr().unwrap().port();
             let mut r = Relay::new(port, Arc::new(move |s| l.lock().unwrap().push(s)));
-            r.on_switch = Some(Arc::new(move |id| sw.lock().unwrap().push(id)));
             if let Some(q) = on_quit {
                 let q = Mutex::new(q);
                 r.on_quit = Some(Arc::new(move || q.lock().unwrap().send(()).unwrap()));
@@ -168,7 +165,7 @@ pub fn relay_with(on_quit: Option<std::sync::mpsc::Sender<()>>) -> Running {
         });
     });
     let (port, stats, vless_ports) = rx.recv().unwrap();
-    Running { port, stats, vless_ports, logs, switched }
+    Running { port, stats, vless_ports, logs }
 }
 
 pub fn relay() -> Running {

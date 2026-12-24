@@ -1,4 +1,4 @@
-//! Поведение релея снаружи: CONNECT, обычный HTTP, локальные адреса, перечитывание настроек и запасные прокси.
+//! Поведение релея снаружи: CONNECT, обычный HTTP, локальные адреса, перечитывание настроек.
 
 mod relay_support;
 
@@ -320,7 +320,7 @@ fn refusing(seen: &Lines, name: &'static str, code: u16) -> u16 {
 }
 
 #[test]
-fn failover_tries_active_then_list_order_and_returns_the_last_error() {
+fn only_the_active_proxy_is_tried_and_its_error_is_returned() {
     let _home = home();
     let seen: Lines = Default::default();
     let (a, b, c) = (refusing(&seen, "a", 501), refusing(&seen, "b", 502), refusing(&seen, "c", 503));
@@ -329,39 +329,9 @@ fn failover_tries_active_then_list_order_and_returns_the_last_error() {
     write(&cfg);
     let r = relay();
     let reply = r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n");
-    assert!(reply.ends_with("Прокси отказал: 503 no-c"), "{reply}");
-    assert_eq!(*seen.lock().unwrap(), ["b", "a", "c"]);
-    let logs = r.logs.lock().unwrap().clone();
-    assert_eq!(logs.iter().filter(|l| l.contains("пробую запасной")).count(), 1);
-    assert!(logs.contains(&"Прокси b: Прокси отказал: 502 no-b, пробую запасной".to_string()), "{logs:?}");
+    assert!(reply.ends_with("Прокси отказал: 502 no-b"), "{reply}");
+    assert_eq!(*seen.lock().unwrap(), ["b"]);
     assert_eq!(Config::load().unwrap().active, "b");
-    assert!(r.switched.lock().unwrap().is_empty());
-}
-
-#[test]
-fn failover_disabled_tries_only_the_active_proxy() {
-    let _home = home();
-    let seen: Lines = Default::default();
-    let a = refusing(&seen, "a", 501);
-    let mut cfg = save(vec![plain("a", a), plain("b", echo_upstream())]);
-    cfg.failover = false;
-    write(&cfg);
-    let r = relay();
-    assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("Прокси отказал: 501 no-a"));
-    assert!(!r.logs.lock().unwrap().iter().any(|l| l.contains("пробую запасной")));
-}
-
-#[test]
-fn failover_success_saves_active_and_calls_on_switch_once() {
-    let _home = home();
-    save(vec![plain("dead", dead_port()), plain("good", echo_upstream())]);
-    let r = relay();
-    assert_eq!(r.connect("x.test:1").1, OK_200);
-    assert_eq!(Config::load().unwrap().active, "good");
-    assert_eq!(r.connect("x.test:1").1, OK_200);
-    assert_eq!(*r.switched.lock().unwrap(), ["good"]);
-    assert!(r.logs.lock().unwrap().contains(&"переключился на запасной прокси good".to_string()));
-    eventually("обе записи", || r.stats.snapshot().log.len() == 2);
 }
 
 #[test]
@@ -378,21 +348,21 @@ fn vless_goes_through_the_local_socks_port_without_a_password() {
     assert_eq!(read_exactly(&mut c, 7), b"through");
 }
 
-/// Сроки ожидания настоящие: 20 с на первый прокси и 12 с на запасной.
+/// Срок ожидания настоящий: 20 с на прокси.
 #[test]
-#[ignore = "идёт 32 секунды, запуск с --include-ignored"]
-fn silent_primary_is_abandoned_after_20s_and_backup_after_12s() {
+#[ignore = "идёт 20 секунд, запуск с --include-ignored"]
+fn silent_primary_is_abandoned_after_20s() {
     let _home = home();
     let silent = || server(|mut c| {
         read_head(&mut c);
         std::thread::sleep(Duration::from_secs(60));
     });
-    save(vec![plain("a", silent()), plain("b", silent())]);
+    save(vec![plain("a", silent())]);
     let r = relay();
     let t = Instant::now();
     assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("Прокси не ответил вовремя"));
     let secs = t.elapsed().as_secs_f64();
-    assert!((31.9..36.0).contains(&secs), "{secs}");
+    assert!((19.9..24.0).contains(&secs), "{secs}");
 }
 
 #[test]

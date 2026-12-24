@@ -89,10 +89,10 @@ fn free_port() -> Result<u16, String> {
         .map_err(|e| format!("не удалось найти свободный порт: {e}"))
 }
 
-/// Свои файлы в каталоге sing-box: «<12 шестнадцатеричных символов>.json|.log».
+/// Свои файлы в каталоге sing-box: «<12 шестнадцатеричных символов>.json».
 fn is_own_file(name: &str) -> bool {
     let Some((stem, ext)) = name.rsplit_once('.') else { return false };
-    matches!(ext, "json" | "log") && stem.len() == 12 && stem.bytes().all(|b| b.is_ascii_hexdigit())
+    ext == "json" && stem.len() == 12 && stem.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn safe_id(id: &str) -> bool {
@@ -141,7 +141,7 @@ impl SingBox {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let stem = name.rsplit_once('.').map(|x| x.0).unwrap_or("");
-            if !is_own_file(&name) || !name.ends_with(".json") || runs.contains_key(stem)
+            if !is_own_file(&name) || runs.contains_key(stem)
                 || !e.file_type().is_ok_and(|ty| ty.is_file()) {
                 continue;
             }
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn own_file_names() {
         for name in ["abc.json", "123.log", "deadbeef.json", "2026-01-01.log"] { assert!(!is_own_file(name)); }
-        assert!(is_own_file("a1b2c3d4e5f6.json") && is_own_file("a1b2c3d4e5f6.log"));
+        assert!(is_own_file("a1b2c3d4e5f6.json") && !is_own_file("a1b2c3d4e5f6.log"));
         assert!(!is_own_file("settings.json") && !is_own_file("notes.txt") && !is_own_file("a1b2.json.bak"));
     }
 

@@ -4,12 +4,11 @@ mod relay_support;
 
 use airoute_core::config::Config;
 use airoute_core::proxy::{parse_proxy, Proxy};
-use airoute_core::relay::{open_tunnel, Relay};
+use airoute_core::relay::open_tunnel;
 use airoute_core::vless::parse_vless;
 use relay_support::*;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -47,35 +46,6 @@ fn traffic_of_a_connection_broken_by_a_reset_is_still_counted() {
     let s = r.stats.snapshot();
     assert_eq!((s.log[0].up, s.log[0].down, s.total_up, s.total_down), (15, 5, 15, 5));
     assert_eq!(s.log[0].error, None, "обрыв туннеля по-прежнему не считается ошибкой");
-}
-
-/// C6: сохранение переключения и on_switch занимали рабочий поток tokio.
-#[test]
-fn switching_to_a_backup_does_not_block_the_async_worker() {
-    let _home = home();
-    save(vec![plain("dead", dead_port()), plain("good", echo_upstream())]);
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    rt.block_on(async {
-        let ticks: Arc<AtomicU32> = Default::default();
-        let during_switch: Arc<AtomicU32> = Default::default();
-        let (t, d) = (ticks.clone(), during_switch.clone());
-        let mut r = Relay::new(0, Arc::new(|_| {}));
-        r.on_switch = Some(Arc::new(move |_| {
-            let before = t.load(Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(300));
-            d.store(t.load(Ordering::SeqCst) - before, Ordering::SeqCst);
-        }));
-        let ticker = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                ticks.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        r.tunnel("x.test:1").await.unwrap();
-        ticker.abort();
-        assert!(during_switch.load(Ordering::SeqCst) >= 3, "пока шло переключение, другие задачи стояли");
-    });
-    assert_eq!(Config::load().unwrap().active, "good");
 }
 
 /// C7: заголовок без перевода строки накапливался в памяти без ограничения.
@@ -191,19 +161,16 @@ fn starting_vless_is_waited_for_instead_of_switching_to_a_backup() {
     assert_eq!(r.connect("x.test:1").1, OK_200);
     started.join().unwrap();
     assert_eq!(Config::load().unwrap().active, "v", "выбор пользователя не меняется");
-    assert!(r.switched.lock().unwrap().is_empty());
 }
 
-/// Ждать стоит только запуска: если sing-box отказал, запасной прокси нужен сразу, и выбор сохраняется, как раньше.
+/// Ждать стоит только запуска: если sing-box отказал, ошибка нужна сразу.
 #[test]
-fn vless_that_failed_to_start_is_replaced_by_a_backup_at_once() {
+fn vless_that_failed_to_start_is_not_waited_for() {
     let _home = home();
     save(vec![entry("v", VLESS), plain("backup", echo_upstream())]);
     let r = relay();
     r.vless_ports.mark_failed("v");
     let t = std::time::Instant::now();
-    assert_eq!(r.connect("x.test:1").1, OK_200);
+    assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("VLESS ещё не запущен (sing-box не стартовал)"));
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
-    assert_eq!(Config::load().unwrap().active, "backup");
-    assert!(r.logs.lock().unwrap().contains(&"Прокси v: VLESS ещё не запущен (sing-box не стартовал), пробую запасной".to_string()));
 }

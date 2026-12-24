@@ -8,11 +8,11 @@ mod server;
 mod streams;
 mod upstream;
 
-pub use gate::{Gate, GateState, Report, HOLD, TRAFFIC};
+pub use gate::{Gate, GateState, Report, TRAFFIC};
 pub use guard::stand_in;
 pub use local::{guard_serves, relay_alive, request_quit};
 pub(crate) use upstream::{probe_tunnel, tls};
-pub use upstream::{open_tunnel, Stream, RELAY_UA};
+pub use upstream::{open_tunnel, Stream};
 
 use crate::config::{config_path, Config, ProxyEntry};
 use crate::lock;
@@ -27,9 +27,8 @@ use upstream::TunnelError;
 
 pub type Callback = LogFn;
 
-/// Сколько ждать активный прокси и сколько — каждый запасной.
+/// Сколько ждать прокси.
 const PRIMARY_WAIT: Duration = Duration::from_secs(20);
-const BACKUP_WAIT: Duration = Duration::from_secs(12);
 
 /// Настройки и построенные по ним правила адресов: правила строятся раз на чтение файла, а не на каждое соединение.
 #[derive(Clone)]
@@ -56,12 +55,8 @@ pub struct Relay {
     config_path: Arc<PathBuf>,
     pub port: u16,
     log: Callback,
-    /// Вызывается с id прокси, когда релей сам переключился на запасной.
-    pub on_switch: Option<Callback>,
     /// Завершение проходит через владельца релея, чтобы вернуть настройки Windows.
     pub on_quit: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// Отдавать только PAC, а соединения не открывать: так работает сторож.
-    pac_only: bool,
     pub stats: Arc<crate::stats::Stats>,
     /// Локальные порты sing-box для прокси vless: id -> порт.
     pub vless_ports: Ports,
@@ -76,16 +71,14 @@ impl Relay {
             config_path: Arc::new(config_path()),
             port,
             log,
-            on_switch: None,
             on_quit: None,
-            pac_only: false,
             stats: Default::default(),
             vless_ports: Default::default(),
             gate: Default::default(),
         }
     }
 
-    /// Открывает туннель до target через активный прокси. Без связи при сбое идёт на запасные сама.
+    /// Открывает туннель до target через активный прокси.
     pub async fn tunnel(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), String> {
         self.dial(target).await.map_err(|e| e.to_string())
     }
@@ -93,68 +86,27 @@ impl Relay {
     /// То же, но с видом ошибки: от него зависит код ответа клиенту.
     async fn dial(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), TunnelError> {
         let cfg = self.config();
-        let mut order = cfg.upstream_order();
-        // со связью релей на запасной не переходит: его страна не проверена, а сбой одного сайта — не сбой прокси.
+        let Some(e) = cfg.active_proxy() else { return Err("Прокси ещё не сохранён".into()) };
+        // на запасной релей не переходит: его страна не проверена, а сбой одного сайта — не сбой прокси.
         // Переходит связь, спросив страну через сам запасной.
-        if self.gate.managed() {
-            order.truncate(1);
-        }
-        let mut last = TunnelError::from("Прокси ещё не сохранён");
-        for (i, e) in order.iter().enumerate() {
-            let wait = if i == 0 { PRIMARY_WAIT } else { BACKUP_WAIT };
-            let started = Instant::now();
-            if e.proxy.kind() == Kind::Vless {
-                self.vless_started(&e.id, wait).await;
-            }
-            match upstream::open(&e.proxy, &self.vless_ports, &e.id, target, wait.saturating_sub(started.elapsed())).await {
-                Ok(s) => {
-                    if i > 0 {
-                        self.switch_active(&order[0].id, &e.id).await;
-                    }
-                    return Ok((s, (*e).clone()));
-                }
-                Err(err) => {
-                    if i == 0 && order.len() > 1 {
-                        self.logf(format!("{}: {err}, пробую запасной", e.name));
-                    }
-                    last = err;
-                }
-            }
-        }
-        // без прокси проверять нечего
-        if !order.is_empty() {
-            self.gate.report(Report::Failure);
-        }
-        Err(last)
-    }
-
-    /// Ждёт, пока sing-box этого прокси запустится или откажет. Запуск — не сбой: переходить из-за него на запасной нельзя.
-    async fn vless_started(&self, id: &str, wait: Duration) {
         let started = Instant::now();
-        while self.vless_ports.starting(id) && started.elapsed() < wait {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        if e.proxy.kind() == Kind::Vless {
+            self.vless_started(&e.id).await;
+        }
+        match upstream::open(&e.proxy, &self.vless_ports, &e.id, target, PRIMARY_WAIT.saturating_sub(started.elapsed())).await {
+            Ok(s) => Ok((s, e.clone())),
+            Err(err) => {
+                self.gate.report(Report::Failure);
+                Err(err)
+            }
         }
     }
 
-    /// Сохранение и on_switch идут мимо рабочих потоков tokio: там DPAPI, запись на диск и настройки Windows.
-    async fn switch_active(&self, was: &str, id: &str) {
-        let (relay, was, id) = (self.clone(), was.to_string(), id.to_string());
-        // ошибка здесь — только паника в on_switch: туннель уже открыт, клиент должен его получить
-        let _ = tokio::task::spawn_blocking(move || relay.save_switch(&was, &id)).await;
-    }
-
-    /// Переключает активный прокси на запасной. Меняет только поле active и только если
-    /// за это время активный не сменили вручную и запасной всё ещё есть в списке.
-    fn save_switch(&self, was: &str, id: &str) {
-        match Config::update(|c| Ok(switch_target(c, was, id))) {
-            Ok((_, true)) => {
-                self.logf(format!("переключился на запасной прокси {id}"));
-                if let Some(cb) = &self.on_switch {
-                    cb(id.to_string());
-                }
-            }
-            Ok((_, false)) => {}
-            Err(e) => self.logf(format!("не удалось сохранить переключение на запасной прокси: {e}")),
+    /// Ждёт, пока sing-box этого прокси запустится или откажет. Запуск — не сбой.
+    async fn vless_started(&self, id: &str) {
+        let started = Instant::now();
+        while self.vless_ports.starting(id) && started.elapsed() < PRIMARY_WAIT {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -173,11 +125,6 @@ impl Relay {
 
     fn config(&self) -> Arc<Config> {
         self.loaded().cfg
-    }
-
-    /// Есть ли что использовать: сохранён хотя бы один прокси.
-    pub fn has_proxies(&self) -> bool {
-        !self.config().proxies.is_empty()
     }
 
     fn logf(&self, s: String) {
