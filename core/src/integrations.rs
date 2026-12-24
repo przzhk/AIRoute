@@ -135,6 +135,19 @@ pub struct JsonFieldStore {
     pub backup_dir: PathBuf,
 }
 
+/// Остались одни скобки: ни полей, ни комментариев.
+fn nothing_left(body: &str) -> bool {
+    body.trim_start_matches('\u{feff}').split_whitespace().collect::<String>() == "{}"
+}
+
+impl JsonFieldStore {
+    /// Был ли файл таким пустым и до AIRoute: тогда его и вернуть таким.
+    fn was_empty_object(&self, prefix: &str) -> bool {
+        let name = format!("{prefix}{}.before-airoute", self.path.file_name().unwrap_or_default().to_string_lossy());
+        std::fs::read_to_string(self.backup_dir.join(name)).is_ok_and(|text| nothing_left(&text))
+    }
+}
+
 impl Store for JsonFieldStore {
     fn ns(&self) -> String {
         self.ns.clone()
@@ -187,6 +200,13 @@ impl Store for JsonFieldStore {
         let prefix = if self.ns == "claude" { String::new() } else { format!("{}-", self.ns) };
         backup_once(&self.path, &self.backup_dir, &prefix)?;
         let body = if self.jsonc && self.parent.is_none() && !is_blank(&text) { edited(&self.path, &text, key, v, &m)? } else { pretty(&m)? };
+        if v.is_none() && nothing_left(&body) && !self.was_empty_object(&prefix) && !self.path.is_symlink() {
+            // файл завели мы, и кроме наших строк в нём ничего не было
+            return match std::fs::remove_file(&self.path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            };
+        }
         if holds(&self.path, body.as_bytes()) {
             return Ok(());
         }
@@ -562,7 +582,22 @@ mod tests {
         connect_claude(&store, &l, &claude, || true, false, 18765).unwrap();
         assert!(connect_codex(&codex, &codex, &l, || true, false, 18765).unwrap());
         assert!(!codex.join(".env").exists());
-        assert!(!std::fs::read_to_string(claude.join("settings.json")).unwrap().contains("18765"));
+        assert!(!claude.join("settings.json").exists(), "файл завели мы");
+    }
+
+    #[test]
+    fn an_empty_or_filled_file_of_the_person_stays() {
+        for (text, after) in [("{}\n", "{}\n"), ("{\"model\": \"opus\"}", "{\n  \"model\": \"opus\"\n}\n")] {
+            let home = tempfile::tempdir().unwrap();
+            let l = book(home.path());
+            let path = home.path().join("settings.json");
+            std::fs::write(&path, text).unwrap();
+            let store = JsonFieldStore { ns: "claude".into(), path: path.clone(), jsonc: false, parent: Some("env".into()), backup_dir: home.path().join("backups") };
+            sync_claude(&store, &l, true, 18765).unwrap();
+            assert!(std::fs::read_to_string(&path).unwrap().contains("18765"));
+            sync_claude(&store, &l, false, 18765).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+        }
     }
 
     #[test]
