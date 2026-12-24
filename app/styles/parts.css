@@ -1,8 +1,8 @@
 /* Флаг страны и список проверки: нужны на нескольких страницах */
 .flag{position:relative;flex:none;display:inline-block;border-radius:50%;overflow:hidden}
-.flag svg{position:absolute;height:100%;left:50%;transform:translateX(-50%)}
+.flag img{position:absolute;height:100%;left:50%;transform:translateX(-50%)}
 .flag.none{display:inline-grid;place-items:center;background:var(--raised);color:var(--soft)}
-.flag.none svg{position:static;transform:none;width:55%;height:55%}
+.flag.none svg{width:55%;height:55%}
 
 /* проверка */
 .checks li{display:grid;grid-template-columns:20px minmax(120px,170px) 1fr auto;gap:12px;align-items:center;padding:8px 0}

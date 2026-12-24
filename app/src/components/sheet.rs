@@ -6,28 +6,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use wasm_bindgen::prelude::*;
 use web_sys::Element;
 
-#[wasm_bindgen]
-extern "C" {
-    // прямоугольника элемента в наборе web-sys этого окна нет
-    type Placed;
-    type Rect;
-    #[wasm_bindgen(method, js_name = getBoundingClientRect)]
-    fn rect(this: &Placed) -> Rect;
-    #[wasm_bindgen(method, getter)]
-    fn left(this: &Rect) -> f64;
-    #[wasm_bindgen(method, getter)]
-    fn top(this: &Rect) -> f64;
-    #[wasm_bindgen(method, getter)]
-    fn width(this: &Rect) -> f64;
-    #[wasm_bindgen(method, getter)]
-    fn height(this: &Rect) -> f64;
-}
-
 /// Откуда нажали: окно выезжает чуть с той стороны. Вектор от середины экрана, ужатый до нескольких пикселей.
 fn origin(pressed: Option<Element>) -> (String, String) {
     let body = document().body().map(Element::from);
     let Some(el) = pressed.filter(|el| Some(el) != body.as_ref()) else { return ("0px".into(), "0px".into()) };
-    let r = el.unchecked_ref::<Placed>().rect();
+    let r = el.get_bounding_client_rect();
     let side = |size: Result<JsValue, JsValue>| size.ok().and_then(|v| v.as_f64()).unwrap_or_default();
     // половины округляются вверх, и «минус ноль» не получается
     let pull = |d: f64| format!("{}px", ((d * 0.14).clamp(-48.0, 48.0) + 0.5).floor());

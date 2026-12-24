@@ -12,7 +12,7 @@ serde-wasm-bindgen = "0.6"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Animation", "AnimationEffect", "ComputedEffectTiming", "DomTokenList", "HtmlImageElement", "MediaQueryList", "Storage", "DomRect", "MutationObserver", "MutationObserverInit", "ResizeObserver", "Performance"] }
+web-sys = { version = "0.3", features = ["Animation", "AnimationEffect", "ComputedEffectTiming", "DomTokenList", "HtmlImageElement", "MediaQueryList", "NodeList", "Storage", "DomRect", "MutationObserver", "MutationObserverInit", "ResizeObserver", "Performance"] }
 
 [features]
 # Программу изображает src/demo: для проверки вида в обычном браузере (trunk serve --features demo).

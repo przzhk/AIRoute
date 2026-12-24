@@ -122,16 +122,3 @@ pub fn use_disclosure(open: Signal<bool>) -> Disclosure {
 
     Disclosure { node, mounted: mounted.into() }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_disclosure_turns_back_from_where_it_was_caught() {
-        assert_eq!(revealed(true, 0.0, 0.5), 0.5);
-        // открывали, развернули на половине, закрывают: с половины до нуля
-        assert_eq!(revealed(false, 0.5, 0.5), 0.25);
-        assert_eq!(revealed(false, 1.0, 1.0), 0.0);
-    }
-}

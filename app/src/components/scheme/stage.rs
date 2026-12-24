@@ -11,17 +11,13 @@ use std::cell::RefCell;
 use std::f64::consts::PI;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
-use web_sys::{Animation, CssStyleDeclaration, Element, HtmlElement, SvgElement};
+use web_sys::{Animation, CssStyleDeclaration, Element, HtmlElement, NodeList, SvgElement};
 
 #[wasm_bindgen]
 extern "C" {
     // те же часы, по которым идут анимации
     #[wasm_bindgen(js_namespace = performance, js_name = now)]
     fn performance_now() -> f64;
-    // списка найденных элементов в наборе web-sys этого окна нет
-    type Root;
-    #[wasm_bindgen(method, js_name = querySelectorAll)]
-    fn query_all(this: &Root, selector: &str) -> JsValue;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,8 +93,9 @@ struct Part {
 }
 
 fn all(root: &Element, selector: &str) -> impl Iterator<Item = Element> + 'static {
-    let found = js_sys::Array::from(&root.unchecked_ref::<Root>().query_all(selector));
-    found.into_iter().filter_map(|el| el.dyn_into().ok())
+    let found = root.query_selector_all(selector).ok();
+    let count = found.as_ref().map_or(0, NodeList::length);
+    (0..count).filter_map(move |i| found.as_ref()?.item(i)?.dyn_into().ok())
 }
 
 fn distance_in(el: &Element, attr: &str) -> f64 {

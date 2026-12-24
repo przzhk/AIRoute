@@ -3,19 +3,7 @@
 use leptos::html::Div;
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
-use web_sys::Element;
-
-#[wasm_bindgen]
-extern "C" {
-    // в наборе web-sys этого окна наблюдателя размеров нет
-    type ResizeObserver;
-    #[wasm_bindgen(constructor)]
-    fn new(callback: &js_sys::Function) -> ResizeObserver;
-    #[wasm_bindgen(method)]
-    fn observe(this: &ResizeObserver, target: &Element);
-    #[wasm_bindgen(method)]
-    fn disconnect(this: &ResizeObserver);
-}
+use web_sys::ResizeObserver;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size {
@@ -39,7 +27,7 @@ pub fn use_size(node: NodeRef<Div>) -> ReadSignal<Option<Size>> {
         read();
         // наблюдатель зовут до отрисовки: новая раскладка встаёт в тот же кадр
         let callback = Closure::<dyn FnMut()>::new(read);
-        let observer = ResizeObserver::new(callback.as_ref().unchecked_ref());
+        let Ok(observer) = ResizeObserver::new(callback.as_ref().unchecked_ref()) else { return };
         observer.observe(&el);
         let held = StoredValue::new_local((observer, callback));
         on_cleanup(move || held.with_value(|(observer, _)| observer.disconnect()));

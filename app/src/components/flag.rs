@@ -39,10 +39,8 @@ pub fn Flag(#[prop(into)] code: Signal<String>, #[prop(into)] size: Signal<f64>)
     view! {
         <Show when=move || known.get() fallback=move || view! { <span class="flag none" style:width=px style:height=px><Ico icon=Icon::PROXY /></span> }>
             <span class="flag" style:width=px style:height=px>
-                // у рисунка только пропорции: без своих размеров он не заполняет кружок.
-                // Имя берётся из подсказки: alt вместе с ней читался бы дважды
-                <img src=move || file(&shown.get()) title=move || country_name(&shown.get()) draggable="false"
-                    style:position="absolute" style:height="100%" style:left="50%" style:transform="translateX(-50%)" />
+                // имя берётся из подсказки: alt вместе с ней читался бы дважды
+                <img src=move || file(&shown.get()) title=move || country_name(&shown.get()) draggable="false" />
             </span>
         </Show>
     }
