@@ -1,4 +1,4 @@
-/* Главный выключатель (components/PowerPill.tsx). По умолчанию для тёмной и светлой панели;
+/* Главный выключатель (components/power_pill.rs). По умолчанию для тёмной и светлой панели;
    на цветном поле переменные --pill-* меняет тот, кто его ставит. */
 .pill{--pill-off:var(--raised-2); --pill-on:var(--lime); --pill-thumb-off:#fff; --pill-thumb-on:var(--ink);
   position:relative;flex:none;width:92px;height:48px;border-radius:24px;background:var(--pill-off);

@@ -18,7 +18,7 @@
   --r-field:20px; --r-panel:20px; --r-ctl:10px; --r-tile:15px; --line-w:8px;
   --rail-w:64px; --rail-open:208px; --strip-h:44px; --gutter:16px;
 
-  /* движение (те же значения в lib/motion.ts) */
+  /* движение (те же значения в kit/motion.rs) */
   --ease-out:cubic-bezier(.23,1,.32,1);
   --ease-in-out:cubic-bezier(.77,0,.175,1);
   --t-press:140ms; --t-quick:160ms; --t-open:220ms; --t-close:160ms;
