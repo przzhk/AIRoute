@@ -29,11 +29,12 @@ fn main() {
         leptos::logging::error!("{text}");
         report_ui_error(&text);
     }));
-    #[cfg(feature = "demo")]
-    demo::install();
 
     let mini = window().location().hash().is_ok_and(|hash| hash == "#mini");
-    kit::dom::mark_root("window", if mini { "mini" } else { "main" });
+    let label = if mini { "mini" } else { "main" };
+    #[cfg(feature = "demo")]
+    demo::install(label);
+    kit::dom::mark_root("window", label);
     kit::dom::watch_visibility();
     let root = document().get_element_by_id("root").expect("в index.html есть #root").unchecked_into();
     mount_to(root, move || {

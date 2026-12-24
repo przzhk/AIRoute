@@ -11,10 +11,6 @@ extern "C" {
 }
 
 async fn window(action: &str) -> Result<(), String> {
-    #[cfg(feature = "demo")]
-    if crate::demo::active() {
-        return Ok(());
-    }
     call(&format!("plugin:window|{action}"), args([("label", LABEL.with(String::clone).into())])).await
 }
 
