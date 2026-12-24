@@ -13,7 +13,7 @@ Write-Host '  Скачиваю последнюю версию...'
 Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
 
 Write-Host '  Устанавливаю...'
-Get-Process -Name 'AIRoute','airoute' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process -Name 'AIRoute' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath $file -ArgumentList '/S' -Wait
 Remove-Item $file -ErrorAction SilentlyContinue
 
