@@ -2,7 +2,7 @@
 //! что записать и что сказать человеку; заслонка и заморозка следуют из состояния. Ни сети, ни часов, ни Windows.
 
 use super::country::{is_blocked, Verdict};
-use super::{backoff, EventKind, LinkPhase, LinkView};
+use super::{probe_pause, EventKind, LinkPhase, LinkView};
 use crate::relay::GateState;
 use std::collections::HashMap;
 
@@ -604,7 +604,7 @@ impl Machine {
     }
 
     fn pause(&mut self, attempt: u32) -> i64 {
-        let base = backoff(attempt).as_millis() as i64;
+        let base = probe_pause(attempt).as_millis() as i64;
         if self.jitter == 0 {
             return base;
         }

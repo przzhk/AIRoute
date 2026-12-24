@@ -120,7 +120,7 @@ fn loss_shuts_the_gate_freezes_and_retries_more_and_more_seldom() {
         assert!(events(&out).is_empty(), "в журнале одна запись");
         waits.push(r.wait());
     }
-    assert_eq!(waits, [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000, 30_000]);
+    assert_eq!(waits, [1_000, 2_000, 3_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000]);
     assert_eq!(told, ["Прокси не отвечает"]);
     assert_eq!(r.m.view().attempt, 9);
 
@@ -156,7 +156,8 @@ fn pauses_scatter_within_ten_percent() {
         waits.push(r.wait());
         r.next();
     }
-    assert!(waits[10..].iter().all(|w| (27_000..=33_000).contains(w)), "{waits:?}");
+    assert!(waits[10..26].iter().all(|w| (4_500..=5_500).contains(w)), "{waits:?}");
+    assert!(waits[26..].iter().all(|w| (13_500..=16_500).contains(w)), "дальше реже: {waits:?}");
     assert!(waits[10..].windows(2).any(|w| w[0] != w[1]), "{waits:?}");
 }
 
