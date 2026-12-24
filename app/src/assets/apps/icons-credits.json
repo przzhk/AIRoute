@@ -49,18 +49,6 @@
     "markUrl": "https://elevenlabs.io/"
   },
   {
-    "file": "gemini.svg",
-    "icon": "logos:google-gemini-icon",
-    "name": "Gemini",
-    "kind": "colour",
-    "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
-    "author": "Gil Barbara",
-    "licence": "CC0-1.0",
-    "url": "https://github.com/gilbarbara/logos",
-    "trademark": true,
-    "markUrl": "https://deepmind.google/technologies/gemini/"
-  },
-  {
     "file": "github-copilot.svg",
     "icon": "octicon:mark-github",
     "name": "GitHub Copilot",
@@ -133,18 +121,6 @@
     "url": "https://github.com/gilbarbara/logos",
     "trademark": true,
     "markUrl": "https://www.notion.so/"
-  },
-  {
-    "file": "openai-icon.svg",
-    "icon": "logos:openai-icon",
-    "name": "Openai",
-    "kind": "colour",
-    "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
-    "author": "Gil Barbara",
-    "licence": "CC0-1.0",
-    "url": "https://github.com/gilbarbara/logos",
-    "trademark": true,
-    "markUrl": "https://openai.com/"
   },
   {
     "file": "perplexity.svg",

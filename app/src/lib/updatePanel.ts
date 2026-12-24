@@ -2,7 +2,7 @@
 
 export type UpdateStep = "never" | "latest" | "checking" | "uncheckable" | "available" | "downloading" | "installing" | "failed";
 
-export type UpdateFacts = {
+type UpdateFacts = {
     /** Есть ли новая версия. */
     found: boolean;
     /** Нажали «Обновить», и программа ещё не ответила. */

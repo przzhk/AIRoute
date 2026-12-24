@@ -14,7 +14,7 @@ type Props = {
     chosen: boolean;
     bytes: number;
     icon?: string;
-    size?: number;
+    size: number;
     /** Что ещё стоит сказать в свёрнутой строке. */
     note?: ReactNode;
     /** Программы нет на этом компьютере. */
@@ -25,7 +25,7 @@ type Props = {
 };
 
 /** Строка списка: значок, название, куда идёт, сколько прошло и переключатель. Всё остальное внутри. */
-export function DestRow({ dest, verdict: v, chosen, bytes, icon, size = 40, note, absent, open, children }: Props) {
+export function DestRow({ dest, verdict: v, chosen, bytes, icon, size, note, absent, open, children }: Props) {
     const lead = (
         <span className={absent ? "dest-ico absent" : "dest-ico"}>
             <AppIcon id={dest.id} icon={icon} size={size} />

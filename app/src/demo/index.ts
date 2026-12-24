@@ -50,7 +50,6 @@ export function installDemo() {
 
     const setOption = (name: keyof Options, value: unknown): Result => {
         if (name === "togglePower") { power(!state.on); return result(); }
-        if (name === "systemPAC") { power(!!value); return result(); }
         if (name === "protect" || name === "freeze") {
             next({ guard: { ...state.guard, [name]: value } });
             return result(withPhase(state, state.link.phase, Date.now()));
@@ -110,7 +109,7 @@ export function installDemo() {
         parse_proxy_cmd: (a) => {
             const m = /^(?:(\w+):\/\/)?(?:[^@]*@)?([^/?#]+)/.exec(a.raw.trim());
             if (!m || !m[2].includes(":")) throw "Не получается разобрать адрес прокси";
-            return { scheme: m[1] ?? "socks5", display: m[2] };
+            return { display: m[2] };
         },
         add_proxy: (a) => {
             const id = `p${state.proxies.length + 1}`;
@@ -142,7 +141,6 @@ export function installDemo() {
             const ids = (a as { ids: string[] }).ids;
             state = { ...state, apps: state.apps.map((x) => (ids.includes(x.id) ? { ...x, running: false } : x)) };
             send();
-            return "Программы закрыты";
         },
         release_frozen: () => result({ guard: { ...state.guard, released: true, frozen: [] } }),
         install_tool: (a) => install(a.tool),

@@ -1,8 +1,8 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
-    /** primary — главное действие (лайм), ink — кнопка на цветном поле, ghost — без подложки. */
-    variant?: "default" | "primary" | "danger" | "ghost" | "ink";
+    /** primary — главное действие (лайм), ghost — без подложки. */
+    variant?: "default" | "primary" | "danger" | "ghost";
     size?: "s" | "m" | "l";
     /** Идёт работа: вместо надписи крутится кольцо, ширина не меняется, повторно нажать нельзя. */
     busy?: boolean;

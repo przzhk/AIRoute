@@ -23,7 +23,6 @@ h1:focus-visible{outline:none}
 .mark{width:34px;height:34px;flex:none;fill:none;stroke-width:5;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 .mark-go{stroke:var(--mark-go,var(--lime))}
 circle.mark-go{fill:var(--mark-go,var(--lime));stroke-width:2}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
 /* окно скрыто: всё, что движется, стоит (lib/visibility.ts) */
 :root[data-hidden] *,:root[data-hidden] *::before,:root[data-hidden] *::after{animation-play-state:paused!important}

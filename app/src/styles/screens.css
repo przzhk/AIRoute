@@ -73,7 +73,6 @@
 .upd:is([data-look=new],[data-look=warn]) .run i{background:var(--ink)}
 @keyframes upd-run{from{transform:translateX(0);opacity:0}15%,85%{opacity:1}to{transform:translateX(100%);opacity:0}}
 /* обрыв: от линии остаются два конца */
-.upd-track[data-broken]{background:linear-gradient(90deg,var(--wire) calc(50% - 14px),transparent 0 calc(50% + 14px),var(--wire) 0)}
 .upd[data-step=uncheckable] .upd-track[data-broken]{background:linear-gradient(90deg,var(--warn) calc(50% - 14px),transparent 0 calc(50% + 14px),var(--warn) 0)}
 .upd[data-step=failed] .upd-track[data-broken]{background:linear-gradient(90deg,var(--ink) calc(50% - 14px),transparent 0 calc(50% + 14px),var(--ink) 0)}
 .upd-map .btn{margin-left:14px}

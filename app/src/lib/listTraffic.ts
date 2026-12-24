@@ -1,7 +1,7 @@
 // Чей это сайт и сколько через него прошло. Без DOM: проверяется тестами.
 import type { HostStat } from "../ipc/types";
 
-export type AddressList = { key: string; domains: string[] };
+type AddressList = { key: string; domains: string[] };
 
 /** Адрес из списка покрывает себя и все поддомены. */
 export const covers = (domain: string, host: string) => host === domain || host.endsWith(`.${domain}`);

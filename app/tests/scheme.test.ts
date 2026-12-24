@@ -1,8 +1,8 @@
 // Схема линий: где что стоит, как идёт одно общее время и что написано в каждой фазе.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { layout, length, rounded } from "../src/components/scheme/geometry.ts";
-import { arrived, at, fraction, plan, samples } from "../src/components/scheme/scene.ts";
+import { layout, rounded } from "../src/components/scheme/geometry.ts";
+import { arrived, at, plan, samples } from "../src/components/scheme/scene.ts";
 import { exposed, stations } from "../src/components/scheme/stations.ts";
 import { accusative, explain, type Facts, stateWord } from "../src/components/scheme/words.ts";
 import { chartGeometry } from "../src/components/chartGeometry.ts";
@@ -20,7 +20,6 @@ test("станции не наезжают друг на друга и на кр
             if (i) assert.ok(b.y - l.branches[i - 1].y >= l.tile + 2 * l.ring + 2, `между станциями есть зазор ${w}x${h} n=${n}`);
             assert.deepEqual(b.points[0], [l.forkX, l.base]);
             assert.deepEqual(b.points.at(-1), [l.tileX - 2, b.y]);
-            assert.equal(b.len, length(b.points));
         });
         // по порядку слева направо: компьютер, выключатель, преграда, прокси, развилка, станции
         assert.ok(l.pcX + l.pcSize / 2 < l.swX - 46);
@@ -72,17 +71,15 @@ test("опасность быстрая, восстановление мягче
     assert.equal(plan(cut, on).kind, "recover");
     assert.ok(plan(cut, on).duration > 200);
     assert.equal(plan(on, on).duration, 0);
-    assert.equal(fraction(450, 400, 100), 0.5);
-    assert.equal(fraction(0, 400, 100), 0);
     assert.equal(arrived(1000, 500), 1);
     assert.equal(arrived(464, 500), 0);
 });
 
 const group = (id: string, ...domains: string[]) => ({ id, name: id, hint: "", domains });
-const app = (id: "claude" | "chatgpt" | "antigravity" | "cursor", name: string, running: boolean) => ({ id, name, running, routed: true });
+const app = (id: "claude" | "chatgpt" | "antigravity" | "cursor", name: string, running: boolean) => ({ id, name, running });
 const state = (patch: Partial<State> = {}) => ({
     on: true,
-    link: { phase: "online", since: 0, reason: "", attempt: 0, nextTryAt: null, onBackup: false },
+    link: { phase: "online", since: 0, reason: "", nextTryAt: null, onBackup: false },
     guard: { protect: true, freeze: true, released: false, frozen: [] },
     groups: [group("claude", "claude.ai"), group("openai", "chatgpt.com"), group("antigravity", "antigravity.google"), group("other", "perplexity.ai")],
     groupsOn: { claude: true, openai: true, antigravity: false },
@@ -113,7 +110,7 @@ test("на схеме только установленные или включ�
 });
 
 test("замороженная программа и предупреждение перед выключением", () => {
-    const st = state({ guard: { protect: true, freeze: true, released: false, frozen: [{ id: "claude", name: "Claude", processes: 3, since: 0 }] } });
+    const st = state({ guard: { protect: true, freeze: true, released: false, frozen: [{ id: "claude", name: "Claude", processes: 3 }] } });
     assert.deepEqual([stations(st, {})[0].frozen, stations(st, {})[0].status], [true, "Заморожен"]);
     assert.deepEqual(exposed(st), ["Claude"]);
     assert.deepEqual(exposed(state({ on: false })), []);

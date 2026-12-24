@@ -1,7 +1,7 @@
 // Слова о маршруте: что идёт через прокси, что нет и почему. Без DOM: проверяется тестами.
 import type { LinkPhase, Route } from "../ipc/types";
 
-export type Tone = "good" | "warn" | "danger" | "idle" | "frost";
+type Tone = "good" | "warn" | "danger" | "idle" | "frost";
 export type Verdict = { tone: Tone; word: string; why?: string };
 
 type Facts = {
@@ -34,7 +34,7 @@ export function verdict({ on, chosen, phase, frozen, running, protect = true }: 
     }
 }
 
-export type Answer = { tone: Tone; title: string; text: string; /** Предложить добавить в свои адреса. */ addable: boolean };
+type Answer = { tone: Tone; title: string; text: string; /** Предложить добавить в свои адреса. */ addable: boolean };
 
 type Where = {
     on: boolean;

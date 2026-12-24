@@ -6,7 +6,7 @@ import { on } from "../ipc/events";
 import type { Events } from "../ipc/types";
 import { errText } from "../lib/format";
 
-export type Update = {
+type Update = {
     found: Events["update"] | null;
     percent: number | null;
     /** Нажали «Обновить»; при удаче программа перезапустится, не ответив. */

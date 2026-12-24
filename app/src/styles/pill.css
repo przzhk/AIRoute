@@ -8,10 +8,5 @@
 .pill[aria-checked=true]{background:var(--pill-on)}
 .pill[aria-checked=true] i{transform:translateX(44px);background:var(--pill-thumb-on)}
 .pill:active:not(:disabled){transform:scale(.97)}
-.pill:disabled{opacity:.45}
 .pill:focus-visible{outline-offset:4px}
-.pill.l{width:152px;height:80px;border-radius:40px}
-.pill.l i{left:8px;top:8px;width:64px;height:64px;border-radius:32px}
-.pill.l[aria-checked=true] i{transform:translateX(72px)}
-:root[data-theme="light"] .pill{--pill-off:var(--rest-line)}
 @media (prefers-reduced-motion:reduce){ .pill i{transition-property:background-color} .pill:active:not(:disabled){transform:none} }

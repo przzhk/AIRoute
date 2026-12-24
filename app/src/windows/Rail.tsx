@@ -93,7 +93,7 @@ export function Rail({ tab, go, open, toggle, update, instant }: Props) {
             {update && open && <button type="button" className="rail-update" onClick={(e) => go("settings", e.detail > 0)}>Есть версия {update}</button>}
             {item(SECTIONS.length - 1)}
             <Tooltip label="Развернуть меню" disabled={open}>
-                <button type="button" className="rail-item rail-toggle" aria-label={open ? "Свернуть меню" : "Развернуть меню"} aria-expanded={open} onClick={toggle}>
+                <button type="button" className="rail-item" aria-label={open ? "Свернуть меню" : "Развернуть меню"} aria-expanded={open} onClick={toggle}>
                     <Ico d={open ? I.panelClose : I.panelOpen} />
                     <span className="rail-label">Свернуть</span>
                 </button>
