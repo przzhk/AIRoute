@@ -9,12 +9,6 @@ export const isRouted = (st: State, option: RouteOption) =>
 
 export const isInstalled = (a: AppView, installed: Record<string, boolean>) => a.running || installed[a.id] !== false;
 
-export function appStatus(a: AppView, installed: Record<string, boolean>): [string, string] {
-    if (!isInstalled(a, installed)) return ["st-idle", "не установлена"];
-    if (!a.running) return ["st-idle", "не запущена"];
-    return a.routed ? ["st-on", "через прокси"] : ["st-direct", "напрямую"];
-}
-
 /** «Ещё сервисы»: всё, что выбирается помимо программ. Cursor — программа и стоит в их списке. */
 export const otherServices = (st: State) => [
     ...st.groups.filter((g) => g.id === "other").map((g) => ({ ...g, key: `group:${g.id}` as const })),

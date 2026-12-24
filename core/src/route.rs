@@ -3,7 +3,10 @@
 
 use crate::config::{normalize_domain, Config};
 use crate::hosts::{Group, GROUPS, PRESETS};
+use crate::proxy::looks_like_host;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -25,10 +28,7 @@ pub struct Rules {
 
 impl Rules {
     pub fn new(c: &Config) -> Rules {
-        let on = |flags: &BTreeMap<String, bool>, g: &Group| flags.get(g.id) == Some(&true);
-        let groups = GROUPS.iter().filter(|g| on(&c.groups, g));
-        let presets = PRESETS.iter().filter(|g| on(&c.presets, g));
-        Rules::build(&groups.chain(presets).collect::<Vec<_>>(), &c.extra_domains)
+        Rules::build(&enabled(c), &c.extra_domains)
     }
 
     /// `groups` — только включённые, `own` — свои адреса как их ввели.
@@ -49,15 +49,20 @@ impl Rules {
 
     /// Что делать с адресом без порта и скобок (см. `host_of`). None — записи нет.
     pub fn of(&self, host: &str) -> Option<Route> {
+        self.entry(host).map(|(_, route)| route)
+    }
+
+    /// Решающая запись: сам адрес или ближайший из родительских, и что с ним делать.
+    fn entry(&self, host: &str) -> Option<(String, Route)> {
         let host = host.strip_suffix('.').unwrap_or(host).to_lowercase();
         let mut name = host.as_str();
         loop {
             let shared = self.shared.get(name).copied();
             if shared != Some(Route::Block) && self.relay_only.contains(name) {
-                return Some(Route::BlockInRelay);
+                return Some((name.into(), Route::BlockInRelay));
             }
-            if shared.is_some() {
-                return shared;
+            if let Some(route) = shared {
+                return Some((name.into(), route));
             }
             name = name.split_once('.')?.1;
         }
@@ -67,6 +72,61 @@ impl Rules {
     pub fn proxied(&self) -> Vec<String> {
         self.shared.iter().filter(|(_, route)| **route == Route::Proxy).map(|(host, _)| host.clone()).collect()
     }
+}
+
+/// Включённые наборы адресов: сначала основные группы, потом готовые наборы.
+fn enabled(c: &Config) -> Vec<&'static Group> {
+    let on = |flags: &BTreeMap<String, bool>, g: &Group| flags.get(g.id) == Some(&true);
+    let groups = GROUPS.iter().filter(|g| on(&c.groups, g));
+    groups.chain(PRESETS.iter().filter(|g| on(&c.presets, g))).collect()
+}
+
+/// Ответ окну на «куда пойдёт этот адрес».
+#[derive(Debug, PartialEq, Serialize)]
+pub struct RouteOf {
+    pub host: String,
+    /// "proxy", "blocked" или "direct".
+    pub route: &'static str,
+    /// Набор, чья запись решила. None — свой адрес или адреса нет ни в одном включённом наборе.
+    pub group: Option<&'static str>,
+}
+
+/// Куда пойдёт адрес, когда AIRoute включён: по тем же правилам, что у PAC и релея. Адрес — как его вводят
+/// или копируют из строки браузера.
+pub fn route_of(c: &Config, address: &str) -> Result<RouteOf, String> {
+    let host = typed_host(address).ok_or("Это не похоже на адрес. Введите, например, claude.ai.")?;
+    let own: Vec<String> = c.extra_domains.iter().filter_map(|d| normalize_domain(d)).collect();
+    let decided = Rules::new(c).entry(&host);
+    let group = decided.as_ref().filter(|(name, _)| !own.contains(name)).and_then(|(name, route)| {
+        let holds = |g: &&&Group| {
+            let list = match route {
+                Route::Proxy => g.domains,
+                Route::Block => g.blocked,
+                Route::BlockInRelay => g.blocked_in_relay,
+            };
+            list.contains(&name.as_str())
+        };
+        enabled(c).iter().find(holds).map(|g| g.id)
+    });
+    let route = match decided {
+        Some((_, Route::Proxy)) => "proxy",
+        Some((_, Route::Block | Route::BlockInRelay)) => "blocked",
+        None => "direct",
+    };
+    Ok(RouteOf { host, route, group })
+}
+
+/// Имя сайта так, как его увидит PAC: без протокола, порта и пути, строчными буквами, национальные домены — в punycode.
+fn typed_host(address: &str) -> Option<String> {
+    let text = address.trim();
+    if let Ok(ip) = text.trim_matches(|c| c == '[' || c == ']').parse::<IpAddr>() {
+        return Some(ip.to_string());
+    }
+    let text = text.strip_prefix("*.").unwrap_or(text);
+    let url = if text.contains("://") { text.to_string() } else { format!("http://{text}") };
+    let url = url::Url::parse(&url).ok()?;
+    let host = url.host_str()?.trim_matches(|c| c == '[' || c == ']').trim_matches('.');
+    looks_like_host(host).then(|| host.to_string())
 }
 
 /// Адрес равен `parent` или лежит под ним.
@@ -150,6 +210,66 @@ mod tests {
             assert!(build_pac(&r, 1).contains(r#""quiet.example":1"#));
             let own = Rules::build(&groups, &["same.example".into(), "quiet.example".into()]);
             assert_eq!((own.of("same.example"), own.of("quiet.example")), (Some(Route::Proxy), Some(Route::Proxy)));
+        }
+    }
+
+    fn settings() -> Config {
+        let mut c = Config { extra_domains: vec!["Example.com".into(), "api.claude.ai".into(), "пример.рф".into()], ..Config::default() };
+        c.groups.insert("openai".into(), false);
+        c.presets.insert("perplexity".into(), true);
+        c
+    }
+
+    #[test]
+    fn route_of_an_address_as_typed() {
+        let c = settings();
+        for (typed, host, route, group) in [
+            ("claude.ai", "claude.ai", "proxy", Some("claude")),
+            ("  HTTPS://Claude.AI:443/chat?x=1 ", "claude.ai", "proxy", Some("claude")),
+            ("user:pass@docs.claude.ai.", "docs.claude.ai", "proxy", Some("claude")),
+            ("*.perplexity.ai", "perplexity.ai", "proxy", Some("perplexity")),
+            ("api.claude.ai", "api.claude.ai", "proxy", None),
+            ("a.example.com/path", "a.example.com", "proxy", None),
+            ("a.claude.ai", "a.claude.ai", "blocked", Some("claude")),
+            ("http-intake.logs.us5.datadoghq.com", "http-intake.logs.us5.datadoghq.com", "blocked", Some("claude")),
+            ("chatgpt.com", "chatgpt.com", "direct", None),
+            ("ya.ru", "ya.ru", "direct", None),
+            ("localhost:8080", "localhost", "direct", None),
+            ("127.0.0.1", "127.0.0.1", "direct", None),
+            ("[::1]:80", "::1", "direct", None),
+            ("::1", "::1", "direct", None),
+        ] {
+            assert_eq!(route_of(&c, typed), Ok(RouteOf { host: host.into(), route, group }), "{typed}");
+        }
+        for typed in ["", "  ", "claude", "два слова", "https://", "a b.com", "http://[zz]/"] {
+            assert!(route_of(&c, typed).is_err(), "{typed}");
+        }
+        assert_eq!(route_of(&c, "пример.рф").unwrap().host, "xn--e1afmkfd.xn--p1ai");
+    }
+
+    /// Ответ совпадает с тем, что делают PAC (есть ли адрес в таблице) и релей (отклоняет ли он его).
+    #[test]
+    fn route_of_agrees_with_pac_and_relay_for_every_listed_address() {
+        let mut c = Config::default();
+        c.presets.insert("cursor".into(), true);
+        let rules = Rules::new(&c);
+        let pac = build_pac(&rules, 1);
+        for g in enabled(&c) {
+            for &name in g.domains.iter().chain(g.blocked).chain(g.blocked_in_relay) {
+                for host in [name.to_string(), format!("zz.{name}")] {
+                    let answer = route_of(&c, &host).unwrap();
+                    let blocked = matches!(rules.of(&host), Some(Route::Block | Route::BlockInRelay));
+                    assert_eq!(answer.route == "blocked", blocked, "{host}");
+                    assert_eq!(answer.route == "proxy", !blocked && rules.of(&host) == Some(Route::Proxy), "{host}");
+                    if answer.route == "proxy" {
+                        assert!(answer.group.is_some(), "{host}");
+                        let listed = host.split('.').enumerate().any(|(i, _)| {
+                            pac.contains(&format!("\"{}\":1", host.split('.').skip(i).collect::<Vec<_>>().join(".")))
+                        });
+                        assert!(listed, "{host}");
+                    }
+                }
+            }
         }
     }
 

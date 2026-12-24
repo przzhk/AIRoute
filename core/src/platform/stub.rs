@@ -67,6 +67,9 @@ pub(crate) fn env_batch() -> EnvBatch {
     EnvBatch
 }
 pub(crate) fn flush_env_notify(_max: Duration) {}
+pub fn close_app(_id: &str) -> Result<(), String> {
+    Ok(())
+}
 pub fn restart_app(_id: &str) -> Result<String, String> {
     Ok("перезапуск есть только в Windows".into())
 }
@@ -76,8 +79,29 @@ pub fn running_apps() -> std::collections::HashSet<&'static str> {
 pub fn wait_own_copies(_wait: Duration) -> bool {
     true
 }
+pub fn wait_copies(_exe: &std::path::Path, _wait: Duration) -> bool {
+    true
+}
 pub fn on_session_end(_f: impl Fn() + Send + Sync + 'static) {}
+pub fn watch_signals(_f: impl Fn(super::Signal) + Send + Sync + 'static) {}
+pub fn ai_running() -> bool {
+    false
+}
 pub fn open_path(_p: &std::path::Path) {}
+pub fn hide_console(_command: &mut std::process::Command) {}
+pub fn file_signer(_path: &std::path::Path) -> Result<String, String> {
+    Err("подписи проверяются только в Windows".into())
+}
+pub fn free_space(_dir: &std::path::Path) -> Option<u64> {
+    None
+}
+pub fn kill_tree(_pid: u32) {}
+pub fn machine_path() -> String {
+    String::new()
+}
+pub fn process_images(_wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    Vec::new()
+}
 pub fn replace_file(new: &std::path::Path, old: &std::path::Path) -> std::io::Result<()> {
     if let Ok(m) = std::fs::metadata(old) {
         std::fs::set_permissions(new, m.permissions())?;

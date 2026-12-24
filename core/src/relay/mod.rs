@@ -1,14 +1,17 @@
 //! Локальный релей: HTTP-прокси на 127.0.0.1 без пароля, который передаёт
 //! соединения вышестоящему прокси с логином и паролем и отдаёт /proxy.pac.
 
+mod gate;
 mod guard;
 mod local;
 mod server;
 mod streams;
 mod upstream;
 
+pub use gate::{Gate, GateState, Report, HOLD, TRAFFIC};
 pub use guard::stand_in;
 pub use local::{guard_serves, relay_alive, request_quit};
+pub(crate) use upstream::{probe_tunnel, tls};
 pub use upstream::{open_tunnel, Stream, RELAY_UA};
 
 use crate::config::{config_path, Config, ProxyEntry};
@@ -62,6 +65,8 @@ pub struct Relay {
     pub stats: Arc<crate::stats::Stats>,
     /// Локальные порты sing-box для прокси vless: id -> порт.
     pub vless_ports: Ports,
+    /// Пускать ли соединения с сервисами ИИ. Без связи заслонка всегда открыта.
+    pub gate: Arc<Gate>,
 }
 
 impl Relay {
@@ -76,10 +81,11 @@ impl Relay {
             pac_only: false,
             stats: Default::default(),
             vless_ports: Default::default(),
+            gate: Default::default(),
         }
     }
 
-    /// Открывает туннель до target через активный прокси, а при сбое — через запасные.
+    /// Открывает туннель до target через активный прокси. Без связи при сбое идёт на запасные сама.
     pub async fn tunnel(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), String> {
         self.dial(target).await.map_err(|e| e.to_string())
     }
@@ -87,7 +93,12 @@ impl Relay {
     /// То же, но с видом ошибки: от него зависит код ответа клиенту.
     async fn dial(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), TunnelError> {
         let cfg = self.config();
-        let order = cfg.upstream_order();
+        let mut order = cfg.upstream_order();
+        // со связью релей на запасной не переходит: его страна не проверена, а сбой одного сайта — не сбой прокси.
+        // Переходит связь, спросив страну через сам запасной.
+        if self.gate.managed() {
+            order.truncate(1);
+        }
         let mut last = TunnelError::from("Прокси ещё не сохранён");
         for (i, e) in order.iter().enumerate() {
             let wait = if i == 0 { PRIMARY_WAIT } else { BACKUP_WAIT };
@@ -109,6 +120,10 @@ impl Relay {
                     last = err;
                 }
             }
+        }
+        // без прокси проверять нечего
+        if !order.is_empty() {
+            self.gate.report(Report::Failure);
         }
         Err(last)
     }
@@ -171,12 +186,18 @@ impl Relay {
 }
 
 /// Решает, можно ли переключиться на запасной прокси, и переключает в переданной копии настроек.
+/// Выбранный человеком прокси запоминается, чтобы программа вернулась на него, когда он оживёт.
 pub fn switch_target(c: &mut Config, was: &str, id: &str) -> bool {
     let current = c.active_proxy().map(|e| e.id.clone()).unwrap_or_default();
     if current != was || current == id || !c.proxies.iter().any(|e| e.id == id) {
         return false;
     }
     c.active = id.to_string();
+    if c.home_proxy.is_empty() {
+        c.home_proxy = current;
+    } else if c.home_proxy == id {
+        c.home_proxy.clear();
+    }
     true
 }
 

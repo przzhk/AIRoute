@@ -1,13 +1,17 @@
 //! Состояние для окна и трея: что читается из системы и что из этого получается.
 
 use crate::state::{apply_guard, lock, load, next_revision, track_on, AppState, RelayState};
-use crate::tray;
+use crate::{tray, updater};
 use airoute_core::config::{self, Config, ProxyEntry};
 use airoute_core::hosts::{Group, GROUPS, PRESETS};
+use airoute_core::link::{FrozenView, LinkView};
 use airoute_core::platform::{self, APPS};
+use airoute_core::tools::{self, Places, Tool};
+use airoute_core::integrations;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt as _;
 
@@ -29,6 +33,30 @@ pub(crate) struct AppView {
     routed: bool,
 }
 
+/// Защита от выхода в сеть мимо прокси.
+#[derive(Clone, Serialize)]
+pub(crate) struct GuardView {
+    protect: bool,
+    freeze: bool,
+    released: bool,
+    frozen: Vec<FrozenView>,
+}
+
+/// Инструмент для терминала, который идёт вместе с программой.
+#[derive(Clone, Copy, Default, Serialize)]
+pub(crate) struct ToolView {
+    pub(crate) installed: bool,
+    pub(crate) connected: bool,
+    pub(crate) running: bool,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ToolsView {
+    pub(crate) claude_code: ToolView,
+    pub(crate) codex_cli: ToolView,
+}
+
 /// Всё состояние окна. Ключи и типы читает app/src/ipc/types.ts.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,10 +74,6 @@ pub(crate) struct StateView {
     #[serde(rename = "systemPACNow")]
     system_pac_now: bool,
     pub(crate) revision: u64,
-    claude_code: bool,
-    #[serde(rename = "codexCLI")]
-    codex_cli: bool,
-    codex_installed: bool,
     antigravity: bool,
     antigravity_installed: bool,
     env_vars: bool,
@@ -57,7 +81,8 @@ pub(crate) struct StateView {
     auto_check_min: u32,
     notify: bool,
     theme: String,
-    update_url: String,
+    /// Когда последний раз проверяли обновления (мс с 1970).
+    last_update_check: Option<i64>,
     setup_done: bool,
     groups: &'static [Group],
     groups_on: BTreeMap<String, bool>,
@@ -71,6 +96,9 @@ pub(crate) struct StateView {
     version: &'static str,
     on_since: i64,
     config_dir: PathBuf,
+    link: LinkView,
+    guard: GuardView,
+    tools: ToolsView,
 }
 
 /// Всё, что нужно для состояния окна помимо самой конфигурации.
@@ -79,13 +107,17 @@ pub(crate) struct StateFacts {
     pub(crate) listener_running: bool,
     pub(crate) pac: bool,
     pub(crate) running: HashSet<&'static str>,
-    pub(crate) codex_installed: bool,
     pub(crate) antigravity_installed: bool,
     pub(crate) autostart: bool,
     pub(crate) revision: u64,
     pub(crate) country: String,
     pub(crate) ip: String,
     pub(crate) config_dir: PathBuf,
+    pub(crate) link: LinkView,
+    pub(crate) frozen: Vec<FrozenView>,
+    pub(crate) released: bool,
+    pub(crate) tools: ToolsView,
+    pub(crate) last_update_check: Option<i64>,
 }
 
 impl StateView {
@@ -104,9 +136,6 @@ impl StateView {
             system_pac: c.system_pac,
             system_pac_now: f.pac,
             revision: f.revision,
-            claude_code: c.claude_code,
-            codex_cli: c.codex_cli,
-            codex_installed: f.codex_installed,
             antigravity: c.antigravity,
             antigravity_installed: f.antigravity_installed,
             env_vars: c.env_vars,
@@ -114,7 +143,7 @@ impl StateView {
             auto_check_min: c.auto_check_min,
             notify: c.notify,
             theme: c.theme.clone(),
-            update_url: c.update_url.clone(),
+            last_update_check: f.last_update_check,
             setup_done: c.setup_done,
             groups: GROUPS,
             groups_on: c.groups.clone(),
@@ -128,8 +157,21 @@ impl StateView {
             version: env!("CARGO_PKG_VERSION"),
             on_since: on_since(on),
             config_dir: f.config_dir,
+            link: f.link,
+            guard: GuardView { protect: c.protect, freeze: c.freeze, released: f.released, frozen: f.frozen },
+            tools: f.tools,
         }
     }
+}
+
+/// Claude Code и Codex CLI: стоят ли, прописан ли им релей, запущены ли.
+fn tools_view(c: &Config) -> ToolsView {
+    let places = Places::system();
+    let view = |tool, connected: fn(u16) -> bool| {
+        let installed = tools::find(tool, &places).is_some();
+        ToolView { installed, connected: installed && connected(c.relay_port), running: tools::running(tool) }
+    };
+    ToolsView { claude_code: view(Tool::ClaudeCode, integrations::claude_connected), codex_cli: view(Tool::CodexCli, integrations::codex_connected) }
 }
 
 /// Название прокси в окне и в трее: заданное пользователем или адрес.
@@ -153,7 +195,7 @@ fn proxy_view(c: &Config, e: &ProxyEntry) -> ProxyView {
 }
 
 /// Какой набор адресов отвечает за программу и где он лежит: среди готовых наборов (true) или основных.
-fn app_group(id: &str) -> (&'static str, bool) {
+pub(crate) fn app_group(id: &str) -> (&'static str, bool) {
     match id {
         "claude" => ("claude", false),
         "chatgpt" => ("openai", false),
@@ -200,13 +242,17 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> StateView {
         listener_running: st.listener_running(),
         pac: platform::pac_active(c.relay_port),
         running: platform::running_apps(),
-        codex_installed: airoute_core::integrations::find_real_codex().is_some(),
-        antigravity_installed: airoute_core::integrations::antigravity_installed(),
+        antigravity_installed: integrations::antigravity_installed(),
         autostart: app.autolaunch().is_enabled().unwrap_or(c.autostart),
         revision: next_revision(),
         country: lock(&st.country).clone(),
         ip: lock(&st.ip).clone(),
         config_dir: config::app_dir(),
+        link: lock(&st.link).clone(),
+        frozen: lock(&st.frozen).clone(),
+        released: st.released.load(Ordering::SeqCst),
+        tools: tools_view(c),
+        last_update_check: updater::last_check(),
     };
     StateView::build(c, facts, track_on)
 }
@@ -215,7 +261,7 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> StateView {
 pub(crate) fn publish_state(app: &AppHandle, c: &Config) -> StateView {
     let s = state_view(app, c);
     let _ = app.emit("state", &s);
-    tray::post(app, tray::tray_model(c, s.on), s.revision);
+    tray::post(app, tray::tray_model(c, s.on, s.link.phase, !s.guard.frozen.is_empty()), s.revision);
     s
 }
 
@@ -236,6 +282,7 @@ pub(crate) async fn push_state_off_worker(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airoute_core::link::LinkPhase;
     use airoute_core::proxy::Proxy;
     use serde_json::{json, Value};
 
@@ -249,13 +296,17 @@ mod tests {
             listener_running: true,
             pac: true,
             running: ["claude", "cursor"].into(),
-            codex_installed: true,
             antigravity_installed: false,
             autostart: true,
             revision: 7,
             country: "DE".into(),
             ip: "1.2.3.4".into(),
             config_dir: "C:/x/AIRoute".into(),
+            link: LinkView { phase: LinkPhase::Reconnecting, since: 5, reason: "нет ответа".into(), attempt: 2, next_try_at: Some(9), on_backup: false },
+            frozen: vec![FrozenView { id: "claude".into(), name: "Claude".into(), processes: 3, since: 6 }],
+            released: false,
+            tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, ..Default::default() },
+            last_update_check: Some(4),
         }
     }
 
@@ -277,7 +328,7 @@ mod tests {
     fn state_json_is_exactly_what_the_ui_reads() {
         let c = sample();
         let display = |i: usize| c.proxies[i].proxy.display();
-        let expected = json!({
+        let mut expected = json!({
             "proxies": [
                 {"id": "p1", "name": "Мой", "scheme": "http", "display": display(0), "active": false, "incomplete": false},
                 {"id": "p2", "name": display(1), "scheme": "http", "display": display(1), "active": true, "incomplete": false},
@@ -291,9 +342,6 @@ mod tests {
             "systemPAC": true,
             "systemPACNow": true,
             "revision": 7,
-            "claudeCode": false,
-            "codexCLI": false,
-            "codexInstalled": true,
             "antigravity": false,
             "antigravityInstalled": false,
             "envVars": false,
@@ -301,7 +349,7 @@ mod tests {
             "autoCheckMin": 10,
             "notify": true,
             "theme": "system",
-            "updateUrl": "",
+            "lastUpdateCheck": 4,
             "setupDone": false,
             "groups": GROUPS,
             "groupsOn": {"antigravity": true, "claude": true, "openai": false, "other": true},
@@ -313,7 +361,7 @@ mod tests {
                 {"id": "claude", "name": "Claude", "running": true, "routed": true},
                 {"id": "chatgpt", "name": "ChatGPT", "running": false, "routed": false},
                 {"id": "antigravity", "name": "Antigravity", "running": false, "routed": true},
-                {"id": "cursor", "name": "Cursor", "running": true, "routed": true},
+                {"id": "cursor", "name": "Grok Build", "running": true, "routed": true},
             ],
             "country": "DE",
             "ip": "1.2.3.4",
@@ -321,6 +369,12 @@ mod tests {
             "onSince": 1000,
             "configDir": "C:/x/AIRoute",
         });
+        // отдельно: одному json! столько ключей не осилить
+        expected["link"] = json!({"phase": "reconnecting", "since": 5, "reason": "нет ответа", "attempt": 2, "nextTryAt": 9, "onBackup": false});
+        expected["guard"] = json!({"protect": true, "freeze": true, "released": false,
+                "frozen": [{"id": "claude", "name": "Claude", "processes": 3, "since": 6}]});
+        expected["tools"] = json!({"claudeCode": {"installed": true, "connected": true, "running": false},
+                "codexCli": {"installed": false, "connected": false, "running": false}});
         assert_eq!(state_of(&c, facts()), expected);
     }
 

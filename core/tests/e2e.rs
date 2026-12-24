@@ -259,17 +259,6 @@ fn integrations() {
     assert!(s.contains("\"http.proxy\": \"http://127.0.0.1:18800\"") && s.contains("http://a//b"), "{s}");
     set_antigravity(false, 18800).unwrap();
     assert!(!std::fs::read_to_string(&a).unwrap().contains("http.proxy"));
-
-    let npm = dir.path().join("npm");
-    std::fs::create_dir_all(&npm).unwrap();
-    std::fs::write(npm.join("codex.cmd"), "@echo real").unwrap();
-    assert!(write_codex_wrapper(18777).unwrap().is_some());
-    let w = std::fs::read(codex_wrapper_dir().join("codex.cmd")).unwrap();
-    let (w, _, _) = encoding_rs::IBM866.decode(&w);
-    assert!(w.contains("set \"HTTPS_PROXY=http://127.0.0.1:18777\"") && w.contains("%*") && w.contains("Создана AIRoute"), "{w}");
-    // Не трогаем пользовательский PATH даже на Windows.
-    let local_path = path_with("test-bin", &codex_wrapper_dir(), true);
-    assert_eq!(path_with(&local_path, &codex_wrapper_dir(), false), "test-bin");
 }
 
 /// VLESS через настоящий sing-box (локальный сервер vless без TLS). Нужен SINGBOX=путь.

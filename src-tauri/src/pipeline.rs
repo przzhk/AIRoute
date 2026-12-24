@@ -1,11 +1,13 @@
 //! Изменение настроек и приведение системы в соответствие с ними.
 
 use crate::diag::log_line;
+use crate::link_host::link;
 use crate::state::{apply_guard, load, AppState};
 use crate::view::{publish_state, StateView};
 use airoute_core::apply::{apply_all, suspend};
 use airoute_core::config::Config;
 use serde::Serialize;
+use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager};
 
 /// Ответ окну на изменение настроек.
@@ -15,7 +17,7 @@ pub(crate) struct Applied {
     pub(crate) msgs: Vec<String>,
 }
 
-fn sync_singbox(app: &AppHandle, c: &Config) -> Vec<String> {
+pub(crate) fn sync_singbox(app: &AppHandle, c: &Config) -> Vec<String> {
     let st = app.state::<AppState>();
     match st.vless_ports() {
         Some(ports) => st.singbox.sync(&c.proxies, &ports),
@@ -34,6 +36,10 @@ pub(crate) fn reconcile(app: &AppHandle) {
         }
         Err(e) => {
             log_line(&e);
+            // настройки не читаются, а защита была включена: всё остаётся как есть, иначе сервисы ИИ пошли бы напрямую
+            if app.state::<AppState>().protect.load(Ordering::SeqCst) {
+                return;
+            }
             for msg in suspend(&Config::default()) {
                 log_line(&msg);
             }
@@ -43,7 +49,13 @@ pub(crate) fn reconcile(app: &AppHandle) {
 
 /// После изменения настроек: sing-box, системные настройки, окно и трей. Конфигурацию не пишет.
 fn post_apply(app: &AppHandle, c: &Config) -> Applied {
-    let ready = app.state::<AppState>().relay_ready(c.relay_port);
+    let st = app.state::<AppState>();
+    st.protect.store(c.protect, Ordering::SeqCst);
+    let ready = st.relay_ready(c.relay_port) || st.keep_routes(c);
+    // до системных настроек: при выключении программы размораживаются, при смене прокси заслонка закрывается сразу
+    if let Some(link) = link(app) {
+        link.refresh();
+    }
     let mut msgs = sync_singbox(app, c);
     msgs.extend(apply_all(c, ready));
     for m in &msgs {

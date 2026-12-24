@@ -18,10 +18,18 @@ function useSize() {
     return [ref, size] as const;
 }
 
+type Props = {
+    points: LatencyPoint[];
+    /** Связь работает: у линии есть живой конец. */
+    live?: boolean;
+    /** Что написать, когда показывать нечего. */
+    empty?: string;
+};
+
 /** График задержки за 10 минут: линия и отмеченные промежутки без связи. */
-export function LatencyChart({ points }: { points: LatencyPoint[] }) {
+export function LatencyChart({ points, live = true, empty = "Первые замеры появятся через несколько секунд" }: Props) {
     const [ref, { w: W, h: H }] = useSize();
-    const { values, cw, ch, y, lines, gaps, head, ticks } = chartGeometry(points, W, H);
+    const { values, cw, ch, y, lines, gaps, head, ticks } = chartGeometry(points, W, H, Date.now());
     const L = PAD.left;
     const times = [
         { text: "10 мин назад", x: L, anchor: "start" },
@@ -36,8 +44,8 @@ export function LatencyChart({ points }: { points: LatencyPoint[] }) {
                 {times.map((t) => <text key={t.text} className="axis" x={t.x} y={H - 4} textAnchor={t.anchor}>{t.text}</text>)}
                 {gaps.map((g) => <rect className="gap" key={g.key} x={g.x} y={PAD.top} width={g.width} height={ch} />)}
                 {lines.map((s, i) => <polyline key={i} className="line" points={s.map((p) => p.join(",")).join(" ")} />)}
-                {head && <circle className="head" cx={head[0]} cy={head[1]} r="3.5" />}
-                {!lines.length && <text className="axis" x={L + cw / 2} y={PAD.top + ch / 2} textAnchor="middle">Первые замеры появятся через несколько секунд</text>}
+                {live && head && <circle className="head" cx={head[0]} cy={head[1]} r="3.5" />}
+                {!lines.length && <text className="axis" x={L + cw / 2} y={PAD.top + ch / 2} textAnchor="middle">{empty}</text>}
             </>}
         </svg>
     );

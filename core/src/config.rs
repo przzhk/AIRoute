@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub const APP_NAME: &str = "AIRoute";
+/// Самый редкий интервал автопроверки, минуты. 0 — автопроверка выключена.
+pub const MAX_CHECK_MIN: u32 = 1440;
 pub const NO_PROXY_LIST: &str = "localhost,127.0.0.1,::1";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -16,6 +18,33 @@ pub struct ProxyEntry {
     #[serde(default)]
     pub name: String,
     pub proxy: Proxy,
+}
+
+/// Что было включено, кроме главного выключателя, до паузы главной кнопкой.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Paused {
+    pub antigravity: bool,
+    pub env_vars: bool,
+    /// Claude Code и Codex CLI из паузы версии до 2.5: migrate переносит их в группы и стирает.
+    old_claude: bool,
+    old_codex: bool,
+}
+
+impl Serialize for Paused {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        [self.antigravity, self.env_vars].serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Paused {
+    /// До 2.5 запись была [claude, codex, antigravity, env], с 2.5 — [antigravity, env].
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match Vec::<bool>::deserialize(d)?[..] {
+            [antigravity, env_vars] => Ok(Paused { antigravity, env_vars, ..Paused::default() }),
+            [old_claude, old_codex, antigravity, env_vars] => Ok(Paused { antigravity, env_vars, old_claude, old_codex }),
+            _ => Err(serde::de::Error::custom("paused_integrations: неизвестная запись")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -27,24 +56,35 @@ pub struct Config {
     pub proxies: Vec<ProxyEntry>,
     pub active: String,
     pub failover: bool,
+    /// Прокси, выбранный человеком, пока программа сама работает через запасной. Пусто, если запасной не нужен.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub home_proxy: String,
     pub relay_port: u16,
     pub groups: BTreeMap<String, bool>,
     pub presets: BTreeMap<String, bool>,
     pub extra_domains: Vec<String>,
+    /// Главный выключатель. Claude Code и Codex CLI подключаются вместе с ним и своей группой адресов.
     pub system_pac: bool,
-    pub claude_code: bool,
-    pub codex_cli: bool,
+    /// Прежние переключатели Claude Code и Codex CLI (до 2.5). Есть только в старых файлах: по ним migrate
+    /// понимает, что файл старый, и переносит выбор в группы. Не записываются.
+    #[serde(rename = "claude_code", skip_serializing)]
+    pub old_claude_code: Option<bool>,
+    #[serde(rename = "codex_cli", skip_serializing)]
+    pub old_codex_cli: Option<bool>,
     #[serde(rename = "antigravity_settings")]
     pub antigravity: bool,
     pub env_vars: bool,
     /// Только для паузы главной кнопкой. Индивидуальные переключатели остаются независимыми.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub paused_integrations: Option<[bool; 4]>,
+    pub paused_integrations: Option<Paused>,
     pub autostart: bool,
     pub auto_check_min: u32,
     pub notify: bool,
+    /// Не пускать сервисы ИИ в сеть, пока прокси не работает или вышел в запрещённой стране.
+    pub protect: bool,
+    /// Замораживать при этом сами программы.
+    pub freeze: bool,
     pub theme: String,
-    pub update_url: String,
     pub token: String,
     /// Мастер первой настройки пройден или пропущен.
     pub setup_done: bool,
@@ -57,21 +97,23 @@ impl Default for Config {
             proxies: vec![],
             active: String::new(),
             failover: true,
+            home_proxy: String::new(),
             relay_port: 0,
             groups: GROUPS.iter().map(|g| (g.id.to_string(), true)).collect(),
             presets: BTreeMap::new(),
             extra_domains: vec![],
             system_pac: false,
-            claude_code: false,
-            codex_cli: false,
+            old_claude_code: None,
+            old_codex_cli: None,
             antigravity: false,
             env_vars: false,
             paused_integrations: None,
             autostart: false,
             auto_check_min: 10,
             notify: true,
+            protect: true,
+            freeze: true,
             theme: "system".into(),
-            update_url: String::new(),
             token: String::new(),
             setup_done: false,
         }
@@ -108,23 +150,19 @@ pub fn log_path() -> PathBuf {
 }
 
 impl Config {
-    pub fn power(&mut self, on: bool, defaults: impl FnOnce() -> (bool, bool)) {
-        let current = [self.claude_code, self.codex_cli, self.antigravity, self.env_vars];
-        let next = if !on {
+    /// Главная кнопка. Выключение запоминает Antigravity и переменные окружения, включение их возвращает.
+    pub fn power(&mut self, on: bool) {
+        if !on {
             if self.any_feature() {
-                self.paused_integrations = Some(current);
+                self.paused_integrations = Some(Paused { antigravity: self.antigravity, env_vars: self.env_vars, ..Paused::default() });
             }
-            [false; 4]
+            self.antigravity = false;
+            self.env_vars = false;
         } else if let Some(saved) = self.paused_integrations.take() {
-            saved
-        } else if !self.any_feature() {
-            let (claude, codex) = defaults();
-            [claude, codex, false, false]
-        } else {
-            current
-        };
+            self.antigravity = saved.antigravity;
+            self.env_vars = saved.env_vars;
+        }
         self.system_pac = on;
-        [self.claude_code, self.codex_cli, self.antigravity, self.env_vars] = next;
     }
 
     pub fn load() -> Result<Config, String> {
@@ -159,10 +197,18 @@ impl Config {
         }
     }
 
-    /// Набор «Gemini» убран: его адреса теперь в группе antigravity. Если он был включён, а группа нет,
-    /// адреса переезжают в «Свои адреса», чтобы выбор не пропал. Ради этого файл не переписывается:
-    /// перенос повторяется при каждом чтении, пока настройки не сохранят по другому поводу.
+    /// Перенос старых настроек. Ради него файл не переписывается: перенос повторяется при каждом чтении
+    /// (и при загрузке из файла), пока настройки не сохранят по другому поводу, поэтому должен давать тот же
+    /// итог при повторе.
     fn migrate(&mut self) {
+        self.migrate_gemini();
+        self.migrate_tools();
+        self.auto_check_min = self.auto_check_min.min(MAX_CHECK_MIN);
+    }
+
+    /// Набор «Gemini» убран: его адреса теперь в группе antigravity. Если он был включён, а группа нет,
+    /// адреса переезжают в «Свои адреса», чтобы выбор не пропал.
+    fn migrate_gemini(&mut self) {
         // пустой список групп load заменяет на все включённые
         let group_on = self.groups.is_empty() || self.groups.get("antigravity") == Some(&true);
         if self.presets.remove("gemini") == Some(true) && !group_on {
@@ -172,6 +218,36 @@ impl Config {
                 }
             }
         }
+    }
+
+    /// 2.5: у программы один переключатель. Прежние отдельные настройки Claude Code и Codex CLI переходят
+    /// в группы claude и openai.
+    ///
+    /// Раньше любое подключение работало и без главного выключателя, а теперь без него снимается всё.
+    /// Поэтому, если в старом файле что-то было подключено без него (и это не пауза), главный выключатель
+    /// включается, а включёнными остаются только группы, нужные этим подключениям. С переменными окружения
+    /// группы не меняются: через них шли все включённые адреса.
+    fn migrate_tools(&mut self) {
+        let (claude, codex) = (self.old_claude_code.take(), self.old_codex_cli.take());
+        let old_file = claude.is_some() || codex.is_some();
+        let (claude, codex) = (claude == Some(true), codex == Some(true));
+        let (paused_claude, paused_codex) = match &mut self.paused_integrations {
+            Some(p) => (std::mem::take(&mut p.old_claude), std::mem::take(&mut p.old_codex)),
+            None => (false, false),
+        };
+        let without_main = old_file && !self.system_pac && self.paused_integrations.is_none() && (claude || codex || self.antigravity || self.env_vars);
+        if without_main && !self.env_vars {
+            self.groups = GROUPS.iter().map(|g| (g.id.to_string(), false)).collect();
+            self.presets.values_mut().for_each(|on| *on = false);
+        }
+        let needed = [("claude", claude || paused_claude), ("openai", codex || paused_codex), ("antigravity", without_main && self.antigravity)];
+        for (id, _) in needed.iter().filter(|(_, needed)| *needed) {
+            if self.groups.is_empty() {
+                self.groups = Config::default().groups;
+            }
+            self.groups.insert(id.to_string(), true);
+        }
+        self.system_pac |= without_main;
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -225,21 +301,28 @@ impl Config {
         order
     }
 
-    /// Прописывать ли прокси в .env Codex: с настройкой Codex CLI, а ещё когда сайты ChatGPT идут через прокси —
-    /// внутренний codex.exe программы ChatGPT PAC не читает.
-    pub fn codex_env(&self) -> bool {
-        self.codex_cli || (self.system_pac && self.groups.get("openai") == Some(&true))
+    /// Подключать ли Claude Code: вместе с главным выключателем и группой Claude.
+    pub fn claude_code(&self) -> bool {
+        self.group_connected("claude")
+    }
+
+    /// Подключать ли Codex CLI (.env в его папке): вместе с главным выключателем и группой ChatGPT.
+    /// Тот же файл читает внутренний codex.exe программы ChatGPT, который не смотрит в PAC.
+    pub fn codex_cli(&self) -> bool {
+        self.group_connected("openai")
+    }
+
+    fn group_connected(&self, id: &str) -> bool {
+        self.system_pac && self.groups.get(id) == Some(&true)
     }
 
     pub fn any_feature(&self) -> bool {
-        self.system_pac || self.claude_code || self.codex_cli || self.antigravity || self.env_vars
+        self.system_pac || self.antigravity || self.env_vars
     }
 
     /// Выключает все способы подключения. Память о том, что было включено до паузы, не трогает.
     pub fn disable_integrations(&mut self) {
         self.system_pac = false;
-        self.claude_code = false;
-        self.codex_cli = false;
         self.antigravity = false;
         self.env_vars = false;
     }
@@ -282,6 +365,7 @@ impl Config {
         let mut out = inc.clone();
         out.proxy = None;
         out.token = self.token.clone();
+        out.home_proxy = String::new();
         out.relay_port = self.relay_port;
         out.setup_done = self.setup_done || inc.setup_done;
         let mut proxies = self.proxies.clone();

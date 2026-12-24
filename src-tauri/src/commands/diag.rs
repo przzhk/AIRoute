@@ -1,9 +1,10 @@
 //! Проверки прокси, статистика, задержка и сообщения интерфейса о себе.
 
 use crate::diag::startup_log;
+use crate::link_host::link;
 use crate::state::{load, lock, notify, AppState};
 use crate::view::push_state_off_worker;
-use crate::window::{create_mini_in_background, pause_if_hidden};
+use crate::window::page_ready;
 use airoute_core::check::{self, CheckItem, Status};
 use airoute_core::stats::{Snapshot, Stats};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,10 @@ async fn check_proxy(app: &AppHandle) -> Result<Vec<CheckItem>, String> {
         *lock(&st.ip) = ip;
     }
     push_state_off_worker(app).await;
+    // связь спрашивает о том же по-своему: пусть её ответ не отстаёт от увиденного человеком
+    if let Some(link) = link(app) {
+        link.recheck();
+    }
     Ok(items)
 }
 
@@ -89,11 +94,10 @@ pub(crate) fn get_latency(state: State<AppState>) -> Vec<(i64, Option<u64>)> {
 #[tauri::command]
 pub(crate) fn ui_ready(window: tauri::WebviewWindow) {
     startup_log(&format!("интерфейс загрузился ({})", window.label()));
-    pause_if_hidden(&window);
     if window.label() == "main" {
         UI_READY.store(true, Ordering::SeqCst);
-        create_mini_in_background(window.app_handle().clone());
     }
+    page_ready(&window);
 }
 
 #[tauri::command]

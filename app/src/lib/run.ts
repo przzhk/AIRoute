@@ -32,11 +32,3 @@ export async function announce(action: Promise<string>) {
         return false;
     }
 }
-
-/** Скачать и установить обновление. При удаче программа перезапустится сама. */
-export function installUpdate(failed?: () => void) {
-    api.installUpdate().catch((e) => {
-        failed?.();
-        toastError(e);
-    });
-}

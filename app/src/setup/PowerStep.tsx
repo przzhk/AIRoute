@@ -1,46 +1,62 @@
 import { useEffect } from "react";
-import { api } from "../ipc/api";
+import { Button } from "../components/Button";
+import { Panel } from "../components/Panel";
+import { AutostartRow } from "../components/PrefRows";
+import { Field } from "../components/scheme/Field";
+import { usePower } from "../components/scheme/usePower";
 import type { State } from "../ipc/types";
-import { listText } from "../lib/format";
 import { isRouted, ROUTE } from "../lib/routing";
-import { run } from "../lib/run";
-import { PowerSwitch } from "../power/PowerSwitch";
 import { useChecks } from "../store/useChecks";
 import { RestartList, useRestarts } from "./RestartList";
 import { Screen } from "./Screen";
 import { SetupChecks } from "./SetupChecks";
+import { ToolOffers } from "./ToolOffers";
 
-export function PowerStep({ st, back, fix, done }: { st: State; back: () => void; fix: () => void; done: () => void }) {
+/** Подсказка под схемой: что сделать дальше. Что происходит, говорит само поле. */
+function hint(st: State, checking: boolean) {
+    if (!st.on) return "Нажмите на переключатель. Выключить можно в любой момент, прежние настройки Windows вернутся.";
+    if (checking) return "Проверяю, открываются ли сайты. Обычно это занимает до 20 секунд.";
+    return "";
+}
+
+type Props = { st: State; back: () => void; fix: () => void; choose: () => void; done: () => void };
+
+export function PowerStep({ st, back, fix, choose, done }: Props) {
     const { items: checks, checking, check, clear } = useChecks();
     const restarts = useRestarts();
+    const power = usePower(st);
     const chosen = st.apps.filter((a) => isRouted(st, ROUTE[a.id]));
     const reopen = chosen.filter((a) => a.running);
-    const broken = checks?.some((c) => (c.id === "conn" || c.id === "country") && c.status === "fail");
+    const broken = !!checks?.some((c) => (c.id === "conn" || c.id === "country") && c.status === "fail");
+    const phase = st.link.phase;
+    const bad = broken || phase === "blocked" || phase === "reconnecting" || phase === "offline";
 
-    const recheck = () => {
+    // включили здесь, из трея или сочетанием клавиш: проверка идёт заново, а после выключения убирается
+    useEffect(() => {
         clear();
-        check();
-    };
-    const toggle = async () => {
-        const r = await run(api.set("togglePower", null));
-        if (r?.state.on) recheck();
-        else clear();
-    };
-    useEffect(() => { if (st.on) recheck(); }, []);
+        if (st.on) check();
+    }, [st.on]);
 
-    const title = !st.on ? "Осталось включить" : checking ? "Проверяю, что всё открывается" : broken ? "Прокси включён, но есть проблема" : "Готово, AIRoute работает";
-    const who = chosen.length ? listText(chosen.map((a) => a.name)) : "Выбранные сервисы";
+    const next = hint(st, checking);
+
     return (
-        <Screen title={title} onSubmit={done} back={back}
-            text={!st.on ? "Нажмите на переключатель. Выключить прокси можно в любой момент, прежние настройки Windows вернутся." : `Через прокси: ${who}.`}
+        <Screen onSubmit={done} back={back}
+            hero={(
+                <div className="setup-field">
+                    <Field st={st} onToggle={power.toggle} onStation={choose} onProxy={fix} />
+                </div>
+            )}
             actions={<>
-                {broken && <button type="button" className="btn" onClick={fix}>Изменить прокси</button>}
-                <button className={`btn ${st.on ? "primary" : ""}`}>{st.on ? "Открыть AIRoute" : "Закончить без включения"}</button>
+                {st.on && bad && <Button onClick={fix}>Изменить прокси</Button>}
+                <Button type="submit" variant={st.on ? "primary" : "default"}>{st.on ? "Открыть AIRoute" : "Закончить без включения"}</Button>
             </>}>
-            <div className="setup-power"><PowerSwitch on={st.on} onToggle={toggle} height={80} /></div>
-            {st.on && checking && <p className="hint wait" role="status"><span className="spin" />Обычно это занимает до 20 секунд</p>}
-            {st.on && checks && <SetupChecks checks={checks} />}
-            {st.on && checks && !broken && reopen.length > 0 && <RestartList apps={reopen} {...restarts} />}
+            {next && <p className="hint">{next}</p>}
+            {/* при обрыве и стопе прежний итог проверки уже неверен: что случилось, говорит поле */}
+            {phase === "online" && checks && <SetupChecks checks={checks} />}
+            {phase === "online" && checks && !broken && reopen.length > 0 && <RestartList apps={reopen} {...restarts} />}
+            {st.on && <ToolOffers st={st} apps={chosen} later="Установить можно позже в разделе «Программы»." />}
+            <Panel className="boot-row"><AutostartRow on={st.autostart} /></Panel>
+            {power.sheet}
         </Screen>
     );
 }

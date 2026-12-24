@@ -2,9 +2,11 @@ pub mod apply;
 pub mod check;
 pub mod config;
 pub mod dotenv;
+pub mod freeze;
 pub mod hosts;
 pub mod integrations;
 mod jsonc;
+pub mod link;
 pub mod owned;
 pub mod platform;
 pub mod proxy;
@@ -12,6 +14,7 @@ pub mod relay;
 pub mod route;
 pub mod singbox;
 pub mod stats;
+pub mod tools;
 pub mod vless;
 
 /// Замок, который переживает панику в другом потоке: одна ошибка не должна ломать все следующие обращения.

@@ -4,6 +4,7 @@ mod background;
 mod commands;
 mod diag;
 mod lifecycle;
+mod link_host;
 mod options;
 mod pac_guard;
 mod pipeline;
@@ -23,7 +24,6 @@ use tauri::{AppHandle, Manager};
 
 pub use diag::{error_box, install_crash_guard, startup_log};
 pub use lifecycle::release_system;
-pub use pac_guard::run_pac_guard;
 
 pub fn run() {
     let hidden = std::env::args().any(|a| a == "--hidden");
@@ -38,6 +38,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .manage(AppState::new(relay_host::find_singbox()))
+        // Claude Code или Codex могли поставить без AIRoute, пока окно было в стороне
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(true) = event {
+                commands::tools::on_focus(window.app_handle());
+            }
+        })
         .setup(move |app| {
             setup(app.handle(), hidden)?;
             Ok(())
@@ -58,6 +64,7 @@ pub fn run() {
             commands::settings::open_dir,
             commands::settings::export_settings,
             commands::settings::import_settings,
+            commands::settings::route_of,
             commands::diag::run_checks,
             commands::diag::run_speed,
             commands::diag::get_stats,
@@ -65,12 +72,17 @@ pub fn run() {
             commands::diag::get_latency,
             commands::diag::ui_ready,
             commands::diag::ui_error,
+            commands::link::retry_link,
+            commands::link::release_frozen,
+            commands::link::get_events,
             commands::apps::restart_app,
+            commands::apps::close_apps,
             commands::apps::launch_app,
             commands::apps::get_app_icons,
             commands::apps::get_installed_apps,
+            commands::tools::install_tool,
+            commands::tools::cancel_install,
             updater::check_update,
-            updater::set_update_url,
             updater::install_update,
             window::toggle_mini,
             window::show_main,
@@ -109,20 +121,21 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     singbox.cleanup_stale();
     // релей и системные настройки — в отдельном потоке и до окна: WebView2 создаётся секунду-две, а программам прокси нужен сразу
     relay_host::start_in_background(app.clone(), c.relay_port);
-    startup_log("этап 3: создаю окно");
-    if let Err(e) = window::open_main(app, hidden) {
-        startup_log(&format!("главное окно не создано: {e}"));
-        lifecycle::shutdown(app);
-        return Err(e);
-    }
-    startup_log("этап 4: трей");
+    window::watch_events(app);
+    // значок в трее — до окна: он появляется сразу, а WebView2 создаётся ощутимое время
+    startup_log("этап 3: трей");
     if let Err(e) = tray::build_tray(app, &c) {
         startup_log(&format!("трей не создан: {e}"));
     }
     background::start_background(app);
-    window::create_mini_later(app.clone());
+    // при запуске вместе с Windows окна нет совсем: WebView2 появится, когда его откроют
     if !hidden {
-        window::watch_ui(app.clone());
+        startup_log("этап 4: создаю окно");
+        if let Err(e) = window::open_main(app) {
+            startup_log(&format!("главное окно не создано: {e}"));
+            lifecycle::shutdown(app);
+            return Err(e);
+        }
     }
     startup_log("запуск завершён");
     Ok(())

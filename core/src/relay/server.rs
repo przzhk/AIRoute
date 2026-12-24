@@ -1,9 +1,12 @@
 //! Приём соединений: CONNECT и обычный HTTP уходят в туннель, остальное — адреса самого релея.
 
+use super::gate::{gated, Report, HOLD, PROOF_WAIT};
 use super::local::respond;
-use super::streams::copy_both;
+use super::streams::{copy_both, End};
 use super::upstream::{send, Stream, TunnelError};
 use super::Relay;
+use crate::config::ProxyEntry;
+use crate::proxy::Kind;
 use crate::route::{host_of, Route};
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -15,6 +18,7 @@ const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\nProxy-Agent:
 const HEAD_LIMIT: usize = 64 * 1024;
 const BLOCKED: &str = "AIRoute отклонил адрес: телеметрия или реклама";
 const CLOSED: &str = "AIRoute закрылся из-за сбоя. Откройте программу снова.";
+const SHUT: &str = "AIRoute: прокси сейчас не работает или не подходит по стране, соединение с сервисом ИИ не открыто";
 
 /// Пауза после сбоя accept. Обрыв одного клиента ждать не заставляет; остальные ошибки (кончились
 /// сокеты или память) повторяются сразу же, и без паузы цикл занял бы целое ядро.
@@ -59,7 +63,8 @@ impl Relay {
             reject(client.get_mut(), 502, CLOSED).await;
             Ok(())
         } else if req.method == Some("CONNECT") {
-            self.connect(client, target).await
+            let own = self.own_probe(&req);
+            self.connect(client, target, own).await
         } else if target.starts_with("http://") {
             self.forward_http(client, &req, target).await
         } else {
@@ -68,15 +73,25 @@ impl Relay {
     }
 
     /// CONNECT: туннель до сайта, дальше байты идут как есть.
-    async fn connect(&self, mut client: BufReader<TcpStream>, target: &str) -> Result<(), String> {
+    async fn connect(&self, mut client: BufReader<TcpStream>, target: &str, own: bool) -> Result<(), String> {
         if self.blocks(target) {
             return self.deny(client.get_mut(), target).await;
         }
+        let guard = (!own && self.gated(target)).then(|| self.gate.mark());
+        if guard.is_some() && !self.admit().await {
+            return self.hold_back(client.get_mut(), target).await;
+        }
         let started = Instant::now();
-        match self.dial(target).await {
-            Ok((up, via)) => {
+        let route = self.gate.route();
+        match self.dial_proven(target, guard.is_some()).await {
+            Ok(None) => self.hold_back(client.get_mut(), target).await,
+            Ok(Some((up, via))) => {
+                // пока открывался туннель, заслонка могла закрыться, а релей — перейти на непроверенный запасной
+                if guard.is_some() && !self.admit().await {
+                    return self.hold_back(client.get_mut(), target).await;
+                }
                 client.get_mut().write_all(ESTABLISHED).await.map_err(|e| e.to_string())?;
-                self.pipe(client, up, Vec::new(), target, &via.name, started).await
+                self.pipe(client, up, Vec::new(), (target, &via.name), started, guard.map(|mark| (mark, route))).await
             }
             Err(e) => {
                 self.logf(format!("CONNECT {target}: {e}"));
@@ -92,14 +107,77 @@ impl Relay {
         if self.blocks(&host_port) {
             return self.deny(client.get_mut(), &host_port).await;
         }
-        match self.dial(&host_port).await {
-            Ok((up, via)) => self.pipe(client, up, request, &host_port, &via.name, started).await,
+        let guard = (!self.own_probe(req) && self.gated(&host_port)).then(|| self.gate.mark());
+        if guard.is_some() && !self.admit().await {
+            return self.hold_back(client.get_mut(), &host_port).await;
+        }
+        let route = self.gate.route();
+        match self.dial_proven(&host_port, guard.is_some()).await {
+            Ok(None) => self.hold_back(client.get_mut(), &host_port).await,
+            Ok(Some((up, via))) => {
+                if guard.is_some() && !self.admit().await {
+                    return self.hold_back(client.get_mut(), &host_port).await;
+                }
+                self.pipe(client, up, request, (&host_port, &via.name), started, guard.map(|mark| (mark, route))).await
+            }
             Err(e) => self.refuse(client.get_mut(), &host_port, e, started).await,
+        }
+    }
+
+    /// Туннель; для сервиса ИИ — вместе с ответом о стране выхода. Спрашивается одновременно, но пока ответа нет, от
+    /// клиента в туннель не уходит ни байта. None — страна не подтверждена.
+    async fn dial_proven(&self, target: &str, ai: bool) -> Result<Option<(Box<dyn Stream>, ProxyEntry)>, TunnelError> {
+        if !ai {
+            return self.dial(target).await.map(Some);
+        }
+        let route = self.gate.route();
+        let dialing = async {
+            let started = Instant::now();
+            let dialed = self.dial(target).await.map_err(Some)?;
+            self.opened(&dialed.1, route, started);
+            Ok(dialed)
+        };
+        let proof = async { self.gate.proven(PROOF_WAIT).await.then_some(()).ok_or(None) };
+        match tokio::try_join!(dialing, proof) {
+            Ok((dialed, ())) => Ok(Some(dialed)),
+            Err(None) => Ok(None),
+            Err(Some(e)) => Err(e),
+        }
+    }
+
+    /// Настоящее соединение открылось — прокси ответил. У vless его открывает местный sing-box, ещё не связавшись
+    /// с сервером, и это ни о чём не говорит: там считаются только пришедшие данные.
+    fn opened(&self, via: &ProxyEntry, route: u64, started: Instant) {
+        if via.proxy.kind() != Kind::Vless {
+            self.gate.received(route);
+            self.gate.report(Report::Opened(started.elapsed().as_millis() as u64));
         }
     }
 
     fn blocks(&self, target: &str) -> bool {
         matches!(self.loaded().rules.of(host_of(target)), Some(Route::Block | Route::BlockInRelay))
+    }
+
+    fn gated(&self, target: &str) -> bool {
+        gated(&self.loaded().rules, host_of(target))
+    }
+
+    /// Проверки самой программы (у них токен из настроек) заслонку не спрашивают: ими и выясняется, открывать ли её.
+    fn own_probe(&self, req: &httparse::Request<'_, '_>) -> bool {
+        let Some(given) = req.headers.iter().find(|h| h.name.eq_ignore_ascii_case("proxy-authorization")) else { return false };
+        let token = &self.config().token;
+        !token.is_empty() && given.value == own_credentials(token).as_bytes()
+    }
+
+    async fn admit(&self) -> bool {
+        self.gate.touch();
+        self.gate.pass(HOLD).await
+    }
+
+    async fn hold_back(&self, client: &mut TcpStream, target: &str) -> Result<(), String> {
+        self.stats.refused(target, SHUT);
+        reject(client, 503, SHUT).await;
+        Ok(())
     }
 
     /// Телеметрию и рекламу релей не открывает: ни соединения с прокси, ни перехода на запасной.
@@ -124,9 +202,11 @@ impl Relay {
         client: BufReader<TcpStream>,
         mut up: Box<dyn Stream>,
         mut first: Vec<u8>,
-        target: &str,
-        via: &str,
+        // куда и через какой прокси
+        (target, via): (&str, &str),
         started: Instant,
+        // для соединения с сервисом ИИ: отметка заслонки и номер прокси
+        guard: Option<(u64, u64)>,
     ) -> Result<(), String> {
         first.extend_from_slice(client.buffer());
         if !first.is_empty() {
@@ -134,11 +214,35 @@ impl Relay {
         }
         let open = self.stats.open();
         // ошибка здесь — обычный обрыв со стороны клиента или прокси: не пишется, но трафик считается
-        let (sent, received) = copy_both(&mut client.into_inner(), up).await;
-        drop(open);
+        let closed = async {
+            match guard {
+                Some((mark, _)) => self.gate.closed(mark).await,
+                None => std::future::pending().await,
+            }
+        };
+        let held = guard.is_some().then(|| self.gate.hold_open());
+        let heard = || {
+            if let Some((_, route)) = guard {
+                self.gate.received(route);
+            }
+        };
+        let (sent, received, end) = copy_both(&mut client.into_inner(), up, closed, heard).await;
+        drop((open, held));
+        // открытое соединение оборвалось со стороны прокси — повод проверить связь сразу
+        match end {
+            End::Broken => self.gate.report(Report::Failure),
+            End::ByProxy if guard.is_some() => self.gate.ended_by_proxy(),
+            _ => {}
+        }
         self.stats.record(target, via, first.len() as u64 + sent, received, started.elapsed(), None);
         Ok(())
     }
+}
+
+/// Заголовок, по которому релей узнаёт проверки самой программы.
+fn own_credentials(token: &str) -> String {
+    use base64::Engine;
+    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("airoute:{token}")))
 }
 
 /// Отказ без попытки соединиться. Клиент мог уже уйти: это не повод для строки в журнале.

@@ -14,6 +14,15 @@ pub(crate) async fn restart_app(app: AppHandle, id: String) -> Result<String, St
     r
 }
 
+/// «Закрыть программы и выключить»: закрывает все и отвечает, что не закрылось.
+#[tauri::command]
+pub(crate) async fn close_apps(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+    let close = move || ids.iter().filter_map(|id| platform::close_app(id).err()).collect::<Vec<_>>();
+    let failed = tauri::async_runtime::spawn_blocking(close).await.map_err(|e| e.to_string())?;
+    push_state_off_worker(&app).await;
+    if failed.is_empty() { Ok(()) } else { Err(failed.join(" ")) }
+}
+
 #[tauri::command]
 pub(crate) async fn launch_app(app: AppHandle, id: String) -> Result<String, String> {
     let r = tauri::async_runtime::spawn_blocking(move || platform::launch_app(&id)).await.map_err(|e| e.to_string())?;
@@ -33,7 +42,7 @@ pub(crate) async fn get_app_icons(refresh: bool) -> HashMap<String, String> {
 
 fn load_app_icons(refresh: bool) -> HashMap<String, String> {
     use base64::Engine;
-    let dir = config::app_dir().join("icons-v2"); // v2: ChatGPT и Codex теперь одно приложение
+    let dir = config::app_dir().join("icons-v3"); // v3: прозрачный значок ChatGPT больше не берём
     let _ = std::fs::create_dir_all(&dir);
     let mut out = HashMap::new();
     for a in APPS {

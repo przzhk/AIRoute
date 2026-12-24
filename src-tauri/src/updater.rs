@@ -1,17 +1,18 @@
-//! Обновления: где искать, что ответить окну и установка.
+//! Обновления: проверка на GitHub, что ответить окну и установка.
 
 use crate::diag::log_line;
 use crate::lifecycle::{resume_after_update, stop_for_update};
-use crate::pipeline::{commit, Applied};
-use crate::queue::in_settings;
 use crate::state::load;
+use crate::view::push_state_off_worker;
+use airoute_core::config;
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// Откуда брать обновления, если в настройках ничего не указано: релизы на GitHub.
-const DEFAULT_UPDATE_URL: &str = "https://github.com/przzhk/AIRoute/releases/latest/download/latest.json";
+/// Единственный источник обновлений: релизы на GitHub.
+const UPDATE_URL: &str = "https://github.com/przzhk/AIRoute/releases/latest/download/latest.json";
 
 /// Почему источник обновлений не подошёл. Внутри подробности для журнала.
 #[derive(Debug)]
@@ -36,18 +37,6 @@ impl From<tauri_plugin_updater::Error> for SourceError {
             tauri_plugin_updater::Error::Reqwest(r) if !r.is_decode() => SourceError::Silent(e.to_string()),
             _ => SourceError::NotUpdates(e.to_string()),
         }
-    }
-}
-
-/// Свой адрес обновлений из настроек. None: поле пустое, обновления берутся с GitHub.
-fn parse_update_url(raw: &str) -> Result<Option<url::Url>, String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    match url::Url::parse(raw) {
-        Ok(u) if u.scheme() == "https" && u.has_host() => Ok(Some(u)),
-        _ => Err("Адрес обновлений должен начинаться с https://. Оставьте поле пустым, чтобы брать обновления с GitHub.".into()),
     }
 }
 
@@ -98,40 +87,39 @@ fn github_message(e: &SourceError) -> &'static str {
     }
 }
 
-fn own_address_message(e: &SourceError) -> &'static str {
-    match e {
-        SourceError::Silent(_) => "Этот адрес не отвечает, поэтому не сохранён. Оставьте поле пустым, чтобы брать обновления с GitHub.",
-        SourceError::NotUpdates(_) => "По этому адресу нет файла обновлений AIRoute, поэтому он не сохранён. Оставьте поле пустым, чтобы брать обновления с GitHub.",
-    }
-}
-
 pub(crate) struct Found {
     pub(crate) update: Option<Update>,
-    /// Адрес из настроек не подошёл, поэтому ответ взят с GitHub.
-    fallback: bool,
 }
 
-/// Ищет обновление по адресу из настроек, а если он не указан или не работает, то на GitHub.
+fn last_check_file() -> PathBuf {
+    config::app_dir().join("last-update-check")
+}
+
+/// Когда последний раз получилось проверить обновления (мс с 1970). Отдельным файлом: настройки ради этого
+/// не переписываются, и в их экспорт отметка не попадает.
+pub(crate) fn last_check() -> Option<i64> {
+    read_check(&last_check_file())
+}
+
+fn read_check(file: &Path) -> Option<i64> {
+    std::fs::read_to_string(file).ok()?.trim().parse().ok().filter(|&ms| ms > 0)
+}
+
+fn save_check(file: &Path, ms: i64) -> Result<(), String> {
+    airoute_core::owned::write_atomic(file, ms.to_string().as_bytes())
+}
+
 pub(crate) async fn find_update(app: &AppHandle) -> Result<Found, String> {
     let c = load()?;
-    let mut fallback = false;
-    match parse_update_url(&c.update_url) {
-        Ok(None) => {}
-        Ok(Some(url)) => match check_source(app, &url, c.relay_port).await {
-            Ok(update) => return Ok(Found { update, fallback }),
-            Err(e) => {
-                log_line(&format!("обновление: адрес из настроек не подошёл, проверяю на GitHub: {}", e.details()));
-                fallback = true;
-            }
-        },
-        Err(e) => {
-            log_line(&format!("обновление: {e}"));
-            fallback = true;
-        }
-    }
-    let github: url::Url = DEFAULT_UPDATE_URL.parse().map_err(|e| format!("адрес обновлений: {e}"))?;
+    let github: url::Url = UPDATE_URL.parse().map_err(|e| format!("адрес обновлений: {e}"))?;
     match check_source(app, &github, c.relay_port).await {
-        Ok(update) => Ok(Found { update, fallback }),
+        Ok(update) => {
+            if let Err(e) = save_check(&last_check_file(), chrono::Utc::now().timestamp_millis()) {
+                log_line(&format!("обновление: {e}"));
+            }
+            push_state_off_worker(app).await;
+            Ok(Found { update })
+        }
         Err(e) => {
             log_line(&format!("обновление: GitHub: {}", e.details()));
             Err(github_message(&e).into())
@@ -158,36 +146,39 @@ pub(crate) struct UpdateInfo {
     available: bool,
     #[serde(flatten)]
     release: Option<Release>,
-    fallback: bool,
 }
 
-fn update_info(release: Option<Release>, fallback: bool) -> UpdateInfo {
-    UpdateInfo { available: release.is_some(), release, fallback }
+fn update_info(release: Option<Release>) -> UpdateInfo {
+    UpdateInfo { available: release.is_some(), release }
 }
 
 #[tauri::command]
 pub(crate) async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
     let f = find_update(&app).await?;
-    Ok(update_info(f.update.as_ref().map(Release::from), f.fallback))
+    Ok(update_info(f.update.as_ref().map(Release::from)))
 }
 
-/// Сохраняет свой адрес обновлений, только если по нему действительно лежит файл обновлений.
-#[tauri::command]
-pub(crate) async fn set_update_url(app: AppHandle, url: String) -> Result<Applied, String> {
-    if let Some(u) = parse_update_url(&url)? {
-        let port = load()?.relay_port;
-        if let Err(e) = check_source(&app, &u, port).await {
-            log_line(&format!("обновление: адрес {u} не сохранён: {}", e.details()));
-            return Err(own_address_message(&e).into());
-        }
+/// Событие "update_progress": сколько процентов установщика скачано.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+struct UpdateProgress {
+    /// null — сервер не сказал размер файла.
+    percent: Option<u8>,
+}
+
+/// Считает скачанное и говорит, когда пора сообщить окну: только если число процентов изменилось.
+#[derive(Default)]
+struct Downloaded {
+    bytes: u64,
+    told: Option<UpdateProgress>,
+}
+
+impl Downloaded {
+    fn add(&mut self, chunk: usize, total: Option<u64>) -> Option<UpdateProgress> {
+        self.bytes += chunk as u64;
+        let percent = total.filter(|&t| t > 0).map(|t| (self.bytes.saturating_mul(100) / t).min(100) as u8);
+        let now = UpdateProgress { percent };
+        (self.told.replace(now) != Some(now)).then_some(now)
     }
-    in_settings(app, move |app| {
-        commit(app, |c| {
-            c.update_url = url.trim().to_string();
-            Ok(())
-        })
-    })
-    .await
 }
 
 /// Итог идущей установки: None — пока не было ошибки.
@@ -208,8 +199,17 @@ pub(crate) async fn install_update(app: AppHandle) -> Result<(), String> {
 }
 
 async fn download_and_restart(app: &AppHandle) -> Result<(), String> {
+    // окно с ходом загрузки не должно исчезнуть из памяти, пока она идёт
+    let _window = crate::window::hold();
     let u = find_update(app).await?.update.ok_or("Обновлений нет")?;
-    if let Err(e) = u.download_and_install(|_, _| {}, || {}).await {
+    let mut downloaded = Downloaded::default();
+    let window = app.clone();
+    let progress = move |chunk, total| {
+        if let Some(p) = downloaded.add(chunk, total) {
+            let _ = window.emit("update_progress", p);
+        }
+    };
+    if let Err(e) = u.download_and_install(progress, || {}).await {
         log_line(&format!("обновление: {e}"));
         let owner = app.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || resume_after_update(&owner)).await;
@@ -223,16 +223,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn update_address_is_optional_and_https_only() {
-        assert!(parse_update_url("  ").unwrap().is_none());
-        assert_eq!(parse_update_url(&format!(" {DEFAULT_UPDATE_URL} ")).unwrap().unwrap().as_str(), DEFAULT_UPDATE_URL);
-        for bad in ["http://example.com/latest.json", "github.com/przzhk/AIRoute", "latest.json", "https://", "file:///C:/latest.json"] {
-            assert_eq!(
-                parse_update_url(bad).unwrap_err(),
-                "Адрес обновлений должен начинаться с https://. Оставьте поле пустым, чтобы брать обновления с GitHub.",
-                "{bad}"
-            );
-        }
+    fn updates_come_only_from_this_repository() {
+        assert_eq!(UPDATE_URL, "https://github.com/przzhk/AIRoute/releases/latest/download/latest.json");
     }
 
     #[test]
@@ -259,26 +251,46 @@ mod tests {
     }
 
     #[test]
-    fn update_address_error_texts() {
+    fn update_error_texts() {
         let (silent, wrong) = (SourceError::Silent(String::new()), SourceError::NotUpdates(String::new()));
         assert_eq!(github_message(&silent), "Не удалось проверить обновления: GitHub не отвечает. Проверьте интернет и попробуйте ещё раз.");
         assert_eq!(github_message(&wrong), "Не удалось проверить обновления: GitHub прислал неожиданный ответ. Попробуйте позже.");
-        assert_eq!(own_address_message(&silent), "Этот адрес не отвечает, поэтому не сохранён. Оставьте поле пустым, чтобы брать обновления с GitHub.");
-        assert_eq!(
-            own_address_message(&wrong),
-            "По этому адресу нет файла обновлений AIRoute, поэтому он не сохранён. Оставьте поле пустым, чтобы брать обновления с GitHub."
-        );
     }
 
-    fn info(found: Option<(String, Option<String>)>, fallback: bool) -> serde_json::Value {
-        serde_json::to_value(update_info(found.map(|(version, notes)| Release { version, notes }), fallback)).unwrap()
+    fn info(found: Option<(String, Option<String>)>) -> serde_json::Value {
+        serde_json::to_value(update_info(found.map(|(version, notes)| Release { version, notes }))).unwrap()
     }
 
     #[test]
     fn update_answer_has_version_only_when_available() {
         use serde_json::json;
-        assert_eq!(info(Some(("3.0.0".into(), Some("что нового".into()))), false), json!({"available": true, "version": "3.0.0", "notes": "что нового", "fallback": false}));
-        assert_eq!(info(Some(("3.0.0".into(), None)), true), json!({"available": true, "version": "3.0.0", "notes": null, "fallback": true}));
-        assert_eq!(info(None, true), json!({"available": false, "fallback": true}));
+        assert_eq!(info(Some(("3.0.0".into(), Some("что нового".into())))), json!({"available": true, "version": "3.0.0", "notes": "что нового"}));
+        assert_eq!(info(Some(("3.0.0".into(), None))), json!({"available": true, "version": "3.0.0", "notes": null}));
+        assert_eq!(info(None), json!({"available": false}));
+    }
+
+    #[test]
+    fn last_check_is_remembered_and_absent_at_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("last-update-check");
+        assert_eq!(read_check(&file), None);
+        save_check(&file, 1_800_000_000_123).unwrap();
+        assert_eq!(read_check(&file), Some(1_800_000_000_123));
+        std::fs::write(&file, "мусор").unwrap();
+        assert_eq!(read_check(&file), None);
+    }
+
+    #[test]
+    fn progress_is_told_once_per_percent() {
+        let percent = |p: Option<UpdateProgress>| p.map(|p| p.percent);
+        let mut d = Downloaded::default();
+        assert_eq!(percent(d.add(10, Some(1000))), Some(Some(1)));
+        assert_eq!(percent(d.add(1, Some(1000))), None);
+        assert_eq!(percent(d.add(989, Some(1000))), Some(Some(100)));
+        assert_eq!(percent(d.add(5, Some(1000))), None, "больше ста не бывает");
+        let mut unknown = Downloaded::default();
+        assert_eq!(percent(unknown.add(10, None)), Some(None));
+        assert_eq!(percent(unknown.add(10, None)), None);
+        assert_eq!(serde_json::to_value(UpdateProgress { percent: None }).unwrap(), serde_json::json!({"percent": null}));
     }
 }

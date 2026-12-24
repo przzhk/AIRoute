@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use windows::core::{Owned, PWSTR};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -36,6 +37,11 @@ impl Snapshot {
         self.0.iter().filter(move |(_, name)| name.eq_ignore_ascii_case(exe)).map(|&(pid, _)| pid)
     }
 
+    /// Номера процессов, чьё имя файла подходит под `wanted`.
+    pub(super) fn pids(&self, wanted: impl Fn(&str) -> bool) -> Vec<u32> {
+        self.0.iter().filter(|(_, name)| wanted(name)).map(|&(pid, _)| pid).collect()
+    }
+
     fn processes<'a>(&'a self, app: &'a KnownApp) -> impl Iterator<Item = u32> + 'a {
         app.exes.iter().flat_map(|exe| self.named(exe)).filter(|&pid| !app.cli_namesake || is_desktop(&image_path(pid)))
     }
@@ -56,32 +62,96 @@ fn is_desktop(exe: &str) -> bool {
     Path::new(exe).parent().is_some_and(|dir| dir.join(r"resources\app.asar").is_file())
 }
 
+/// Процесс со временем создания и родителем: Toolhelp их не даёт, а без времени создания номер не значит ничего.
+#[derive(Clone, Debug)]
+pub(super) struct Entry {
+    pub pid: u32,
+    pub parent: u32,
+    /// FILETIME создания.
+    pub created: i64,
+    pub session: u32,
+}
+
+windows::core::link!("ntdll.dll" "system" fn NtQuerySystemInformation(class: i32, out: *mut std::ffi::c_void, len: u32, ret: *mut u32) -> i32);
+
+const SYSTEM_PROCESS_INFORMATION: i32 = 5;
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+
+/// Все процессы одним запросом (несколько миллисекунд). `buf` переиспользуется между опросами. Имён здесь нет:
+/// процесс опознаётся по полному пути, который спрашивают по описателю.
+/// Пусто, если Windows не ответила.
+pub(super) fn table(buf: &mut Vec<u64>) -> Vec<Entry> {
+    // смещения записи SYSTEM_PROCESS_INFORMATION на 64-разрядной Windows
+    const _: () = assert!(size_of::<usize>() == 8);
+    buf.resize(buf.len().max(64 * 1024), 0);
+    loop {
+        let mut need = 0;
+        let len = u32::try_from(buf.len() * 8).unwrap_or(u32::MAX);
+        // SAFETY: размер буфера передан вместе с ним
+        match unsafe { NtQuerySystemInformation(SYSTEM_PROCESS_INFORMATION, buf.as_mut_ptr().cast(), len, &mut need) } {
+            0 => break,
+            // процессы успели прибавиться: берём с запасом
+            STATUS_INFO_LENGTH_MISMATCH => buf.resize((need as usize / 8).max(buf.len()) + 8192, 0),
+            _ => return vec![],
+        }
+    }
+    let base = buf.as_ptr().cast::<u8>();
+    let mut out = Vec::with_capacity(512);
+    let mut at = 0;
+    loop {
+        // SAFETY: ядро заполнило буфер цепочкой записей, имя лежит в нём же; чтения без требований к выравниванию
+        unsafe {
+            let entry = base.add(at);
+            let u32_at = |offset: usize| entry.add(offset).cast::<u32>().read_unaligned();
+            let u64_at = |offset: usize| entry.add(offset).cast::<u64>().read_unaligned();
+            out.push(Entry { pid: u64_at(80) as u32, parent: u64_at(88) as u32, created: u64_at(32) as i64, session: u32_at(100) });
+            match u32_at(0) {
+                0 => return out,
+                next => at += next as usize,
+            }
+        }
+    }
+}
+
 /// Полный путь к exe процесса; пусто, если Windows не разрешает его узнать.
 pub(super) fn image_path(pid: u32) -> String {
-    let mut buf = [0u16; 1024];
-    let mut n = buf.len() as u32;
-    // SAFETY: описатель закрывает Owned, размер буфера передан вместе с ним
+    // SAFETY: описатель закрывает Owned
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
         let process = Owned::new(process);
-        if QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_err() {
-            return String::new();
-        }
+        image_of(*process)
+    }
+}
+
+/// То же по открытому описателю: путь именно того процесса, который держим.
+pub(super) fn image_of(process: HANDLE) -> String {
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    // SAFETY: размер буфера передан вместе с ним
+    if unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n) }.is_err() {
+        return String::new();
     }
     String::from_utf16_lossy(&buf[..n as usize])
 }
 
 /// Завершает процессы и ждёт каждый до трёх секунд. Закрылись ли все, проверяет вызывающий новым снимком.
+/// Сначала завершаются все, потом ждём: замороженный под отладкой (Windows 10) исчезает, только когда сторож это
+/// заметит, и ждать по одному было бы долго. Размораживать перед этим не нужно.
 pub(super) fn kill(pids: &[u32]) {
-    for &pid in pids {
-        // SAFETY: описатель закрывает Owned
-        unsafe {
-            if let Ok(process) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) {
-                let process = Owned::new(process);
+    let ended: Vec<Owned<HANDLE>> = pids
+        .iter()
+        .filter_map(|&pid| {
+            // SAFETY: описатель закрывает Owned
+            unsafe {
+                let process = Owned::new(OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid).ok()?);
                 let _ = TerminateProcess(*process, 0);
-                WaitForSingleObject(*process, 3000);
+                Some(process)
             }
-        }
+        })
+        .collect();
+    for process in &ended {
+        // SAFETY: описатель открыт до конца вызова
+        unsafe { WaitForSingleObject(**process, 3000) };
     }
 }
 
@@ -95,8 +165,13 @@ pub fn running_apps() -> HashSet<&'static str> {
 /// true — все закрылись сами.
 pub fn wait_own_copies(wait: Duration) -> bool {
     let Ok(me) = std::env::current_exe() else { return true };
-    let name = me.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mine = me.to_string_lossy().into_owned();
+    wait_copies(&me, wait)
+}
+
+/// То же для программы по пути `exe`: сторожа, например, убирает деинсталлятор.
+pub fn wait_copies(exe: &Path, wait: Duration) -> bool {
+    let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mine = exe.to_string_lossy().into_owned();
     let others = || -> Vec<u32> {
         let snapshot = Snapshot::take();
         snapshot.named(&name).filter(|&pid| pid != std::process::id() && image_path(pid).eq_ignore_ascii_case(&mine)).collect()
@@ -119,6 +194,21 @@ pub fn wait_own_copies(wait: Duration) -> bool {
 mod tests {
     use super::*;
     use std::process::{Child, Command, Stdio};
+
+    #[test]
+    fn the_table_knows_parent_session_and_creation_time() {
+        let mut buf = vec![];
+        let d = tempfile::tempdir().unwrap();
+        let mut child = run_copy(d.path(), "airoute-test-table.exe");
+        let all = table(&mut buf);
+        let of = |pid: u32| all.iter().find(|e| e.pid == pid).cloned();
+        let (me, it) = (of(std::process::id()).unwrap(), of(child.id()).unwrap());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((it.parent, it.session), (me.pid, me.session));
+        assert!(it.created >= me.created && me.created > 0);
+        assert!(!table(&mut buf).iter().any(|e| e.pid == it.pid && e.created == it.created), "завершённый пропал из списка");
+    }
 
     /// Имя, которого нет ни у одной настоящей программы: тест не должен увидеть работающие Claude и Claude Code.
     const EXE: &str = "airoute-test-claude.exe";

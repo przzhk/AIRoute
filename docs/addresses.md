@@ -211,9 +211,9 @@
 | `de5282c3ca0c.813093c6.us-west-1.captcha.awswaf.com` | other | То же: сама капча для huggingface.co. | браузер | прокси | чистый профиль браузера: запрошен со страниц huggingface.co; [AWS WAF: токены](https://docs.aws.amazon.com/waf/latest/developerguide/waf-bot-control-example-token-provenance.html); DNS | низкая |
 | `huggingface.space` | other | Не принадлежит Hugging Face (припаркованный домен другого регистратора). Не добавлять. | браузер | напрямую | DNS: адрес парковки OVH; [RDAP](https://rdap.org/domain/huggingface.space): регистратор OVH | высокая |
 
-## Cursor (`cursor`)
+## Grok Build (`cursor`)
 
-С 2026-11-30 Cursor называется Grok Build, и вход переехал на новые адреса.
+С 2026-11-30 редактор Cursor называется Grok Build, и вход переехал на новые адреса. Идентификатор набора и адреса Cursor остаются.
 
 | Адрес | Сервис | Зачем | Кто обращается | Решение | Доказательства | Уверенность |
 |---|---|---|---|---|---|---|

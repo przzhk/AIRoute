@@ -309,7 +309,7 @@ fn relay_outage_releases_test_stores_without_accessing_windows_settings() {
     let env = Env::with(&[("HTTPS_PROXY", "corporate")]);
     let (file, path) = claude(d.path());
     let config = Config {
-        system_pac: true, env_vars: true, claude_code: true, relay_port: 18765,
+        system_pac: true, env_vars: true, relay_port: 18765,
         proxies: vec![ProxyEntry { id: "test".into(), name: "test".into(),
             proxy: airoute_core::proxy::parse_proxy("127.0.0.1:1080").unwrap() }],
         ..Config::default()
@@ -317,7 +317,7 @@ fn relay_outage_releases_test_stores_without_accessing_windows_settings() {
     for ready in [false, true, false, true, false] {
         let e = effective(&config, ready);
         sync_env(&env, &l, e.env_vars, e.relay_port).unwrap();
-        sync_claude(&file, &l, e.claude_code, e.relay_port).unwrap();
+        sync_claude(&file, &l, e.claude_code(), e.relay_port).unwrap();
         if e.system_pac {
             l.apply(&env, "pac", "test-pac", false).unwrap();
         } else {

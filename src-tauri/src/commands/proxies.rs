@@ -68,6 +68,10 @@ pub(crate) async fn remove_proxy(app: AppHandle, id: String) -> Result<Applied, 
     in_settings(app, move |app| {
         let mut applied = commit(app, |c| {
             c.proxies.retain(|e| e.id != id);
+            // удалён сам выбранный прокси или тот, на котором работали: возвращаться не к чему
+            if c.home_proxy == id || c.active == id {
+                c.home_proxy.clear();
+            }
             if c.active == id {
                 c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
             }
@@ -89,9 +93,15 @@ pub(crate) fn set_active_now(app: &AppHandle, id: String) -> Result<Applied, Str
         if !c.proxies.iter().any(|e| e.id == id) {
             return Err("прокси не найден".into());
         }
-        c.active = id;
+        choose(c, id);
         Ok(())
     })
+}
+
+/// Выбор человека: возвращаться на прежний прокси после этого не нужно.
+fn choose(c: &mut config::Config, id: String) {
+    c.active = id;
+    c.home_proxy.clear();
 }
 
 #[tauri::command]
@@ -135,5 +145,12 @@ mod tests {
         let v = serde_json::to_value(parse_proxy_cmd("1.2.3.4:80".into()).unwrap()).unwrap();
         let expected = parse_proxy("1.2.3.4:80").unwrap();
         assert_eq!(v, json!({"display": expected.display(), "scheme": "http"}));
+    }
+
+    #[test]
+    fn choosing_a_proxy_cancels_the_return() {
+        let mut c = config::Config { active: "b".into(), home_proxy: "a".into(), ..Default::default() };
+        choose(&mut c, "c".into());
+        assert_eq!((c.active.as_str(), c.home_proxy.as_str()), ("c", ""));
     }
 }
