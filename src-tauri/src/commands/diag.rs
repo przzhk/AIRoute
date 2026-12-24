@@ -8,7 +8,7 @@ use crate::window::page_ready;
 use airoute_core::check::{self, CheckItem, Status};
 use airoute_core::stats::{Snapshot, Stats};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 /// Главный интерфейс загрузился.
 pub(crate) static UI_READY: AtomicBool = AtomicBool::new(false);
@@ -46,7 +46,6 @@ pub(crate) async fn check_and_notify(app: AppHandle) {
     let items = check_proxy(&app).await.unwrap_or_default();
     let (title, body) = check_summary(&items);
     notify(&app, title, &body);
-    let _ = app.emit("checks", items);
 }
 
 fn check_summary(items: &[CheckItem]) -> (&'static str, String) {
