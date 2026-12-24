@@ -26,6 +26,8 @@ const LIVE_TIMEOUT_MAX: u64 = 6_000;
 /// Через сколько молчания первой пробы начинать вторую. Отказ в соединении на Windows сам приходит через 2 с.
 const HEDGE: Duration = Duration::from_millis(500);
 const GEO_TIMEOUT: Duration = Duration::from_secs(6);
+/// Сколько новые соединения не ждут ответа о стране, если не ответила ни одна служба, а прокси работает, мс.
+const SILENCE: u64 = 30_000;
 /// Настоящие соединения за это время считаются «программами пользуются».
 /// Как часто смотреть, запущены ли программы ИИ.
 const LOOK_AGAIN: i64 = 10_000;
@@ -193,6 +195,7 @@ impl Link {
             let link = Link { core };
             match what {
                 Report::Failure => link.suspect(),
+                Report::Unproven => link.feed(Input::Unproven),
                 Report::Traffic => link.tick(),
                 Report::Opened(ms) => link.core.host.latency(Some(ms)),
             }
@@ -258,6 +261,7 @@ impl Link {
 
     /// Прокси перестал жить вне очереди (например, завершился sing-box).
     pub fn suspect(&self) {
+        self.core.gate.unprove();
         self.feed(Input::Suspicion);
     }
 
@@ -286,7 +290,12 @@ impl Link {
         }
         let at = now();
         let tick = matches!(input, Input::Tick { .. });
+        let epoch = state.machine.epoch();
         let asks = state.machine.step(at, input);
+        if state.machine.epoch() != epoch {
+            core.gate.unprove();
+        }
+        core.gate.strict(state.machine.guarding() && state.machine.phase() != LinkPhase::Off);
         core.gate.set(state.machine.gate());
         // в журнале сначала причина («связь пропала»), потом следствие («заморожены»)
         for ask in &asks {
@@ -454,6 +463,7 @@ impl Link {
             }
             Do::Geo { epoch, full } => {
                 let turn = self.core.turn.fetch_add(1, Ordering::Relaxed);
+                let mut since = self.core.gate.now();
                 let answers: Vec<Answer> = survey(&way(active), &self.core.targets, full, turn, GEO_TIMEOUT).await;
                 // адрес — тот, который видят службы на адресах сервисов ИИ
                 let ip = answers.iter().filter(|a| !a.ip.is_empty()).max_by_key(|a| a.ai).map(|a| a.ip.clone());
@@ -464,7 +474,21 @@ impl Link {
                     }
                 }
                 let exits = answers.iter().filter(|a| a.ai && !a.ip.is_empty()).map(|a| (a.from.clone(), a.ip.clone())).collect();
-                self.feed(Input::Geo { epoch, full, verdict: judge(&answers), exits });
+                let verdict = judge(&answers);
+                let proof = match verdict {
+                    Verdict::Allowed(_) => true,
+                    // не назвал никто: до следующего вопроса верим последней подтверждённой стране, а не держим всех
+                    Verdict::Silent if full => {
+                        since += SILENCE;
+                        true
+                    }
+                    _ => false,
+                };
+                self.feed(Input::Geo { epoch, full, verdict, exits });
+                let state = lock(&self.core.state);
+                if proof && state.machine.epoch() == epoch && state.machine.phase() == LinkPhase::Online {
+                    self.core.gate.prove(since);
+                }
             }
             Do::Backups { epoch } => {
                 for backup in snapshot.order.iter().skip(1) {

@@ -81,6 +81,8 @@ pub enum Input {
     Geo { epoch: u64, full: bool, verdict: Verdict, exits: Vec<(String, String)> },
     /// Настоящее соединение через прокси не открылось.
     Suspicion,
+    /// Новое соединение с сервисом ИИ ждёт свежего ответа о стране.
+    Unproven,
     /// Связь перешла на запасной: его название и страна, спрошенная через него.
     Switched { name: String, country: String },
     /// Ни один запасной не подошёл.
@@ -242,7 +244,7 @@ impl Machine {
         }
     }
 
-    fn guarding(&self) -> bool {
+    pub fn guarding(&self) -> bool {
         self.setup.enabled && self.setup.protect
     }
 
@@ -355,6 +357,13 @@ impl Machine {
                     if now - self.last_geo >= 10_000 {
                         self.geo(false, &mut out);
                     }
+                }
+            }
+            Input::Unproven => {
+                if self.phase == LinkPhase::Online && self.able() {
+                    self.geo(false, &mut out);
+                    // мёртвый прокси о стране промолчит не сразу, а на пробу откажет за миллисекунды
+                    self.live(&mut out);
                 }
             }
             Input::Switched { name, country } => {

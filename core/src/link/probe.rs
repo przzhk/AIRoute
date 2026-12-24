@@ -3,7 +3,7 @@
 use super::country::{code, Answer};
 use crate::config::ProxyEntry;
 use crate::proxy::Kind;
-use crate::relay::{open_tunnel, tls, Stream};
+use crate::relay::{probe_tunnel, tls, Stream};
 use crate::singbox::Ports;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -86,7 +86,7 @@ impl Way {
         while self.entry.proxy.kind() == Kind::Vless && self.ports.starting(&self.entry.id) && started.elapsed() < Duration::from_secs(10) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        open_tunnel(&self.entry.proxy, &self.ports, &self.entry.id, &format!("{host}:{port}"), timeout).await
+        probe_tunnel(&self.entry.proxy, &self.ports, &self.entry.id, &format!("{host}:{port}"), timeout).await
     }
 }
 
@@ -243,8 +243,11 @@ fn dechunk(mut body: &str) -> String {
     out
 }
 
+/// Сколько ждать одну службу, прежде чем спросить и вторую.
+const ASK_ANOTHER: Duration = Duration::from_millis(1200);
+
 /// Опрос о стране, каждый раз по новому соединению. Дешёвый (`full` = false) — одна служба на адресе сервиса ИИ,
-/// по очереди. Полный — обе сразу (после первого ответа вторую ждём недолго), а если не назвала ни одна, то
+/// по очереди, а если она задумалась или не ответила, то и вторая. Полный — обе сразу (после первого ответа вторую ждём недолго), а если не назвала ни одна, то
 /// остальные по одной до первого ответа.
 pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, timeout: Duration) -> Vec<Answer> {
     let mut asking = JoinSet::new();
@@ -254,6 +257,22 @@ pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, timeo
     };
     for source in ai {
         asking.spawn(ask(way.clone(), source.clone(), true, timeout));
+    }
+    if !full {
+        // нужен один ответ, и поскорее: его ждёт новое соединение
+        let first = tokio::time::timeout(ASK_ANOTHER, asking.join_next()).await;
+        if let Ok(Some(Ok(Some(answer)))) = first {
+            return vec![answer];
+        }
+        if targets.ai.len() > 1 {
+            asking.spawn(ask(way.clone(), targets.ai[(turn + 1) % targets.ai.len()].clone(), true, timeout));
+        }
+        while let Some(next) = asking.join_next().await {
+            if let Ok(Some(answer)) = next {
+                return vec![answer];
+            }
+        }
+        return vec![];
     }
     let mut answers: Vec<Answer> = vec![];
     let mut patience: Option<tokio::time::Instant> = None;
@@ -271,7 +290,7 @@ pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, timeo
             answers.push(answer);
         }
     }
-    if full && answers.is_empty() {
+    if answers.is_empty() {
         for source in &targets.others {
             if let Some(answer) = ask(way.clone(), source.clone(), false, timeout).await {
                 answers.push(answer);
@@ -338,6 +357,15 @@ mod tests {
             if answer.is_none() {
                 silent.push(&source.host);
             }
+        }
+        // сколько ждёт новое соединение: сам туннель и ответ о стране, спрошенный одновременно с ним
+        for turn in 0..6 {
+            let started = Instant::now();
+            let timed = |ms: Instant| ms.elapsed().as_millis();
+            let tunnel = async { way.tunnel("api.anthropic.com", 443, Duration::from_secs(10)).await.map(|_| timed(started)) };
+            let country = async { (survey(&way, &targets, false, turn, Duration::from_secs(6)).await.len(), timed(started)) };
+            println!("туннель и страна, мс: {:?}", tokio::join!(tunnel, country));
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
         for _ in 0..3 {
             println!("живость {:?}", alive(&way, &targets, &Kept::default(), Duration::from_secs(5), Duration::from_millis(500), || {}).await);

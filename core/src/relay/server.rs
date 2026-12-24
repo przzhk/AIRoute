@@ -1,8 +1,8 @@
 //! Приём соединений: CONNECT и обычный HTTP уходят в туннель, остальное — адреса самого релея.
 
-use super::gate::{gated, Report, HOLD};
+use super::gate::{gated, Report, HOLD, PROOF_WAIT};
 use super::local::respond;
-use super::streams::copy_both;
+use super::streams::{copy_both, End};
 use super::upstream::{send, Stream, TunnelError};
 use super::Relay;
 use crate::config::ProxyEntry;
@@ -83,11 +83,9 @@ impl Relay {
         }
         let started = Instant::now();
         let route = self.gate.route();
-        match self.dial(target).await {
-            Ok((up, via)) => {
-                if guard.is_some() {
-                    self.opened(&via, route, started);
-                }
+        match self.dial_proven(target, guard.is_some()).await {
+            Ok(None) => self.hold_back(client.get_mut(), target).await,
+            Ok(Some((up, via))) => {
                 // пока открывался туннель, заслонка могла закрыться, а релей — перейти на непроверенный запасной
                 if guard.is_some() && !self.admit().await {
                     return self.hold_back(client.get_mut(), target).await;
@@ -114,18 +112,36 @@ impl Relay {
             return self.hold_back(client.get_mut(), &host_port).await;
         }
         let route = self.gate.route();
-        let dialing = Instant::now();
-        match self.dial(&host_port).await {
-            Ok((up, via)) => {
-                if guard.is_some() {
-                    self.opened(&via, route, dialing);
-                }
+        match self.dial_proven(&host_port, guard.is_some()).await {
+            Ok(None) => self.hold_back(client.get_mut(), &host_port).await,
+            Ok(Some((up, via))) => {
                 if guard.is_some() && !self.admit().await {
                     return self.hold_back(client.get_mut(), &host_port).await;
                 }
                 self.pipe(client, up, request, (&host_port, &via.name), started, guard.map(|mark| (mark, route))).await
             }
             Err(e) => self.refuse(client.get_mut(), &host_port, e, started).await,
+        }
+    }
+
+    /// Туннель; для сервиса ИИ — вместе с ответом о стране выхода. Спрашивается одновременно, но пока ответа нет, от
+    /// клиента в туннель не уходит ни байта. None — страна не подтверждена.
+    async fn dial_proven(&self, target: &str, ai: bool) -> Result<Option<(Box<dyn Stream>, ProxyEntry)>, TunnelError> {
+        if !ai {
+            return self.dial(target).await.map(Some);
+        }
+        let route = self.gate.route();
+        let dialing = async {
+            let started = Instant::now();
+            let dialed = self.dial(target).await.map_err(Some)?;
+            self.opened(&dialed.1, route, started);
+            Ok(dialed)
+        };
+        let proof = async { self.gate.proven(PROOF_WAIT).await.then_some(()).ok_or(None) };
+        match tokio::try_join!(dialing, proof) {
+            Ok((dialed, ())) => Ok(Some(dialed)),
+            Err(None) => Ok(None),
+            Err(Some(e)) => Err(e),
         }
     }
 
@@ -210,11 +226,13 @@ impl Relay {
                 self.gate.received(route);
             }
         };
-        let (sent, received, broken) = copy_both(&mut client.into_inner(), up, closed, heard).await;
+        let (sent, received, end) = copy_both(&mut client.into_inner(), up, closed, heard).await;
         drop((open, held));
         // открытое соединение оборвалось со стороны прокси — повод проверить связь сразу
-        if broken {
-            self.gate.report(Report::Failure);
+        match end {
+            End::Broken => self.gate.report(Report::Failure),
+            End::ByProxy if guard.is_some() => self.gate.ended_by_proxy(),
+            _ => {}
         }
         self.stats.record(target, via, first.len() as u64 + sent, received, started.elapsed(), None);
         Ok(())

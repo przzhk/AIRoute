@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio_rustls::rustls::{crypto::ring, pki_types::ServerName, ClientConfig, RootCertStore};
 
 pub const RELAY_UA: &str = "AIRoute/2.0";
@@ -117,10 +117,58 @@ pub(crate) async fn tls(stream: Box<dyn Stream>, host: &str) -> Result<Box<dyn S
     Ok(Box::new(tls.map_err(|e| e.to_string())?))
 }
 
+tokio::task_local! {
+    /// Проба связи: отказ в соединении нужен сразу.
+    static PROBE: ();
+}
+
+/// Туннель для пробы связи. Windows после отказа (порт закрыт) пробует ещё две секунды и только потом говорит о нём;
+/// пробе этого ждать нельзя.
+pub(crate) async fn probe_tunnel(p: &Proxy, vless_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, String> {
+    PROBE.scope((), open_tunnel(p, vless_ports, id, target, timeout)).await
+}
+
+async fn connect(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    if PROBE.try_with(|_| ()).is_ok() {
+        for addr in tokio::net::lookup_host((host, port)).await? {
+            let socket = if addr.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
+            if !refuse_at_once(&socket) {
+                break;
+            }
+            match socket.connect(addr).await {
+                Ok(stream) => return Ok(stream),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Err(e),
+                // потерялся пакет или этот адрес недоступен: обычным путём, с повторами
+                Err(_) => {}
+            }
+        }
+    }
+    TcpStream::connect((host, port)).await
+}
+
+/// Просит Windows не повторять попытку соединиться. false — не умеет.
+#[cfg(windows)]
+fn refuse_at_once(socket: &TcpSocket) -> bool {
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Networking::WinSock::{WSAIoctl, SIO_TCP_INITIAL_RTO, SOCKET, TCP_INITIAL_RTO_PARAMETERS};
+    // TCP_INITIAL_RTO_UNSPECIFIED_RTT и TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS из mstcpip.h
+    let wish = TCP_INITIAL_RTO_PARAMETERS { Rtt: u16::MAX, MaxSynRetransmissions: u8::MAX - 1 };
+    let mut returned = 0;
+    let size = std::mem::size_of_val(&wish) as u32;
+    // SAFETY: сокет жив, а Windows только читает `wish` и пишет `returned` до возврата из вызова
+    let done = unsafe { WSAIoctl(SOCKET(socket.as_raw_socket() as usize), SIO_TCP_INITIAL_RTO, Some(std::ptr::from_ref(&wish).cast()), size, None, 0, &mut returned, None, None) };
+    done == 0
+}
+
+#[cfg(not(windows))]
+fn refuse_at_once(_: &TcpSocket) -> bool {
+    true
+}
+
 /// Соединение до вышестоящего прокси (с TLS, если он https://).
 async fn dial(p: &Proxy) -> Result<Box<dyn Stream>, TunnelError> {
     let unreachable = |e: std::io::Error| TunnelError::Other(format!("нет связи с прокси {}: {e}", p.addr()));
-    let tcp = TcpStream::connect((p.host.as_str(), p.port)).await.map_err(unreachable)?;
+    let tcp = connect(&p.host, p.port).await.map_err(unreachable)?;
     let _ = tcp.set_nodelay(true);
     if p.kind() != Kind::Https {
         return Ok(Box::new(tcp));
@@ -176,7 +224,7 @@ fn check_reply(head: &[u8]) -> Result<(), TunnelError> {
 /// Соединение через SOCKS5 (с логином и паролем, если они есть).
 async fn socks5(host: &str, port: u16, user: &str, pass: &str, target: &str) -> Result<Box<dyn Stream>, TunnelError> {
     let unreachable = |e: std::io::Error| TunnelError::Other(format!("нет связи с прокси {host}:{port}: {e}"));
-    let mut s = TcpStream::connect((host, port)).await.map_err(unreachable)?;
+    let mut s = connect(host, port).await.map_err(unreachable)?;
     let _ = s.set_nodelay(true);
     socks5_greet(&mut s, user, pass).await?;
     s.write_all(&socks5_request(target)?).await.map_err(io_text)?;

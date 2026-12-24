@@ -98,9 +98,14 @@ async fn serve_proxy(mut mode: tokio::sync::watch::Receiver<Mode>, ready: std::s
 /// Сайт, до которого прокси не пускает, хотя сам работает.
 const BROKEN_SITE: &str = "api.openai.com:443";
 
+/// Задержка фальшивого прокси на каждый вопрос, мс.
+static ROUND_TRIP: AtomicUsize = AtomicUsize::new(0);
+
 async fn connection(mut socket: tokio::net::TcpStream, mode: tokio::sync::watch::Receiver<Mode>, log: Arc<Mutex<Vec<String>>>) {
     let served = async {
         let asked = head(&mut socket).await?;
+        let pause = Duration::from_millis(ROUND_TRIP.load(Ordering::SeqCst) as u64);
+        tokio::time::sleep(pause * 2).await;
         let target = asked.split_whitespace().nth(1)?.to_string();
         log.lock().unwrap().push(target.clone());
         let now = *mode.borrow();
@@ -113,6 +118,7 @@ async fn connection(mut socket: tokio::net::TcpStream, mode: tokio::sync::watch:
                 socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.ok()?;
                 if target.ends_with(".test:80") {
                     head(&mut socket).await?;
+                    tokio::time::sleep(pause).await;
                     let answer = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nip=192.0.2.1\nloc={country}\n");
                     socket.write_all(answer.as_bytes()).await.ok()
                 } else {
@@ -321,6 +327,47 @@ fn a_broken_proxy_shuts_tunnels_refuses_freezes_and_recovers() {
     assert!(w.window.latencies.lock().unwrap().iter().any(Option::is_some));
 }
 
+/// Страна сменилась между проверками по расписанию: новое соединение не должно выйти через неё ни разу.
+#[test]
+fn no_new_connection_leaves_through_a_country_that_has_just_changed() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let never = 600_000;
+    let w = start(&[&proxy], Timing { live: never, live_running: never, live_idle: never, geo_active: never, geo_quiet: never, ..quick() });
+    w.wait(LinkPhase::Online, SECS(10));
+    assert!(w.connect("claude.ai:443").1.contains("200"));
+    thread::sleep(Duration::from_millis(1_200));
+    proxy.set(Mode::Up("RU"));
+    let t = Instant::now();
+    let answers: Vec<String> = thread::scope(|s| {
+        let all: Vec<_> = (0..8).map(|_| s.spawn(|| w.connect("claude.ai:443").1)).collect();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    assert!(answers.iter().all(|a| a.contains("503")), "{answers:?}");
+    assert!(t.elapsed() < SECS(1), "{:?}", t.elapsed());
+    assert_eq!(w.phase(), LinkPhase::Blocked);
+}
+
+/// Прокси пропал: оборвавшиеся соединения говорят об этом сразу, расписания ждать не нужно.
+#[test]
+fn a_dead_proxy_is_seen_by_its_broken_connections_at_once() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let never = 600_000;
+    let w = start(&[&proxy], Timing { live: never, live_running: never, live_idle: never, geo_active: never, geo_quiet: never, ..quick() });
+    w.wait(LinkPhase::Online, SECS(10));
+    let (mut tunnel, _) = w.connect("api.anthropic.com:443");
+    tunnel.write_all(b"ping").unwrap();
+    read_exactly(&mut tunnel, 4);
+    proxy.set(Mode::Refused);
+    let t = Instant::now();
+    assert!(closed(&mut tunnel));
+    drop(tunnel);
+    w.wait(LinkPhase::Reconnecting, SECS(5));
+    assert!(t.elapsed() < Duration::from_millis(700), "{:?}", t.elapsed());
+    eventually("заморозка", || w.freezer.freezes.load(Ordering::SeqCst) > 0);
+}
+
 #[test]
 fn a_forbidden_country_shuts_the_gate_and_checks_of_the_program_still_pass() {
     let _home = home();
@@ -465,51 +512,72 @@ fn a_failure_of_one_site_does_not_switch_proxies() {
     assert!(w.connect("api.anthropic.com:443").1.contains("200"));
 }
 
-/// Замеры с настоящими сроками: от поломки прокси до закрытой заслонки.
+/// Сколько проходит от поломки до заморозки и сколько новых соединений за это время успевает выйти. Сроки настоящие.
+/// Каждую поломку удобно мерить своим процессом: `AIROUTE_MEASURE=страна cargo test -p airoute-core --test link_engine measure_reaction -- --ignored --nocapture`
 #[test]
-#[ignore = "долгий замер: -- --ignored --nocapture"]
-fn measure_time_to_shut_the_gate() {
+#[ignore = "замер, около минуты на поломку"]
+fn measure_reaction() {
     let _home = home();
+    let only = std::env::var("AIROUTE_MEASURE").unwrap_or_default();
     let proxy = Proxy::start(Mode::Up("DE"));
-    let w = start(&[&proxy], Timing::default());
+    // путь до настоящего прокси и обратно занимает не ноль
+    ROUND_TRIP.store(150, Ordering::SeqCst);
+    let w = start(&[&proxy], Timing { confirm: 300, ..Timing::default() });
     w.wait(LinkPhase::Online, SECS(20));
-    println!("| поломка | программы ИИ | замеров | мин, с | медиана, с | макс, с |\n|---|---|---|---|---|---|");
-    let run = |name: &str, mode: Mode, trials: u32, busy: bool| {
-        let mut times = vec![];
-        for trial in 0..trials {
-            // поломка в разные моменты между проверками
-            thread::sleep(Duration::from_millis(1_000 + 1_700 * u64::from(trial)));
-            if busy {
-                // настоящий обмен прямо перед поломкой; соединение закрыто, чтобы его обрыв не подсказал о ней
-                let (mut tunnel, _) = w.connect("api.anthropic.com:443");
-                tunnel.write_all(b"ping").unwrap();
-                read_exactly(&mut tunnel, 4);
+    let cases = [
+        ("страна", "страна сменилась на RU", Mode::Up("RU")),
+        ("отказ", "соединение отклонено", Mode::Refused),
+        ("тишина", "тишина (пакеты теряются)", Mode::Silent),
+        ("ошибка", "прокси отвечает ошибкой", Mode::Errors),
+    ];
+    for (_, name, mode) in cases.into_iter().filter(|c| only.is_empty() || c.0 == only) {
+        let (mut frozen, mut refused, mut last_leak, mut leaks) = (vec![], vec![], 0.0_f64, 0);
+        for trial in 0..10 {
+            let (mut tunnel, _) = w.connect("api.anthropic.com:443");
+            tunnel.write_all(b"ping").unwrap();
+            read_exactly(&mut tunnel, 4);
+            // поломка в разные моменты; до неё программа тоже всё время открывает новые соединения
+            let until = Instant::now() + Duration::from_millis(700 + 370 * trial);
+            while Instant::now() < until {
+                w.connect("claude.ai:443");
+                thread::sleep(Duration::from_millis(100));
             }
+            let froze = w.freezer.freezes.load(Ordering::SeqCst);
             proxy.set(mode);
             let t = Instant::now();
-            while w.link.gate().state() != GateState::Shut {
-                assert!(t.elapsed() < SECS(700), "{name}: заслонка не закрылась");
-                thread::sleep(Duration::from_millis(2));
+            let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+            // программа, как настоящая, открывает новое соединение каждые 100 мс
+            let mut first = None;
+            while w.freezer.freezes.load(Ordering::SeqCst) == froze || first.is_none() {
+                assert!(t.elapsed() < SECS(60), "{name}: программы не заморожены");
+                let began = ms(t);
+                let answer = w.connect("claude.ai:443").1;
+                if answer.contains("200") {
+                    leaks += 1;
+                    last_leak = last_leak.max(began);
+                } else if first.is_none() {
+                    first = Some(ms(t));
+                }
+                if w.freezer.freezes.load(Ordering::SeqCst) != froze && frozen.len() == trial as usize {
+                    frozen.push(ms(t));
+                }
+                thread::sleep(Duration::from_millis(100));
             }
-            times.push(t.elapsed().as_secs_f64());
+            if frozen.len() == trial as usize {
+                frozen.push(ms(t));
+            }
+            refused.push(first.unwrap());
             proxy.set(Mode::Up("DE"));
             w.link.retry();
             w.wait(LinkPhase::Online, SECS(30));
-            // дождаться второго ответа о стране: замер начинается из спокойного состояния
-            thread::sleep(SECS(6));
+            eventually("разморозка", || w.freezer.frozen().is_empty());
         }
-        eprintln!("{name}, обмен {busy}: {times:.2?}");
-        times.sort_by(f64::total_cmp);
-        let how = if busy { "идёт обмен" } else { "только запущены" };
-        println!("| {name} | {how} | {} | {:.2} | {:.2} | {:.2} |", times.len(), times[0], times[times.len() / 2], times[times.len() - 1]);
-    };
-    // сначала без обмена: после первого соединения связь пять минут считает, что сервисами пользуются
-    for busy in [false, true] {
-        run("соединение отклонено", Mode::Refused, 6, busy);
-        run("тишина (пакеты теряются)", Mode::Silent, 6, busy);
-        run("прокси отвечает ошибкой", Mode::Errors, 6, busy);
+        let show = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            format!("{:.0} / {:.0} / {:.0}", v[0], v[v.len() / 2], v[v.len() - 1])
+        };
+        println!("| {name} | первый отказ, мс: {} | заморозка, мс: {} | вышло новых соединений: {leaks}, последнее начато через {last_leak:.0} мс |", show(refused), show(frozen));
     }
-    run("страна сменилась на RU", Mode::Up("RU"), 8, true);
 }
 
 /// Сколько стоит спокойная работа: соединения с прокси и время процессора за минуту (вместе с фальшивым прокси).

@@ -4,6 +4,7 @@ use super::upstream::Stream;
 use std::future::Future;
 use std::io::Result;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
@@ -24,17 +25,33 @@ fn next_size(size: usize, got: usize) -> usize {
     }
 }
 
+/// Чем закончился обмен.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum End {
+    /// Закрыл клиент, или соединение остановили мы.
+    Quiet,
+    /// Прокси закрыл свою сторону первым.
+    ByProxy,
+    /// Соединение с прокси оборвалось.
+    Broken,
+}
+
 /// Гоняет байты в обе стороны, пока обе не закончатся, одна не оборвётся или не наступит `stop`. Возвращает, сколько
 /// отдал клиент и сколько получил: считается и то, что прошло до обрыва.
-/// `heard` зовётся, когда что-то пришло от прокси. Третье значение — обмен прервала ошибка на его стороне.
-pub(super) async fn copy_both(client: &mut TcpStream, up: Box<dyn Stream>, stop: impl Future<Output = ()>, heard: impl Fn()) -> (u64, u64, bool) {
+/// `heard` зовётся, когда что-то пришло от прокси.
+pub(super) async fn copy_both(client: &mut TcpStream, up: Box<dyn Stream>, stop: impl Future<Output = ()>, heard: impl Fn()) -> (u64, u64, End) {
     let (mut from_client, mut to_client) = client.split();
     let (mut from_up, mut to_up) = tokio::io::split(up);
     let (mut sent, mut received) = (0, 0);
     let mut broken = false;
+    // кто закончил первым: 1 — клиент, 2 — прокси
+    let first = AtomicU8::new(0);
+    let ended = |side: u8| {
+        let _ = first.compare_exchange(0, side, Ordering::Relaxed, Ordering::Relaxed);
+    };
     let both = async {
-        let up_side = async { copy(&mut from_client, &mut to_up, &mut sent, || {}).await.map_err(|failed| failed == Failed::Write) };
-        let down_side = async { copy(&mut from_up, &mut to_client, &mut received, &heard).await.map_err(|failed| failed == Failed::Read) };
+        let up_side = async { copy(&mut from_client, &mut to_up, &mut sent, || {}).await.map(|()| ended(1)).map_err(|failed| failed == Failed::Write) };
+        let down_side = async { copy(&mut from_up, &mut to_client, &mut received, &heard).await.map(|()| ended(2)).map_err(|failed| failed == Failed::Read) };
         if let Err(by_proxy) = tokio::try_join!(up_side, down_side) {
             broken = by_proxy;
         }
@@ -43,7 +60,12 @@ pub(super) async fn copy_both(client: &mut TcpStream, up: Box<dyn Stream>, stop:
         _ = both => {}
         _ = stop => {}
     }
-    (sent, received, broken)
+    let end = match (broken, first.into_inner()) {
+        (true, _) => End::Broken,
+        (false, 2) => End::ByProxy,
+        _ => End::Quiet,
+    };
+    (sent, received, end)
 }
 
 #[derive(PartialEq)]
@@ -171,6 +193,6 @@ mod tests {
         client.read_to_end(&mut got).await.unwrap();
         writer.await.unwrap();
         assert!(got == answer);
-        assert_eq!(relay.await.unwrap(), (8, 300_000, false));
+        assert_eq!(relay.await.unwrap(), (8, 300_000, End::Quiet));
     }
 }

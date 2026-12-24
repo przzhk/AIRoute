@@ -3,13 +3,20 @@
 
 use crate::hosts::{GROUPS, PRESETS};
 use crate::route::{Route, Rules};
-use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 /// Сколько соединение ждёт решения, пока связь проверяется.
 pub const HOLD: Duration = Duration::from_secs(5);
+/// Насколько свежим должен быть ответ о стране, чтобы пустить новое соединение, мс. Открытое соединение страну выхода
+/// сменить не может, поэтому утечь могут только новые: каждое либо застаёт свежий ответ, либо ждёт своего.
+const FRESH: u64 = 500;
+/// Сколько соединение ждёт ответа о стране.
+pub(super) const PROOF_WAIT: Duration = Duration::from_secs(8);
+/// Прокси закрыл два соединения почти сразу или последнее из открытых: похоже на конец прокси, а не сайта, мс.
+const TOGETHER: u64 = 300;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GateState {
@@ -37,6 +44,8 @@ impl GateState {
 pub enum Report {
     /// Соединение через прокси не открылось или оборвалось: пора проверить связь, не дожидаясь очереди.
     Failure,
+    /// Новое соединение ждёт свежего ответа о стране.
+    Unproven,
     /// К сервисам ИИ снова пошли после долгой тишины.
     Traffic,
     /// Прокси открыл настоящее соединение за столько миллисекунд: это и есть задержка, пробовать отдельно незачем.
@@ -55,6 +64,14 @@ struct Position {
     shuts: u64,
 }
 
+/// Когда страну выхода спросили в последний раз и услышали «можно», мс от `born`.
+#[derive(Clone, Copy, Default)]
+struct Proof {
+    since: u64,
+    /// Вопросы, заданные раньше, уже ничего не доказывают: с тех пор что-то оборвалось или сменился прокси.
+    floor: u64,
+}
+
 pub struct Gate {
     fast: AtomicU8,
     position: watch::Sender<Position>,
@@ -66,6 +83,11 @@ pub struct Gate {
     route: AtomicU64,
     /// Открытые туннели к сервисам ИИ.
     open: AtomicUsize,
+    /// Спрашивать ли страну перед новым соединением.
+    strict: AtomicBool,
+    proof: watch::Sender<Proof>,
+    /// Когда прокси в последний раз сам закрыл соединение, мс от `born`.
+    ended: AtomicU64,
     born: Instant,
     hook: Mutex<Option<Hook>>,
 }
@@ -79,6 +101,9 @@ impl Default for Gate {
             heard: AtomicU64::new(0),
             route: AtomicU64::new(0),
             open: AtomicUsize::new(0),
+            strict: AtomicBool::new(false),
+            proof: watch::Sender::new(Proof::default()),
+            ended: AtomicU64::new(0),
             born: Instant::now(),
             hook: Mutex::new(None),
         }
@@ -129,6 +154,70 @@ impl Gate {
         let _ = rx.wait_for(|p| p.shuts != mark).await;
     }
 
+    /// Мс от создания, с единицы: ноль значит «ни разу».
+    pub(crate) fn now(&self) -> u64 {
+        self.born.elapsed().as_millis() as u64 + 1
+    }
+
+    /// Требовать ли перед новым соединением свежий ответ о стране.
+    pub(crate) fn strict(&self, on: bool) {
+        if self.strict.swap(on, Ordering::AcqRel) && !on {
+            self.proof.send_modify(|_| {});
+        }
+    }
+
+    /// Прокси подтвердил разрешённую страну; `since` — когда был задан вопрос.
+    pub(crate) fn prove(&self, since: u64) {
+        // будит ждущих и тогда, когда ответ им не подошёл: им нужен новый вопрос
+        self.proof.send_modify(|p| {
+            if since >= p.floor {
+                p.since = p.since.max(since);
+            }
+        });
+    }
+
+    /// Прежние ответы о стране больше ничего не значат.
+    pub(crate) fn unprove(&self) {
+        let now = self.now();
+        self.proof.send_modify(|p| *p = Proof { since: 0, floor: now });
+    }
+
+    /// true — страна выхода только что подтверждена. Иначе просит связь спросить и ждёт ответа.
+    pub(super) async fn proven(&self, wait: Duration) -> bool {
+        let need = self.now().saturating_sub(FRESH).max(1);
+        let mut proof = self.proof.subscribe();
+        let mut position = self.position.subscribe();
+        let answered = async {
+            loop {
+                if !self.strict.load(Ordering::Acquire) || proof.borrow_and_update().since >= need {
+                    return true;
+                }
+                if position.borrow_and_update().state == GateState::Shut {
+                    return false;
+                }
+                self.report(Report::Unproven);
+                let alive = tokio::select! {
+                    changed = proof.changed() => changed.is_ok(),
+                    changed = position.changed() => changed.is_ok(),
+                };
+                if !alive {
+                    return false;
+                }
+            }
+        };
+        tokio::time::timeout(wait, answered).await.unwrap_or(false)
+    }
+
+    /// Прокси сам закрыл соединение. Сайты делают так постоянно, а вот несколько сразу или последнее из открытых —
+    /// повод проверить прокси, не дожидаясь срока.
+    pub(super) fn ended_by_proxy(&self) {
+        let now = self.now();
+        let before = self.ended.swap(now, Ordering::Relaxed);
+        if self.open_tunnels() == 0 || before > 0 && now - before <= TOGETHER {
+            self.report(Report::Failure);
+        }
+    }
+
     /// Следит ли за этой заслонкой связь. Тогда и запасные прокси — её дело.
     pub fn managed(&self) -> bool {
         crate::lock(&self.hook).is_some()
@@ -152,6 +241,7 @@ impl Gate {
     pub fn new_route(&self) {
         self.route.fetch_add(1, Ordering::Relaxed);
         self.heard.store(0, Ordering::Relaxed);
+        self.unprove();
     }
 
     /// Прокси прислал данные по соединению, открытому при номере `route`: он жив.
