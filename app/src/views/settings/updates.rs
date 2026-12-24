@@ -106,7 +106,8 @@ pub fn Updates() -> impl IntoView {
     let checking = RwSignal::new(false);
     let check_error = RwSignal::new(None::<String>);
     let offline = st.pick(|s| s.link.phase == LinkPhase::Offline);
-    let checked_at = st.pick(|s| s.last_update_check);
+    // ноль — тоже «не проверяли»
+    let checked_at = st.pick(|s| s.last_update_check.filter(|&at| at != 0));
     let version = st.pick(|s| s.version.clone());
 
     let step = Memo::new(move |_| {
