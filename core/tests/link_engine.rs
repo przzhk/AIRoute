@@ -410,9 +410,10 @@ fn a_backup_takes_over_and_the_chosen_proxy_comes_back() {
     assert!(w.kinds().contains(&"Switched".to_string()), "{:?}", w.kinds());
     main.set(Mode::Up("DE"));
     eventually("возврат", || Config::load().unwrap().active == "p0");
+    // настройки записываются раньше, чем о возврате узнаёт окно, а связь на запасном тоже Online
+    eventually("окно знает о возврате", || !w.window.view.lock().unwrap().link.on_backup);
     w.wait(LinkPhase::Online, SECS(10));
-    let c = Config::load().unwrap();
-    assert_eq!((c.home_proxy.as_str(), w.window.view.lock().unwrap().link.on_backup), ("", false));
+    assert_eq!(Config::load().unwrap().home_proxy, "");
     assert!(w.kinds().contains(&"Returned".to_string()), "{:?}", w.kinds());
 }
 
