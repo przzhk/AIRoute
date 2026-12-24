@@ -3,10 +3,10 @@
 use crate::commands::{diag::check_and_notify, link::release_now, proxies::set_active_now, settings::set_option_now};
 use crate::diag::log_line;
 use crate::lifecycle::quit;
-use crate::pipeline::Applied;
 use crate::state::{apply_guard, load, lock, next_revision, AppState};
 use crate::view::{active_now, proxy_label};
 use crate::window::{hide, show_main_window, toggle_mini_window};
+use airoute_contract::Applied;
 use airoute_core::config::Config;
 use airoute_core::link::LinkPhase;
 use serde_json::Value;

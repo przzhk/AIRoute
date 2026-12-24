@@ -10,6 +10,7 @@ default-run = "airoute"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+airoute-contract = { path = "../contract" }
 airoute-core = { path = "../core" }
 tauri = { version = "2", features = ["tray-icon", "devtools"] }
 tauri-plugin-notification = "2"

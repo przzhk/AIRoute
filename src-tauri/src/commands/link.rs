@@ -1,9 +1,9 @@
 //! Связь глазами окна: попробовать сейчас, разморозить, прочитать журнал.
 
 use crate::link_host::link;
-use crate::pipeline::Applied;
 use crate::state::{apply_guard, load, lock, AppState};
 use crate::view::publish_state;
+use airoute_contract::Applied;
 use airoute_core::link::LinkEvent;
 use tauri::{AppHandle, State};
 

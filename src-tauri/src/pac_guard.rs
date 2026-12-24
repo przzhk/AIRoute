@@ -4,7 +4,8 @@
 
 use crate::diag::{log_line, startup_log};
 use crate::state::{load, lock};
-use crate::view::app_group;
+use airoute_contract::{AppId, OptionName};
+use airoute_core::config::Config;
 use airoute_core::freeze::rules::Rules;
 use airoute_core::freeze::system_rules;
 use airoute_core::link::Freeze;
@@ -83,13 +84,17 @@ pub(crate) fn freezer() -> Arc<dyn Freeze> {
 /// Замораживаются только программы, включённые в настройках: выключенная ходит мимо прокси по воле человека.
 fn wanted_ids() -> Vec<&'static str> {
     let c = load().unwrap_or_default();
-    APPS.iter()
-        .filter(|a| {
-            let (group, preset) = app_group(a.id);
-            (if preset { &c.presets } else { &c.groups }).get(group) == Some(&true)
-        })
-        .map(|a| a.id)
-        .collect()
+    APPS.iter().filter(|a| routed(&c, a.app_id())).map(|a| a.id).collect()
+}
+
+/// Включён ли набор адресов, который отвечает за маршрут программы.
+fn routed(c: &Config, app: AppId) -> bool {
+    let (sets, set) = match app.route() {
+        OptionName::Group(id) => (&c.groups, id),
+        OptionName::Preset(id) => (&c.presets, id),
+        _ => return false,
+    };
+    sets.get(&set) == Some(&true)
 }
 
 /// Правила для включённых программ. Настоящие — только в выпускной сборке (см. `system_rules`).

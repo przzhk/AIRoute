@@ -2,95 +2,17 @@
 
 use crate::state::{apply_guard, lock, load, next_revision, track_on, AppState, RelayState};
 use crate::{tray, updater};
+use airoute_contract::{AppView, Group, GuardView, ProxyView, State, Theme, ToolView, ToolsView};
 use airoute_core::config::{Config, ProxyEntry};
-use airoute_core::hosts::{Group, GROUPS, PRESETS};
+use airoute_core::hosts::{self, GROUPS, PRESETS};
 use airoute_core::link::{FrozenView, LinkView};
 use airoute_core::platform::{self, APPS};
 use airoute_core::tools::{self, Places, Tool};
 use airoute_core::integrations;
-use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt as _;
-
-#[derive(Clone, Serialize)]
-pub(crate) struct ProxyView {
-    id: String,
-    name: String,
-    scheme: String,
-    display: String,
-    active: bool,
-    incomplete: bool,
-}
-
-#[derive(Clone, Serialize)]
-pub(crate) struct AppView {
-    id: &'static str,
-    name: &'static str,
-    running: bool,
-}
-
-/// Защита от выхода в сеть мимо прокси.
-#[derive(Clone, Serialize)]
-pub(crate) struct GuardView {
-    protect: bool,
-    freeze: bool,
-    released: bool,
-    frozen: Vec<FrozenView>,
-}
-
-/// Инструмент для терминала, который идёт вместе с программой.
-#[derive(Clone, Copy, Default, Serialize)]
-pub(crate) struct ToolView {
-    pub(crate) installed: bool,
-    pub(crate) connected: bool,
-    pub(crate) running: bool,
-}
-
-#[derive(Clone, Copy, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ToolsView {
-    pub(crate) claude_code: ToolView,
-    pub(crate) codex_cli: ToolView,
-}
-
-/// Всё состояние окна. Ключи и типы читает app/src/ipc/types.ts.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StateView {
-    proxies: Vec<ProxyView>,
-    active: Option<String>,
-    failover: bool,
-    relay_port: u16,
-    relay_error: String,
-    pub(crate) on: bool,
-    pub(crate) revision: u64,
-    antigravity: bool,
-    antigravity_installed: bool,
-    env_vars: bool,
-    autostart: bool,
-    auto_check_min: u32,
-    notify: bool,
-    theme: String,
-    /// Когда последний раз проверяли обновления (мс с 1970).
-    last_update_check: Option<i64>,
-    setup_done: bool,
-    groups: &'static [Group],
-    groups_on: BTreeMap<String, bool>,
-    presets: &'static [Group],
-    presets_on: BTreeMap<String, bool>,
-    extra_domains: String,
-    domains: Vec<String>,
-    apps: Vec<AppView>,
-    country: String,
-    ip: String,
-    version: &'static str,
-    on_since: i64,
-    link: LinkView,
-    guard: GuardView,
-    tools: ToolsView,
-}
 
 /// Всё, что нужно для состояния окна помимо самой конфигурации.
 pub(crate) struct StateFacts {
@@ -110,44 +32,62 @@ pub(crate) struct StateFacts {
     pub(crate) last_update_check: Option<i64>,
 }
 
-impl StateView {
-    /// `on_since` получает «включён ли прокси» и отвечает, с какого момента.
-    pub(crate) fn build(c: &Config, f: StateFacts, on_since: impl FnOnce(bool) -> i64) -> Self {
-        let relay_alive = f.relay == RelayState::Ready(c.relay_port) && f.listener_running;
-        let on = routing_active(relay_alive, f.pac, c.proxies.len());
-        StateView {
-            proxies: c.proxies.iter().map(|e| proxy_view(c, e)).collect(),
-            active: c.active_proxy().map(|e| e.id.clone()),
-            failover: c.failover,
-            relay_port: c.relay_port,
-            relay_error: relay_error(&f.relay, c.system_pac, f.pac),
-            on,
-            revision: f.revision,
-            antigravity: c.antigravity,
-            antigravity_installed: f.antigravity_installed,
-            env_vars: c.env_vars,
-            autostart: f.autostart,
-            auto_check_min: c.auto_check_min,
-            notify: c.notify,
-            theme: c.theme.clone(),
-            last_update_check: f.last_update_check,
-            setup_done: c.setup_done,
-            groups: GROUPS,
-            groups_on: c.groups.clone(),
-            presets: PRESETS,
-            presets_on: c.presets.clone(),
-            extra_domains: c.extra_domains.join("\n"),
-            domains: c.domains(),
-            apps: app_views(&f.running),
-            country: f.country,
-            ip: f.ip,
-            version: env!("CARGO_PKG_VERSION"),
-            on_since: on_since(on),
-            link: f.link,
-            guard: GuardView { protect: c.protect, freeze: c.freeze, released: f.released, frozen: f.frozen },
-            tools: f.tools,
-        }
+/// `on_since` получает «включён ли прокси» и отвечает, с какого момента.
+fn build_state(c: &Config, f: StateFacts, on_since: impl FnOnce(bool) -> i64) -> State {
+    let relay_alive = f.relay == RelayState::Ready(c.relay_port) && f.listener_running;
+    let on = routing_active(relay_alive, f.pac, c.proxies.len());
+    State {
+        proxies: c.proxies.iter().map(|e| proxy_view(c, e)).collect(),
+        active: c.active_proxy().map(|e| e.id.clone()),
+        failover: c.failover,
+        relay_port: c.relay_port,
+        relay_error: relay_error(&f.relay, c.system_pac, f.pac),
+        on,
+        revision: f.revision,
+        antigravity: c.antigravity,
+        antigravity_installed: f.antigravity_installed,
+        env_vars: c.env_vars,
+        autostart: f.autostart,
+        auto_check_min: c.auto_check_min,
+        notify: c.notify,
+        theme: theme_view(&c.theme),
+        last_update_check: f.last_update_check,
+        setup_done: c.setup_done,
+        groups: group_views(GROUPS),
+        groups_on: c.groups.clone(),
+        presets: group_views(PRESETS),
+        presets_on: c.presets.clone(),
+        extra_domains: c.extra_domains.join("\n"),
+        domains: c.domains(),
+        apps: app_views(&f.running),
+        country: f.country,
+        ip: f.ip,
+        version: env!("CARGO_PKG_VERSION").into(),
+        on_since: on_since(on),
+        link: f.link,
+        guard: GuardView { protect: c.protect, freeze: c.freeze, released: f.released, frozen: f.frozen },
+        tools: f.tools,
     }
+}
+
+/// Незнакомое значение в настройках значит то же, что «system»: тема как в Windows.
+fn theme_view(saved: &str) -> Theme {
+    match saved {
+        "light" => Theme::Light,
+        "dark" => Theme::Dark,
+        _ => Theme::System,
+    }
+}
+
+/// Наборы адресов для окна: что отклоняется, ему знать незачем.
+fn group_views(sets: &[hosts::Group]) -> Vec<Group> {
+    let view = |g: &hosts::Group| Group {
+        id: g.id.into(),
+        name: g.name.into(),
+        hint: g.hint.into(),
+        domains: g.domains.iter().map(|&d| d.into()).collect(),
+    };
+    sets.iter().map(view).collect()
 }
 
 /// Claude Code и Codex CLI: стоят ли, прописан ли им релей, запущены ли.
@@ -180,20 +120,9 @@ fn proxy_view(c: &Config, e: &ProxyEntry) -> ProxyView {
     }
 }
 
-/// Какой набор адресов отвечает за программу и где он лежит: среди готовых наборов (true) или основных.
-pub(crate) fn app_group(id: &str) -> (&'static str, bool) {
-    match id {
-        "claude" => ("claude", false),
-        "chatgpt" => ("openai", false),
-        "antigravity" => ("antigravity", false),
-        "cursor" => ("cursor", true),
-        _ => ("", false),
-    }
-}
-
 fn app_views(running: &HashSet<&'static str>) -> Vec<AppView> {
     APPS.iter()
-        .map(|a| AppView { id: a.id, name: a.name, running: running.contains(a.id) })
+        .map(|a| AppView { id: a.app_id(), name: a.name.into(), running: running.contains(a.id) })
         .collect()
 }
 
@@ -217,7 +146,7 @@ pub(crate) fn active_now(app: &AppHandle, c: &Config) -> bool {
 }
 
 /// Состояние окна по настройкам и тому, что сейчас в системе. Только под apply_guard: вместе с состоянием берётся его номер.
-pub(crate) fn state_view(app: &AppHandle, c: &Config) -> StateView {
+pub(crate) fn state_view(app: &AppHandle, c: &Config) -> State {
     let st = app.state::<AppState>();
     let facts = StateFacts {
         relay: st.relay_state(),
@@ -235,11 +164,11 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> StateView {
         tools: tools_view(c),
         last_update_check: updater::last_check(),
     };
-    StateView::build(c, facts, track_on)
+    build_state(c, facts, track_on)
 }
 
 /// Отдать свежее состояние окну и трею. Только под apply_guard.
-pub(crate) fn publish_state(app: &AppHandle, c: &Config) -> StateView {
+pub(crate) fn publish_state(app: &AppHandle, c: &Config) -> State {
     let s = state_view(app, c);
     let _ = app.emit("state", &s);
     tray::post(app, tray::tray_model(c, s.on, s.link.phase, !s.guard.frozen.is_empty()), s.revision);
@@ -263,6 +192,7 @@ pub(crate) async fn push_state_off_worker(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airoute_contract::AppId;
     use airoute_core::link::LinkPhase;
     use airoute_core::proxy::Proxy;
     use serde_json::{json, Value};
@@ -283,7 +213,7 @@ mod tests {
             country: "DE".into(),
             ip: "1.2.3.4".into(),
             link: LinkView { phase: LinkPhase::Reconnecting, since: 5, reason: "нет ответа".into(), next_try_at: Some(9), on_backup: false },
-            frozen: vec![FrozenView { id: "claude".into(), name: "Claude".into(), processes: 3 }],
+            frozen: vec![FrozenView { id: AppId::Claude, name: "Claude".into(), processes: 3 }],
             released: false,
             tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, ..Default::default() },
             last_update_check: Some(4),
@@ -291,7 +221,7 @@ mod tests {
     }
 
     fn state_of(c: &Config, f: StateFacts) -> Value {
-        serde_json::to_value(StateView::build(c, f, |on| if on { 1000 } else { 0 })).unwrap()
+        serde_json::to_value(build_state(c, f, |on| if on { 1000 } else { 0 })).unwrap()
     }
 
     fn sample() -> Config {
@@ -303,11 +233,12 @@ mod tests {
         c
     }
 
-    /// Окно читает именно эти ключи и типы (app/src/ipc/types.ts).
+    /// Как выглядят эти ключи и типы в JSON, проверяет договор (airoute-contract); здесь — что в них кладётся.
     #[test]
     fn state_json_is_exactly_what_the_ui_reads() {
         let c = sample();
         let display = |i: usize| c.proxies[i].proxy.display();
+        let sets = |list: &[hosts::Group]| list.iter().map(|g| json!({"id": g.id, "name": g.name, "hint": g.hint, "domains": g.domains})).collect::<Vec<_>>();
         let mut expected = json!({
             "proxies": [
                 {"id": "p1", "name": "Мой", "scheme": "http", "display": display(0), "active": false, "incomplete": false},
@@ -328,9 +259,9 @@ mod tests {
             "theme": "system",
             "lastUpdateCheck": 4,
             "setupDone": false,
-            "groups": GROUPS,
+            "groups": sets(GROUPS),
             "groupsOn": {"antigravity": true, "claude": true, "openai": false, "other": true},
-            "presets": PRESETS,
+            "presets": sets(PRESETS),
             "presetsOn": {"cursor": true},
             "extraDomains": "a.com\nb.org",
             "domains": c.domains(),
@@ -355,10 +286,11 @@ mod tests {
     }
 
     #[test]
-    fn answer_to_a_change_is_state_and_messages() {
-        let c = sample();
-        let applied = crate::pipeline::Applied { state: StateView::build(&c, facts(), |_| 1000), msgs: vec!["Прокси удалён.".into()] };
-        assert_eq!(serde_json::to_value(applied).unwrap(), json!({"state": state_of(&c, facts()), "msgs": ["Прокси удалён."]}));
+    fn unknown_theme_is_shown_as_system() {
+        for (saved, shown) in [("system", "system"), ("light", "light"), ("dark", "dark"), ("sepia", "system")] {
+            let c = Config { theme: saved.into(), ..sample() };
+            assert_eq!(state_of(&c, facts())["theme"], json!(shown), "{saved}");
+        }
     }
 
     #[test]

@@ -57,7 +57,7 @@ pub struct Relay {
     log: Callback,
     /// Завершение проходит через владельца релея, чтобы вернуть настройки Windows.
     pub on_quit: Option<Arc<dyn Fn() + Send + Sync>>,
-    pub stats: Arc<crate::stats::Stats>,
+    pub stats: Arc<crate::stats::Counters>,
     /// Локальные порты sing-box для прокси vless: id -> порт.
     pub vless_ports: Ports,
     /// Пускать ли соединения с сервисами ИИ. Без связи заслонка всегда открыта.

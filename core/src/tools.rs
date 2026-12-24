@@ -9,25 +9,8 @@ pub mod install;
 
 use crate::config::home_dir;
 use crate::platform;
-use serde::{Deserialize, Serialize};
+pub use airoute_contract::Tool;
 use std::path::{Path, PathBuf};
-
-/// Имена в командах и событиях окна ("claudeCode" | "codexCli").
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Tool {
-    ClaudeCode,
-    CodexCli,
-}
-
-impl Tool {
-    pub fn name(self) -> &'static str {
-        match self {
-            Tool::ClaudeCode => "Claude Code",
-            Tool::CodexCli => "Codex CLI",
-        }
-    }
-}
 
 /// Где искать. Собирается из окружения один раз на поиск, а в тестах — из временной папки.
 #[derive(Clone, Debug, Default)]
@@ -278,10 +261,5 @@ mod tests {
         let sep = if cfg!(windows) { ";" } else { ":" };
         let lists = [["/a", "/B/", "", "/a/"].join(sep), ["/b", "/c"].join(sep)];
         assert_eq!(path_dirs(&lists), ["/a", "/B/", "/c"].map(PathBuf::from));
-    }
-
-    #[test]
-    fn names_for_the_window() {
-        assert_eq!(serde_json::to_string(&ALL).unwrap(), r#"["claudeCode","codexCli"]"#);
     }
 }

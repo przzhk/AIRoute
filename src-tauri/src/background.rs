@@ -6,11 +6,11 @@ use crate::link_host::link;
 use crate::pac_guard;
 use crate::relay_host::relay_lost;
 use crate::state::{load, lock, notify, AppState, RelayState};
-use crate::updater::{find_update, Release};
+use crate::updater::{find_update, release_of};
 use crate::view::push_state;
 use airoute_core::platform;
 use airoute_core::relay::relay_alive;
-use airoute_core::stats::Stats;
+use airoute_core::stats::Counters;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,12 +56,12 @@ fn watchdog(app: AppHandle) {
 #[derive(Default)]
 struct StatsCursor {
     /// Счётчики (None — релея нет) и их ревизия.
-    sent: Option<(Option<Arc<Stats>>, u64)>,
+    sent: Option<(Option<Arc<Counters>>, u64)>,
 }
 
 impl StatsCursor {
     /// Есть ли что отправить. Если есть, считает это отправленным.
-    fn advance(&mut self, stats: Option<&Arc<Stats>>) -> bool {
+    fn advance(&mut self, stats: Option<&Arc<Counters>>) -> bool {
         let revision = stats.map_or(0, |s| s.revision());
         let unchanged = self.sent.as_ref().is_some_and(|(sent, r)| *r == revision && sent.as_ref().map(Arc::as_ptr) == stats.map(Arc::as_ptr));
         if !unchanged {
@@ -95,7 +95,7 @@ async fn update_loop(app: AppHandle) {
         match find_update(&app).await {
             Ok(found) => {
                 if let Some(u) = found {
-                    let _ = app.emit("update", Release::from(&u));
+                    let _ = app.emit("update", release_of(&u));
                     if told != u.version {
                         told = u.version.clone();
                         log_line(&format!("обновление: есть версия {}", u.version));
@@ -133,7 +133,7 @@ mod tests {
         // сначала — даже без релея, потом тишина
         assert!(cursor.advance(None));
         assert!(!cursor.advance(None));
-        let stats = Arc::new(Stats::default());
+        let stats = Arc::new(Counters::default());
         assert!(cursor.advance(Some(&stats)));
         assert!(!cursor.advance(Some(&stats)));
         let open = stats.open();
@@ -145,7 +145,7 @@ mod tests {
         stats.reset();
         assert!(cursor.advance(Some(&stats)));
         // новый релей с той же ревизией тоже надо отправить
-        let (a, b) = (Arc::new(Stats::default()), Arc::new(Stats::default()));
+        let (a, b) = (Arc::new(Counters::default()), Arc::new(Counters::default()));
         assert!(cursor.advance(Some(&a)));
         assert!(cursor.advance(Some(&b)));
         assert!(cursor.advance(None));

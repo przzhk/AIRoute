@@ -1,33 +1,36 @@
 //! Проверка прокси: связь, IP, страна, доступ к сервисам, задержка и скорость.
 
 use crate::config::{relay_url, Config};
-use serde::Serialize;
+use airoute_contract::{CheckItem, Status};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    Ok,
-    Warn,
-    Fail,
+/// Итог проверки: строки для окна и то, что из них запоминает сама программа.
+pub struct Checks {
+    pub items: Vec<CheckItem>,
+    /// Внешний IP; None — проверка его не узнала.
+    pub ip: Option<String>,
+    /// Код страны этого IP; None — проверка его не узнала.
+    pub country: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct CheckItem {
-    pub id: String,
-    pub name: String,
-    pub status: Status,
-    pub text: String,
-    pub ms: Option<u64>,
-    /// Само значение без подписи: IP у «conn», код страны у «country». В окно не уходит.
-    #[serde(skip)]
-    pub value: Option<String>,
+impl Checks {
+    /// Проверка кончилась одной неудачной строкой.
+    fn failed(id: &str, name: &str, text: String) -> Checks {
+        Checks { items: vec![item(id, name, Status::Fail, text)], ip: None, country: None }
+    }
+
+    /// Связь есть: первые две строки и то, что из них запомнить.
+    fn connected(ip: String, country: String, ms: u64) -> Checks {
+        let conn = CheckItem { ms: Some(ms), ..item("conn", "Связь с прокси", Status::Ok, format!("Внешний IP: {ip}")) };
+        let items = vec![conn, country_item(&country)];
+        Checks { items, ip: Some(ip), country: (!country.is_empty()).then_some(country) }
+    }
 }
 
 pub const BLOCKED: &[&str] = &["RU", "BY", "CN", "HK", "MO", "IR", "KP", "SY", "CU"];
 
 fn item(id: &str, name: &str, status: Status, text: String) -> CheckItem {
-    CheckItem { id: id.into(), name: name.into(), status, text, ms: None, value: None }
+    CheckItem { id: id.into(), name: name.into(), status, text, ms: None }
 }
 
 /// Проверка доступа к одному сервису: куда обратиться и как по ответу понять отказ по стране.
@@ -143,24 +146,21 @@ pub async fn speed(port: u16) -> Result<f64, String> {
     Ok(total as f64 * 8.0 / secs / 1_000_000.0)
 }
 
-pub async fn run_checks(cfg: &Config) -> Vec<CheckItem> {
+pub async fn run_checks(cfg: &Config) -> Checks {
     let port = cfg.relay_port;
     if cfg.proxies.is_empty() {
-        return vec![item("proxy", "Прокси", Status::Fail, "Сначала добавьте прокси.".into())];
+        return Checks::failed("proxy", "Прокси", "Сначала добавьте прокси.".into());
     }
     let t = Instant::now();
     let (ip, country) = match ip_and_country(port).await {
         Ok(found) => found,
-        Err(e) => return vec![item("conn", "Связь с прокси", Status::Fail, e)],
+        Err(e) => return Checks::failed("conn", "Связь с прокси", e),
     };
-    let conn = CheckItem {
-        ms: Some(t.elapsed().as_millis() as u64),
-        value: Some(ip.clone()),
-        ..item("conn", "Связь с прокси", Status::Ok, format!("Внешний IP: {ip}"))
-    };
-    let mut out = vec![conn, country_item(&country)];
-    out.extend(run_probes(&client_via_relay(port, Duration::from_secs(20)), &country).await);
-    out
+    let ms = t.elapsed().as_millis() as u64;
+    let probes = run_probes(&client_via_relay(port, Duration::from_secs(20)), &country).await;
+    let mut checks = Checks::connected(ip, country, ms);
+    checks.items.extend(probes);
+    checks
 }
 
 fn country_item(country: &str) -> CheckItem {
@@ -171,8 +171,7 @@ fn country_item(country: &str) -> CheckItem {
     } else {
         (Status::Ok, country.to_string())
     };
-    let value = (!country.is_empty()).then(|| country.to_string());
-    CheckItem { value, ..item("country", "Страна IP", status, text) }
+    item("country", "Страна IP", status, text)
 }
 
 /// Все сервисы проверяются одновременно: ждать приходится только самый медленный. Порядок — как в списке.
@@ -242,17 +241,18 @@ mod tests {
     async fn run_checks_without_proxies_returns_add_proxy_item() {
         let got = run_checks(&Config::default()).await;
         assert_eq!(
-            serde_json::to_string(&got).unwrap(),
+            serde_json::to_string(&got.items).unwrap(),
             r#"[{"id":"proxy","name":"Прокси","status":"fail","text":"Сначала добавьте прокси.","ms":null}]"#
         );
+        assert_eq!((got.ip, got.country), (None, None));
     }
 
     #[tokio::test]
     async fn run_checks_with_dead_relay_returns_only_the_conn_failure() {
         let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let got = run_checks(&config(dead)).await;
-        assert_eq!(got.len(), 1);
-        let v = serde_json::to_value(&got[0]).unwrap();
+        assert_eq!((got.items.len(), got.ip, got.country), (1, None, None));
+        let v = serde_json::to_value(&got.items[0]).unwrap();
         assert_eq!((v["id"].as_str(), v["name"].as_str(), v["status"].as_str(), v["ms"].is_null()), (Some("conn"), Some("Связь с прокси"), Some("fail"), true));
     }
 
@@ -300,15 +300,25 @@ mod tests {
     }
 
     #[test]
-    fn country_item_texts_and_values() {
-        for (country, status, text, value) in [
-            ("", Status::Warn, "Не удалось узнать страну", None),
-            ("DE", Status::Ok, "DE", Some("DE")),
-            ("RU", Status::Fail, "RU — Claude, ChatGPT и Google там не работают. Нужен прокси из другой страны.", Some("RU")),
+    fn country_item_texts() {
+        for (country, status, text) in [
+            ("", Status::Warn, "Не удалось узнать страну"),
+            ("DE", Status::Ok, "DE"),
+            ("RU", Status::Fail, "RU — Claude, ChatGPT и Google там не работают. Нужен прокси из другой страны."),
         ] {
             let i = country_item(country);
             assert_eq!(i.status, status, "{country}");
-            assert_eq!((i.id.as_str(), i.name.as_str(), i.text.as_str(), i.value.as_deref()), ("country", "Страна IP", text, value));
+            assert_eq!((i.id.as_str(), i.name.as_str(), i.text.as_str()), ("country", "Страна IP", text));
+        }
+    }
+
+    /// Неподходящая страна тоже запоминается, а неузнанная не затирает прежнюю.
+    #[test]
+    fn what_the_check_learned_is_kept() {
+        for (country, kept) in [("DE", Some("DE")), ("RU", Some("RU")), ("", None)] {
+            let got = Checks::connected("1.2.3.4".into(), country.into(), 5);
+            assert_eq!((got.ip.as_deref(), got.country.as_deref()), (Some("1.2.3.4"), kept), "{country}");
+            assert_eq!(got.items.iter().map(|i| (i.id.as_str(), i.ms)).collect::<Vec<_>>(), [("conn", Some(5)), ("country", None)]);
         }
     }
 }
