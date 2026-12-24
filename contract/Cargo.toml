@@ -1,6 +1,6 @@
 [package]
 name = "airoute-contract"
-version = "2.5.0"
+version = "2.5.1"
 edition = "2021"
 description = "Договор окна AIRoute с программой: состояние, ответы команд и события"
 
