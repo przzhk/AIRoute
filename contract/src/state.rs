@@ -150,6 +150,21 @@ pub enum LinkPhase {
     Blocked,
 }
 
+impl LinkPhase {
+    /// То же имя, что в JSON: по нему состояние различают стили.
+    pub fn name(self) -> &'static str {
+        match self {
+            LinkPhase::Off => "off",
+            LinkPhase::Starting => "starting",
+            LinkPhase::Online => "online",
+            LinkPhase::Checking => "checking",
+            LinkPhase::Reconnecting => "reconnecting",
+            LinkPhase::Offline => "offline",
+            LinkPhase::Blocked => "blocked",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkView {
@@ -309,10 +324,9 @@ pub(crate) mod tests {
     fn words_of_the_state() {
         roundtrip([Theme::System, Theme::Light, Theme::Dark], json!(["system", "light", "dark"]));
         use LinkPhase::*;
-        roundtrip(
-            [Off, Starting, Online, Checking, Reconnecting, Offline, Blocked],
-            json!(["off", "starting", "online", "checking", "reconnecting", "offline", "blocked"]),
-        );
+        let phases = [Off, Starting, Online, Checking, Reconnecting, Offline, Blocked];
+        roundtrip(phases, json!(["off", "starting", "online", "checking", "reconnecting", "offline", "blocked"]));
+        roundtrip(phases, json!(phases.map(LinkPhase::name)));
         roundtrip([Tool::ClaudeCode, Tool::CodexCli], json!(["claudeCode", "codexCli"]));
     }
 

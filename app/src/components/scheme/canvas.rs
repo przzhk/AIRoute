@@ -86,7 +86,7 @@ where
     let children = StoredValue::new(children);
 
     view! {
-        <div node_ref=node class=if small { "scheme small" } else { "scheme" } data-phase=move || phase_name(phase.get())
+        <div node_ref=node class=if small { "scheme small" } else { "scheme" } data-phase=move || phase.get().name()
             data-lit=move || paint.get().coloured.then_some("true") data-tone=move || paint.get().tone
             data-inked=move || paint.get().recovered.then_some("true") data-tauri-drag-region=small.then_some("true")>
             <Show when=move || ready.get()>
@@ -103,18 +103,6 @@ where
                 <Nodes layout=l on_toggle=on_toggle on_proxy=on_proxy />
             </Show>
         </div>
-    }
-}
-
-fn phase_name(phase: LinkPhase) -> &'static str {
-    match phase {
-        LinkPhase::Off => "off",
-        LinkPhase::Starting => "starting",
-        LinkPhase::Online => "online",
-        LinkPhase::Checking => "checking",
-        LinkPhase::Reconnecting => "reconnecting",
-        LinkPhase::Offline => "offline",
-        LinkPhase::Blocked => "blocked",
     }
 }
 

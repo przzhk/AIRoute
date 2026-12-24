@@ -6,7 +6,6 @@ pub mod event_list;
 pub mod guard_panel;
 pub mod speed;
 
-use self::check_result::Checked;
 use self::conn_panel::ConnPanel;
 use self::guard_panel::GuardPanel;
 use crate::components::button::{Button, Size, Variant};
@@ -15,8 +14,7 @@ use crate::components::scheme::field::Field;
 use crate::components::scheme::power::use_power;
 use crate::components::scheme::stations::StationId;
 use crate::components::sheet::Sheet;
-use crate::ipc::api;
-use crate::store::{St, Store};
+use crate::store::{Checks, St};
 use crate::windows::Tab;
 use leptos::prelude::*;
 use std::cell::Cell;
@@ -58,40 +56,27 @@ fn Start(go: Callback<Tab>, open_setup: Callback<()>) -> impl IntoView {
 
 #[component]
 fn Dashboard(go: Callback<Tab>) -> impl IntoView {
-    let store = Store::get();
     let power = use_power();
-    let checked = RwSignal::new(None::<Checked>);
-    let checking = RwSignal::new(false);
+    let checks = Checks::new();
     let sheet = RwSignal::new(false);
-    // проверка идёт долго: страницу могли закрыть, не дождавшись ответа
     let check = move |()| {
-        checking.set(true);
         spawn_local(async move {
-            match api::run_checks().await {
-                Ok(items) => {
-                    let answer = Checked { items, at: js_sys::Date::now() as i64 };
-                    let failed = answer.problems() > 0;
-                    checked.try_set(Some(answer));
-                    if failed {
-                        sheet.try_set(true);
-                    }
-                }
-                Err(e) => store.toasts.error(e),
+            if checks.run().await.is_some_and(|checked| checked.problems() > 0) {
+                sheet.try_set(true);
             }
-            checking.try_set(false);
         });
     };
     let station = move |id| {
         WANTED.set(Some(id));
         go.run(Tab::Apps);
     };
-    let answered = Memo::new(move |_| checked.with(Option::is_some));
-    let items = Signal::derive(move || checked.with(|c| c.as_ref().map(|c| c.items.clone()).unwrap_or_default()));
+    let answered = Memo::new(move |_| checks.last.with(Option::is_some));
+    let items = Signal::derive(move || checks.last.with(|c| c.as_ref().map(|c| c.items.clone()).unwrap_or_default()));
     view! {
         <main class="page home">
             <Field on_toggle=move |()| power.toggle() on_station=station on_proxy=move |()| go.run(Tab::Proxies) />
             <div class="low">
-                <ConnPanel checked=checked checking=checking on_check=check on_details=move |()| sheet.set(true) />
+                <ConnPanel checked=checks.last checking=checks.checking on_check=check on_details=move |()| sheet.set(true) />
                 <GuardPanel />
             </div>
 

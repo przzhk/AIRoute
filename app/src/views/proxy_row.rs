@@ -42,18 +42,6 @@ fn part<T: Default + PartialEq + Send + Sync + 'static>(link: Memo<Option<Link>>
     Memo::new(move |_| link.with(|link| link.as_ref().map(read).unwrap_or_default()))
 }
 
-fn phase_name(phase: LinkPhase) -> &'static str {
-    match phase {
-        LinkPhase::Off => "off",
-        LinkPhase::Starting => "starting",
-        LinkPhase::Online => "online",
-        LinkPhase::Checking => "checking",
-        LinkPhase::Reconnecting => "reconnecting",
-        LinkPhase::Offline => "offline",
-        LinkPhase::Blocked => "blocked",
-    }
-}
-
 /// Что сейчас с рабочим прокси: слова из состояния связи, а пока ждём — сколько до новой попытки.
 #[component]
 fn LinkLine() -> impl IntoView {
@@ -176,7 +164,7 @@ pub fn ProxyRow(id: String, #[prop(into)] ping: Signal<Option<Ping>>, on_ping: C
     let labelled = move |what: &'static str| move || format!("{what}: {}", name.get());
 
     view! {
-        <li class=move || if active.get() { format!("px on {}", phase_name(phase.get())) } else { "px".into() }>
+        <li class=move || if active.get() { format!("px on {}", phase.get().name()) } else { "px".into() }>
             <button type="button" class="node" aria-pressed=move || active.get().to_string() aria-label=move || format!("Использовать «{}»", name.get())
                 title=move || if active.get() { "Этот прокси используется" } else { "Использовать этот прокси" } on:click=choose>
                 {move || index.get() + 1}

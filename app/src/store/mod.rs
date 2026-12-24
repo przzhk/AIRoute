@@ -2,6 +2,7 @@
 //! Подписки на события оформляются один раз и не снимаются: окно либо живёт, либо убрано из памяти целиком.
 
 mod app_state;
+mod checks;
 mod clock;
 mod installs;
 mod link_events;
@@ -10,12 +11,13 @@ mod toasts;
 mod update;
 
 pub use app_state::{AppState, St};
+pub use checks::{Checked, Checks};
 pub use clock::Clock;
 pub use installs::{Installs, Job};
 pub use link_events::LinkEvents;
 pub use native::Native;
 pub use toasts::{ToastItem, ToastKind, Toasts};
-pub use update::{UpdateState, Updates};
+pub use update::Updates;
 
 use crate::ipc::{api, on};
 use airoute_contract::{Applied, LatencyPoint, OptionName, Stats};

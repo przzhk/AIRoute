@@ -1,13 +1,13 @@
 //! Связь: страна, адрес, задержка с графиком, проверка и скорость. Замеры перерисовывают только эту панель.
 
-use super::check_result::{CheckResult, Checked};
+use super::check_result::CheckResult;
 use super::speed::{use_speed, Speed};
 use crate::components::button::{Button, Size};
 use crate::components::latency_chart::LatencyChart;
 use crate::components::uptime::Uptime;
 use crate::kit::format::{country_name, fmt_speed, quality};
 use crate::kit::latency::visible_latency;
-use crate::store::{St, Store};
+use crate::store::{Checked, St, Store};
 use airoute_contract::{LatencyPoint, LinkPhase, State};
 use leptos::prelude::*;
 

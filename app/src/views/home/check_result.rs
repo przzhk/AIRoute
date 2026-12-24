@@ -1,22 +1,8 @@
-//! Проверка прокси: её ответ и итог под шапкой связи — что вышло и как давно.
+//! Итог проверки прокси под шапкой связи: что вышло и как давно.
 
 use crate::components::ico::{Ico, Icon};
 use crate::store::Store;
-use airoute_contract::{CheckItem, Status};
 use leptos::prelude::*;
-
-/// Ответ последней проверки и когда он пришёл (мс с 1970).
-#[derive(Clone, PartialEq)]
-pub struct Checked {
-    pub items: Vec<CheckItem>,
-    pub at: i64,
-}
-
-impl Checked {
-    pub fn problems(&self) -> usize {
-        self.items.iter().filter(|item| item.status == Status::Fail).count()
-    }
-}
 
 #[component]
 pub fn CheckResult(#[prop(into)] problems: Signal<usize>, #[prop(into)] at: Signal<i64>, on_open: Callback<()>) -> impl IntoView {
