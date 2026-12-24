@@ -2,12 +2,12 @@
 
 use airoute_core::config::{normalize_domain, relay_url, Config, ProxyEntry};
 use airoute_core::proxy::parse_proxy;
-use airoute_core::stats::Stats;
+use airoute_core::stats::Counters;
 use std::time::Duration;
 
 #[test]
 fn snapshot_sorts_by_traffic_and_returns_newest_150() {
-    let s = Stats::default();
+    let s = Counters::default();
     for i in 0..400u64 {
         s.record(&format!("n{i}.example.com:443"), "p", 1, i, Duration::from_millis(i), None);
     }
@@ -24,7 +24,7 @@ fn snapshot_sorts_by_traffic_and_returns_newest_150() {
 
 #[test]
 fn snapshot_json_keeps_its_shape() {
-    let s = Stats::default();
+    let s = Counters::default();
     s.record("a.b.example.com:443", "P", 2, 3, Duration::from_millis(4), None);
     let mut v = serde_json::to_value(s.snapshot()).unwrap();
     v["log"][0]["ts"] = 0.into();
@@ -36,7 +36,7 @@ fn snapshot_json_keeps_its_shape() {
 
 #[test]
 fn reset_clears_totals_hosts_log_but_not_active() {
-    let s = Stats::default();
+    let s = Counters::default();
     let r0 = s.revision();
     let guard = s.open();
     s.record("x.test:1", "p", 1, 2, Duration::ZERO, None);

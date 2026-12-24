@@ -4,12 +4,12 @@ use crate::diag::log_line;
 use crate::pipeline::{commit, reconcile};
 use crate::queue::in_settings;
 use crate::state::{load, lock, AppState};
+use airoute_contract::InstallProgress;
 use airoute_core::integrations;
 use airoute_core::link::LinkPhase;
 use airoute_core::tools::computer::ThisComputer;
 use airoute_core::tools::install::{install, Cancel, Setup, Stage};
 use airoute_core::tools::{self, Places, Tool};
-use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -67,14 +67,6 @@ fn connect_result(connected: bool, system_pac: bool, tool: Tool, problems: &[Str
     }
 }
 
-/// Событие "install".
-#[derive(Clone, Serialize)]
-struct InstallEvent {
-    tool: Tool,
-    stage: Stage,
-    percent: Option<u8>,
-}
-
 #[tauri::command]
 pub(crate) async fn install_tool(app: AppHandle, tool: Tool) -> Result<(), String> {
     let (_installing, cancel) = Installing::begin(tool)?;
@@ -86,7 +78,7 @@ pub(crate) async fn install_tool(app: AppHandle, tool: Tool) -> Result<(), Strin
 
     let window = app.clone();
     let progress = move |stage, percent| {
-        let _ = window.emit("install", InstallEvent { tool, stage, percent });
+        let _ = window.emit("install", InstallProgress { tool, stage, percent });
     };
     let setup = tauri::async_runtime::spawn_blocking(move || Setup::official(c.relay_port)).await.map_err(|e| e.to_string())?;
     log_line(&format!("установка {}: начата", tool.name()));
@@ -198,11 +190,5 @@ mod tests {
         assert!(!changed(&seen, nothing));
         assert!(changed(&seen, installed));
         assert!(!changed(&seen, installed));
-    }
-
-    #[test]
-    fn event_is_what_the_window_reads() {
-        let event = InstallEvent { tool: Tool::ClaudeCode, stage: Stage::Download, percent: Some(7) };
-        assert_eq!(serde_json::to_value(event).unwrap(), serde_json::json!({"tool": "claudeCode", "stage": "download", "percent": 7}));
     }
 }

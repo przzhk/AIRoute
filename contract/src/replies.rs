@@ -92,3 +92,55 @@ pub struct UpdateInfo {
     #[serde(flatten)]
     pub release: Option<Release>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::roundtrip;
+    use crate::state::tests::{sample_state, sample_state_json};
+    use serde_json::json;
+
+    #[test]
+    fn answer_to_a_change_is_state_and_messages() {
+        roundtrip(Applied { state: sample_state(), msgs: vec!["Прокси удалён.".into()] }, json!({"state": sample_state_json(), "msgs": ["Прокси удалён."]}));
+    }
+
+    #[test]
+    fn parsed_proxy_and_check_item() {
+        roundtrip(ParsedProxy { display: "http://1.2.3.4:80".into() }, json!({"display": "http://1.2.3.4:80"}));
+        let item = CheckItem { id: "conn".into(), name: "Связь".into(), status: Status::Ok, text: "да".into(), ms: None };
+        roundtrip(item, json!({"id": "conn", "name": "Связь", "status": "ok", "text": "да", "ms": null}));
+        roundtrip([Status::Ok, Status::Warn, Status::Fail], json!(["ok", "warn", "fail"]));
+    }
+
+    #[test]
+    fn traffic() {
+        let stats = Stats {
+            active: 1,
+            total_up: 2,
+            total_down: 3,
+            hosts: vec![HostStat { host: "example.com".into(), up: 2, down: 3, conns: 1, errors: 0 }],
+            log: vec![ConnLog { ts: 5, host: "a.example.com:443".into(), via: "P".into(), up: 2, down: 3, ms: 4, error: None }],
+        };
+        roundtrip(stats, json!({"active": 1, "total_up": 2, "total_down": 3,
+            "hosts": [{"host": "example.com", "up": 2, "down": 3, "conns": 1, "errors": 0}],
+            "log": [{"ts": 5, "host": "a.example.com:443", "via": "P", "up": 2, "down": 3, "ms": 4, "error": null}]}));
+    }
+
+    #[test]
+    fn route_of_an_address() {
+        let answer = RouteOf { host: "claude.ai".into(), route: Decision::Proxy, group: Some("claude".into()) };
+        roundtrip(answer, json!({"host": "claude.ai", "route": "proxy", "group": "claude"}));
+        roundtrip([Decision::Proxy, Decision::Blocked, Decision::Direct], json!(["proxy", "blocked", "direct"]));
+    }
+
+    /// Поля обновления лежат рядом с `available`: без обновления их нет совсем.
+    #[test]
+    fn update_answer_has_version_only_when_available() {
+        roundtrip(UpdateInfo { available: false, release: None }, json!({"available": false}));
+        for notes in [Some("что нового".to_string()), None] {
+            let release = Release { version: "3.0.0".into(), notes: notes.clone() };
+            roundtrip(UpdateInfo { available: true, release: Some(release) }, json!({"available": true, "version": "3.0.0", "notes": notes}));
+        }
+    }
+}

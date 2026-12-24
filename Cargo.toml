@@ -14,3 +14,5 @@ panic = "unwind"
 inherits = "release"
 opt-level = "z"
 panic = "abort"
+# полный strip стирает список возможностей WASM, а без него wasm-opt отвергает memory.copy; имена он уберёт сам
+strip = "debuginfo"

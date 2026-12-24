@@ -11,7 +11,7 @@
 
 use super::{find, Places, Tool};
 use crate::config::{relay_url, NO_PROXY_LIST};
-use serde::Serialize;
+pub use airoute_contract::Stage;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,15 +32,6 @@ const NEEDED_SPACE: u64 = 1_500_000_000;
 const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Столько сервер может молчать посреди загрузки.
 const STALL: Duration = Duration::from_secs(60);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Stage {
-    Prepare,
-    Download,
-    Install,
-    Connect,
-}
 
 /// Кнопка «Отмена».
 #[derive(Clone, Default)]

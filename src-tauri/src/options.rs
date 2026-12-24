@@ -1,72 +1,27 @@
 //! Какие настройки меняют окно и трей и что это значит для конфигурации. Здесь только правила, без системы.
 
+use airoute_contract::{OptionName, MAX_CHECK_MIN};
 use airoute_core::config::{self, Config};
 use serde_json::Value;
-use std::str::FromStr;
 
-/// Имя настройки из set_option (app/src/ipc/api.ts).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum OptionName {
-    TogglePower,
-    Antigravity,
-    EnvVars,
-    Failover,
-    Notify,
-    Protect,
-    Freeze,
-    SetupDone,
-    AutoCheckMin,
-    Theme,
-    Autostart,
-    Group(String),
-    Preset(String),
+/// Включает подключение программ, а без прокси подключать нечего.
+fn needs_proxy(option: &OptionName) -> bool {
+    matches!(option, OptionName::TogglePower) || clears_pause(option)
 }
 
-impl FromStr for OptionName {
-    type Err = String;
-
-    fn from_str(name: &str) -> Result<Self, String> {
-        Ok(match name {
-            "togglePower" => Self::TogglePower,
-            "antigravity" => Self::Antigravity,
-            "envVars" => Self::EnvVars,
-            "failover" => Self::Failover,
-            "notify" => Self::Notify,
-            "protect" => Self::Protect,
-            "freeze" => Self::Freeze,
-            "setupDone" => Self::SetupDone,
-            "autoCheckMin" => Self::AutoCheckMin,
-            "theme" => Self::Theme,
-            "autostart" => Self::Autostart,
-            _ => match (name.strip_prefix("group:"), name.strip_prefix("preset:")) {
-                (Some(id), _) => Self::Group(id.into()),
-                (_, Some(id)) => Self::Preset(id.into()),
-                _ => return Err(format!("неизвестная настройка {name}")),
-            },
-        })
-    }
-}
-
-impl OptionName {
-    /// Включает подключение программ, а без прокси подключать нечего.
-    fn needs_proxy(&self) -> bool {
-        matches!(self, Self::TogglePower) || self.clears_pause()
-    }
-
-    /// Ручной переключатель отдельной интеграции: что было до паузы главной кнопкой, больше не важно.
-    fn clears_pause(&self) -> bool {
-        matches!(self, Self::Antigravity | Self::EnvVars)
-    }
+/// Ручной переключатель отдельной интеграции: что было до паузы главной кнопкой, больше не важно.
+fn clears_pause(option: &OptionName) -> bool {
+    matches!(option, OptionName::Antigravity | OptionName::EnvVars)
 }
 
 /// Изменить конфигурацию одной настройкой. `active` — включён ли прокси сейчас (для togglePower).
 pub(crate) fn apply_option(c: &mut Config, option: &OptionName, value: &Value, active: impl FnOnce(&Config) -> bool) -> Result<(), String> {
     // Состояние окна могло устареть во время запуска или восстановления.
     let on = if *option == OptionName::TogglePower { !active(c) } else { value.as_bool().unwrap_or(false) };
-    if on && c.proxies.is_empty() && option.needs_proxy() {
+    if on && c.proxies.is_empty() && needs_proxy(option) {
         return Err("Сначала добавьте прокси.".into());
     }
-    if option.clears_pause() {
+    if clears_pause(option) {
         c.paused_integrations = None;
     }
     match option {
@@ -78,7 +33,7 @@ pub(crate) fn apply_option(c: &mut Config, option: &OptionName, value: &Value, a
         OptionName::Protect => c.protect = on,
         OptionName::Freeze => c.freeze = on,
         OptionName::SetupDone => c.setup_done = on,
-        OptionName::AutoCheckMin => c.auto_check_min = value.as_u64().unwrap_or(10).min(config::MAX_CHECK_MIN.into()) as u32,
+        OptionName::AutoCheckMin => c.auto_check_min = value.as_u64().unwrap_or(10).min(MAX_CHECK_MIN.into()) as u32,
         OptionName::Theme => c.theme = value.as_str().unwrap_or("system").to_string(),
         OptionName::Autostart => c.autostart = on,
         OptionName::Group(id) => {

@@ -1,5 +1,7 @@
 //! Всё, что зависит от Windows. На других системах — заглушки для проверки.
 
+use airoute_contract::AppId;
+
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -33,6 +35,13 @@ pub struct KnownApp {
     pub appx: &'static [&'static str],
 }
 
+impl KnownApp {
+    /// Та же программа в договоре с окном.
+    pub fn app_id(&self) -> AppId {
+        self.id.parse().expect("каждая программа из APPS есть в договоре")
+    }
+}
+
 /// claude.exe — это и Claude, и Claude Code, а Codex.exe — и старая программа Codex, и Codex CLI: их различает cli_namesake.
 pub const APPS: &[KnownApp] = &[
     KnownApp { id: "claude", name: "Claude", exes: &["claude.exe"], cli_namesake: true, stub: r"%LOCALAPPDATA%\AnthropicClaude\claude.exe", start_names: &["Claude"], appx: &["Claude"] },
@@ -57,5 +66,17 @@ impl crate::owned::Store for EnvStore {
     }
     fn set(&self, key: &str, v: Option<&str>) -> Result<(), String> {
         set_user_env_opt(key, v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_known_app_is_in_the_contract() {
+        for app in APPS {
+            assert_eq!(app.app_id().as_str(), app.id);
+        }
     }
 }

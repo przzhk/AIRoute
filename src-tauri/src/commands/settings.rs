@@ -1,19 +1,20 @@
 //! Настройки: чтение состояния, переключатели, свои адреса, файл настроек, журнал и папка.
 
-use crate::options::{apply_option, split_extra_domains, turn_everything_off, OptionName};
-use crate::pipeline::{commit, Applied};
+use crate::options::{apply_option, split_extra_domains, turn_everything_off};
+use crate::pipeline::commit;
 use crate::queue::in_settings;
 use crate::state::{apply_guard, load};
-use crate::view::{active_now, state_view, StateView};
+use crate::view::{active_now, state_view};
+use airoute_contract::{Applied, OptionName, RouteOf, State};
 use airoute_core::config::{self, Config};
 use airoute_core::platform;
-use airoute_core::route::{self, RouteOf};
+use airoute_core::route;
 use serde_json::Value;
 use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt as _;
 
 #[tauri::command]
-pub(crate) async fn get_state(app: AppHandle) -> Result<StateView, String> {
+pub(crate) async fn get_state(app: AppHandle) -> Result<State, String> {
     // При запуске поток применения рассылает WM_SETTINGCHANGE. Поток
     // окна должен обрабатывать сообщения, пока запрос ждёт блокировку.
     tauri::async_runtime::spawn_blocking(move || {

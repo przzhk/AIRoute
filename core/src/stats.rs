@@ -2,7 +2,7 @@
 
 use crate::lock;
 use crate::route::host_of;
-use serde::Serialize;
+use airoute_contract::{ConnLog, HostStat, Stats};
 use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,35 +12,13 @@ use std::time::Duration;
 /// Сколько последних соединений помнит журнал: столько показывает окно.
 const LOG_ROWS: usize = 150;
 
-#[derive(Clone, Debug, Serialize)]
-pub struct ConnLog {
-    pub ts: i64,
-    pub host: String,
-    pub via: String,
-    pub up: u64,
-    pub down: u64,
-    pub ms: u64,
-    pub error: Option<String>,
-}
-
-impl ConnLog {
-    /// Строка об этом адресе на сейчас; остальное пусто.
-    fn now(target: &str) -> ConnLog {
-        ConnLog { ts: chrono::Utc::now().timestamp_millis(), host: target.to_string(), via: String::new(), up: 0, down: 0, ms: 0, error: None }
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct HostStat {
-    pub host: String,
-    pub up: u64,
-    pub down: u64,
-    pub conns: u64,
-    pub errors: u64,
+/// Строка об этом адресе на сейчас; остальное пусто.
+fn row_now(target: &str) -> ConnLog {
+    ConnLog { ts: chrono::Utc::now().timestamp_millis(), host: target.to_string(), via: String::new(), up: 0, down: 0, ms: 0, error: None }
 }
 
 #[derive(Default)]
-pub struct Stats {
+pub struct Counters {
     hosts: Mutex<HashMap<String, HostStat>>,
     log: Mutex<VecDeque<ConnLog>>,
     pub active: AtomicU64,
@@ -49,21 +27,12 @@ pub struct Stats {
     revision: AtomicU64,
 }
 
-pub struct OpenGuard<'a>(&'a Stats);
+pub struct OpenGuard<'a>(&'a Counters);
 impl Drop for OpenGuard<'_> {
     fn drop(&mut self) {
         self.0.active.fetch_sub(1, Ordering::Relaxed);
         self.0.changed();
     }
-}
-
-#[derive(Serialize)]
-pub struct Snapshot {
-    pub active: u64,
-    pub total_up: u64,
-    pub total_down: u64,
-    pub hosts: Vec<HostStat>,
-    pub log: Vec<ConnLog>,
 }
 
 /// Зоны, где под одним именем живут чужие друг другу службы: «amazonaws.com» или «google.com» ни о чём не говорят,
@@ -95,7 +64,7 @@ fn site_of(target: &str) -> String {
     host.to_string()
 }
 
-impl Stats {
+impl Counters {
     /// Растёт при каждом изменении счётчиков: по нему видно, нужен ли новый снимок.
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
@@ -116,14 +85,14 @@ impl Stats {
         self.total_down.fetch_add(down, Ordering::Relaxed);
         self.count_site(site_of(target), up, down, error.is_some());
         // строка собирается до блокировки: под ней только вставка
-        let row = ConnLog { via: via.to_string(), up, down, ms: dur.as_millis() as u64, error, ..ConnLog::now(target) };
+        let row = ConnLog { via: via.to_string(), up, down, ms: dur.as_millis() as u64, error, ..row_now(target) };
         self.add_row(&mut lock(&self.log), row);
     }
 
     /// Адрес, который релей отклонил сам. Это не сбой и не сайт, прошедший через прокси, поэтому в счётчики
     /// сайтов не идёт, а в журнале у адреса одна строка: бесконечные повторы телеметрии не вытесняют настоящие.
     pub fn refused(&self, target: &str, why: &str) {
-        let row = ConnLog { error: Some(why.to_string()), ..ConnLog::now(target) };
+        let row = ConnLog { error: Some(why.to_string()), ..row_now(target) };
         let mut log = lock(&self.log);
         log.retain(|old| old.host != row.host || old.error != row.error);
         self.add_row(&mut log, row);
@@ -144,10 +113,10 @@ impl Stats {
         e.errors += u64::from(failed);
     }
 
-    pub fn snapshot(&self) -> Snapshot {
+    pub fn snapshot(&self) -> Stats {
         let mut hosts: Vec<HostStat> = lock(&self.hosts).values().cloned().collect();
         hosts.sort_by_key(|h| Reverse(h.up + h.down));
-        Snapshot {
+        Stats {
             active: self.active.load(Ordering::Relaxed),
             total_up: self.total_up.load(Ordering::Relaxed),
             total_down: self.total_down.load(Ordering::Relaxed),
@@ -190,7 +159,7 @@ mod tests {
 
     #[test]
     fn refused_hosts_keep_one_row_each_and_do_not_push_out_real_connections() {
-        let s = Stats::default();
+        let s = Counters::default();
         s.record("claude.ai:443", "P", 1, 2, Duration::ZERO, None);
         // настоящая ошибка того же адреса — другая строка, повторы отказов её не трогают
         s.record("a.claude.ai:443", "", 0, 0, Duration::ZERO, Some("сбой".into()));
@@ -200,7 +169,7 @@ mod tests {
             s.refused("bzr.openai.com:443", "отклонён");
             assert!(s.revision() > before);
         }
-        let rows = |s: &Stats| s.snapshot().log.iter().map(|r| (r.host.clone(), r.error.clone().unwrap_or_default())).collect::<Vec<_>>();
+        let rows = |s: &Counters| s.snapshot().log.iter().map(|r| (r.host.clone(), r.error.clone().unwrap_or_default())).collect::<Vec<_>>();
         let row = |host: &str, error: &str| (host.to_string(), error.to_string());
         let kept = [row("a.claude.ai:443", "сбой"), row("claude.ai:443", "")];
         assert_eq!(rows(&s), [&[row("bzr.openai.com:443", "отклонён"), row("a.claude.ai:443", "отклонён")][..], &kept].concat());
