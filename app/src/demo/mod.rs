@@ -10,6 +10,7 @@ mod bus;
 mod commands;
 mod console;
 mod data;
+mod internals;
 mod js;
 mod rules;
 mod scenario;
@@ -19,14 +20,6 @@ use airoute_contract::LinkPhase;
 use leptos::prelude::{set_interval, set_timeout, window};
 use std::time::Duration;
 use wasm_bindgen_futures::spawn_local;
-
-pub use bus::listen;
-pub use commands::invoke;
-
-/// Окно открыто в обычном браузере: программы за ним нет.
-pub fn active() -> bool {
-    js_sys::Reflect::get(&js_sys::global(), &"__TAURI_INTERNALS__".into()).is_ok_and(|v| v.is_undefined())
-}
 
 /// Параметр адреса страницы.
 pub fn param(name: &str) -> Option<String> {
@@ -46,14 +39,16 @@ async fn wait(ms: u64) {
     let _ = wasm_bindgen_futures::JsFuture::from(done).await;
 }
 
-pub fn install() {
-    if !active() {
+/// Подставить программу, если окно открыто в обычном браузере.
+pub fn install(label: &str) {
+    if internals::present() {
         return;
     }
     let start = scenario::scenario(param, now());
     state::init(&start.state);
     let installed = scenario::APPS.map(|(id, key, ..)| (key, start.installed.contains(&id).into()));
     commands::init(js::object(installed), start.running);
+    internals::install(label);
     start_events();
     console::install();
 }
