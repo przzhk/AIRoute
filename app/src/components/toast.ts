@@ -1,5 +1,5 @@
 // Показать сообщение можно из любого места, а рисует их <Toasts />.
-export type ToastKind = "ok" | "err";
+type ToastKind = "ok" | "err";
 export type ToastItem = { id: number; text: string; kind: ToastKind };
 
 let push: (t: Omit<ToastItem, "id">) => void = () => {};

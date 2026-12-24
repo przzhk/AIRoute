@@ -98,7 +98,7 @@ export default function Apps({ st }: { st: State }) {
     );
 
     return (
-        <main className="page programs" ref={page}>
+        <main className="page" ref={page}>
             <header className="ph">
                 <div><h1>Программы</h1><p>{summary(st, [...programs, ...services], own.length)}</p></div>
                 <Button icon={<Ico d={I.refresh} />} onClick={() => refreshApps().then(() => toast("Список программ обновлён"))}>Обновить список</Button>

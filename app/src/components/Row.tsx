@@ -11,9 +11,6 @@ type Props = {
     children?: ReactNode;
     /** Если задано, строка раскрывается по нажатию и показывает это под собой. */
     details?: ReactNode;
-    /** Раскрыта ли строка; без него строка помнит это сама. */
-    open?: boolean;
-    onOpenChange?: (open: boolean) => void;
     defaultOpen?: boolean;
 };
 
@@ -41,15 +38,11 @@ function Plain({ title, desc, lead, className, children }: Props) {
     );
 }
 
-function Disclosure({ title, desc, lead, className, children, details, open: given, onOpenChange, defaultOpen = false }: Props) {
-    const [own, setOwn] = useState(defaultOpen);
-    const open = given ?? own;
+function Disclosure({ title, desc, lead, className, children, details, defaultOpen = false }: Props) {
+    const [open, setOpen] = useState(defaultOpen);
     const id = useId();
     const { ref, mounted } = useDisclosure(open);
-    const toggle = () => {
-        setOwn(!open);
-        onOpenChange?.(!open);
-    };
+    const toggle = () => setOpen(!open);
     return (
         <div className={["disc", open ? "open" : "", className].filter(Boolean).join(" ")}>
             <div className="row disc-head">

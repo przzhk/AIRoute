@@ -13,7 +13,7 @@ function ManualFields({ draft: d }: { draft: ProxyDraft }) {
                 <Seg label="Тип прокси" value={d.fields.scheme} options={[["http", "HTTP"], ["https", "HTTPS"], ["socks5", "SOCKS5"]]}
                     onChange={(scheme) => d.setFields((x) => ({ ...x, scheme }))} /></div>
             <label className="field host"><span>Адрес</span><input className="input mono" autoFocus {...f("host")} placeholder="203.0.113.10" spellCheck={false} /></label>
-            <label className="field port"><span>Порт</span><input className="input mono" inputMode="numeric" {...f("port")} placeholder="8080" /></label>
+            <label className="field"><span>Порт</span><input className="input mono" inputMode="numeric" {...f("port")} placeholder="8080" /></label>
             <label className="field half"><span>Логин</span><input className="input mono" {...f("user")} autoComplete="off" spellCheck={false} /></label>
             <label className="field half"><span>Пароль</span><input className="input mono" type="password" {...f("pass")} autoComplete="off" /></label>
         </div>
@@ -33,7 +33,7 @@ function DraftNote({ draft: d }: { draft: ProxyDraft }) {
 
 export function ProxyFields({ draft: d, autoFocus }: { draft: ProxyDraft; autoFocus?: boolean }) {
     return (
-        <div className="pf">
+        <div>
             {d.manual ? <ManualFields draft={d} /> : (
                 <label className="field"><span>Строка прокси или ссылка vless://</span>
                     <input className="input mono" autoFocus={autoFocus} value={d.line} onChange={(e) => d.setLine(e.target.value)}

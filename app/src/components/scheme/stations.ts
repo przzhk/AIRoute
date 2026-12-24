@@ -2,7 +2,7 @@
 import type { AppId, LinkPhase, State } from "../../ipc/types.ts";
 import { isInstalled, isRouted, ROUTE } from "../../lib/routing.ts";
 
-export type StationId = AppId | "rest";
+type StationId = AppId | "rest";
 export type Station = {
     id: StationId;
     name: string;
@@ -18,7 +18,7 @@ export type Station = {
 
 const groupDomains = (st: State, id: string) => st.groups.find((g) => g.id === id)?.domains ?? [];
 
-function status(st: State, phase: LinkPhase, s: { on: boolean; frozen: boolean; running: boolean; installed: boolean }) {
+function status(phase: LinkPhase, s: { on: boolean; frozen: boolean; running: boolean; installed: boolean }) {
     if (s.frozen) return "Заморожен";
     if (phase === "off" || !s.on) return "Напрямую";
     if (!s.installed) return "Сайт в браузере";
@@ -52,7 +52,7 @@ export function stations(st: State, installed: Record<string, boolean>): Station
         .filter(({ on, here }) => on || here)
         .map(({ a, on, here }): Station => ({
             id: a.id, name: a.name, on, frozen: frozen.has(a.id),
-            status: status(st, phase, { on, frozen: frozen.has(a.id), running: a.running, installed: here }),
+            status: status(phase, { on, frozen: frozen.has(a.id), running: a.running, installed: here }),
             domains: a.id === "cursor" ? st.presets.find((p) => p.id === "cursor")?.domains ?? [] : groupDomains(st, ROUTE[a.id].slice(6)),
         }));
     const other = rest(st, phase);

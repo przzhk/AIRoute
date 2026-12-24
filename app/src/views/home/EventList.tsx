@@ -9,7 +9,7 @@ const when = (ts: number) => (Date.now() - ts < 24 * 3600_000 ? time.format(ts) 
 export const EventList = ({ events }: { events: LinkEvent[] }) => (
     <ul className="events">
         {events.map((e) => (
-            <li key={`${e.ts} ${e.kind} ${e.text}`} data-kind={e.kind}>
+            <li key={`${e.ts} ${e.kind} ${e.text}`}>
                 <time dateTime={new Date(e.ts).toISOString()}>{when(e.ts)}</time>
                 <span title={e.text}>{e.text}</span>
             </li>

@@ -3,7 +3,7 @@ import { countryName } from "../lib/format";
 import { flagSvg } from "./flags";
 import { I, Ico } from "./Ico";
 
-export function Flag({ code, size = 40 }: { code: string; size?: number }) {
+export function Flag({ code, size }: { code: string; size: number }) {
     // тот же объект, пока страна та же: иначе React вставляет разметку заново при каждой перерисовке
     const html = useMemo(() => {
         const svg = flagSvg(code, countryName(code));

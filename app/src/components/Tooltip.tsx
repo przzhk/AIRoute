@@ -1,10 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { warmup } from "../lib/warmup";
 
 const warm = warmup(() => performance.now());
 
-type Side = "right" | "bottom" | "top";
+type Side = "right" | "bottom";
 type Props = {
     /** Что написать. Доступное имя кнопке даёт она сама (aria-label или текст): подсказка только для глаз. */
     label: ReactNode;
@@ -22,7 +22,6 @@ export function Tooltip({ label, hint, side = "right", disabled, children }: Pro
     const [shown, setShown] = useState<Shown | null>(null);
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
     const tip = useRef<HTMLDivElement>(null);
-    const id = useId();
     const open = !!shown && !disabled;
 
     const hide = () => {
@@ -61,7 +60,7 @@ export function Tooltip({ label, hint, side = "right", disabled, children }: Pro
         const r = shown.rect;
         const w = el.offsetWidth, h = el.offsetHeight, gap = 10;
         const x = side === "right" ? r.right + gap : r.left + r.width / 2 - w / 2;
-        const y = side === "right" ? r.top + r.height / 2 - h / 2 : side === "bottom" ? r.bottom + gap - 2 : r.top - h - gap + 2;
+        const y = side === "right" ? r.top + r.height / 2 - h / 2 : r.bottom + gap - 2;
         el.style.left = `${Math.round(Math.max(6, Math.min(x, innerWidth - w - 6)))}px`;
         el.style.top = `${Math.round(Math.max(6, Math.min(y, innerHeight - h - 6)))}px`;
     }, [shown, side, label]);
@@ -75,7 +74,7 @@ export function Tooltip({ label, hint, side = "right", disabled, children }: Pro
             onBlur={hide}>
             {children}
             {open && createPortal(
-                <div ref={tip} id={id} role="tooltip" className={`tip ${side}`} data-instant={shown.instant || undefined}>
+                <div ref={tip} role="tooltip" className={`tip ${side}`} data-instant={shown.instant || undefined}>
                     {label}{hint && <kbd>{hint}</kbd>}
                 </div>, document.body)}
         </span>

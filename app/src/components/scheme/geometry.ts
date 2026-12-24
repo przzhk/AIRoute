@@ -3,14 +3,13 @@
 
 export type Pt = [number, number];
 
-export type Branch = {
+type Branch = {
     /** Середина станции по высоте. */
     y: number;
     /** Ломаная от развилки до станции: по ней же ездят капсулы трафика. */
     points: Pt[];
     /** Та же линия со скруглёнными поворотами. */
     d: string;
-    len: number;
 };
 
 export type Layout = {
@@ -35,7 +34,7 @@ const R = Math.round;
 const CORNER = 11;
 
 /** Ломаная со скруглёнными поворотами. */
-export function rounded(points: Pt[], r = CORNER) {
+export function rounded(points: Pt[]) {
     const along = ([x, y]: Pt, [tx, ty]: Pt, d: number): Pt => {
         const l = Math.hypot(tx - x, ty - y) || 1;
         return [x + ((tx - x) / l) * d, y + ((ty - y) / l) * d];
@@ -44,7 +43,7 @@ export function rounded(points: Pt[], r = CORNER) {
     let d = `M${n(points[0])}`;
     for (let i = 1; i < points.length - 1; i++) {
         const [a, p, b] = [points[i - 1], points[i], points[i + 1]];
-        const cut = Math.min(r, Math.hypot(p[0] - a[0], p[1] - a[1]) / 2, Math.hypot(b[0] - p[0], b[1] - p[1]) / 2);
+        const cut = Math.min(CORNER, Math.hypot(p[0] - a[0], p[1] - a[1]) / 2, Math.hypot(b[0] - p[0], b[1] - p[1]) / 2);
         d += `L${n(along(p, a, cut))}Q${n(p)} ${n(along(p, b, cut))}`;
     }
     return d + `L${n(points[points.length - 1])}`;
@@ -98,7 +97,7 @@ export function layout(w: number, h: number, stations: number): Layout {
     const branches = Array.from({ length: stations }, (_, i): Branch => {
         const y = n > 1 ? R(h / 2 + (i - (n - 1) / 2) * spacing) : base;
         const points = branch(forkX, trunkX, tileX - 2, base, y);
-        return { y, points, d: rounded(points), len: length(points) };
+        return { y, points, d: rounded(points) };
     });
     return {
         w, h, base, pad, word, wordTop: h < 340 ? 18 : 24, textMax: Math.min(400, trunkX - pad - 24),
