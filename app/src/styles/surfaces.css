@@ -1,17 +1,12 @@
 /* панель: плоская поверхность без рамок и теней */
 .panel{background:var(--surface);border-radius:var(--r-panel);min-width:0}
 .panel.pad{padding:18px 20px}
-.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:34px}
-.panel:not(.pad)>.panel-head{padding:14px 20px 4px}
 
 /* строки */
 .row{display:flex;align-items:center;gap:14px;min-height:60px;padding:11px 20px}
 .row+.row,.row+.disc,.disc+.row,.disc+.disc{border-top:1px solid var(--line)}
 .row .t{display:flex;align-items:center;gap:10px;font-weight:600;font-size:14px}
 .row .d{display:block;margin-top:1px;color:var(--soft);font-size:13px}
-.row.more{display:block;min-height:0}
-.row.more summary{color:var(--soft);cursor:pointer;width:fit-content}
-.row.more .input{margin-top:10px}
 
 /* строка, которая раскрывается */
 .disc-head{position:relative;isolation:isolate}
@@ -45,7 +40,7 @@
   background:var(--text);color:var(--ground);font-size:12.5px;font-weight:600;box-shadow:0 8px 20px -8px rgba(0,0,0,.5);
   transition:opacity 125ms var(--ease-out),transform 125ms var(--ease-out)}
 .tip kbd{font:500 11px/1 var(--f-mono);opacity:.62}
-.tip.right{transform-origin:left center}.tip.bottom{transform-origin:top center}.tip.top{transform-origin:bottom center}
+.tip.right{transform-origin:left center}.tip.bottom{transform-origin:top center}
 @starting-style{.tip{opacity:0;transform:scale(.96)}}
 .tip[data-instant]{transition:none}
 
