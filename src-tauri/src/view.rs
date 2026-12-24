@@ -2,7 +2,7 @@
 
 use crate::state::{apply_guard, lock, load, next_revision, track_on, AppState, RelayState};
 use crate::{tray, updater};
-use airoute_core::config::{self, Config, ProxyEntry};
+use airoute_core::config::{Config, ProxyEntry};
 use airoute_core::hosts::{Group, GROUPS, PRESETS};
 use airoute_core::link::{FrozenView, LinkView};
 use airoute_core::platform::{self, APPS};
@@ -10,7 +10,6 @@ use airoute_core::tools::{self, Places, Tool};
 use airoute_core::integrations;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt as _;
@@ -30,7 +29,6 @@ pub(crate) struct AppView {
     id: &'static str,
     name: &'static str,
     running: bool,
-    routed: bool,
 }
 
 /// Защита от выхода в сеть мимо прокси.
@@ -65,14 +63,8 @@ pub(crate) struct StateView {
     active: Option<String>,
     failover: bool,
     relay_port: u16,
-    relay_alive: bool,
     relay_error: String,
     pub(crate) on: bool,
-    // в этих трёх именах аббревиатура прописными, camelCase так не умеет
-    #[serde(rename = "systemPAC")]
-    system_pac: bool,
-    #[serde(rename = "systemPACNow")]
-    system_pac_now: bool,
     pub(crate) revision: u64,
     antigravity: bool,
     antigravity_installed: bool,
@@ -95,7 +87,6 @@ pub(crate) struct StateView {
     ip: String,
     version: &'static str,
     on_since: i64,
-    config_dir: PathBuf,
     link: LinkView,
     guard: GuardView,
     tools: ToolsView,
@@ -112,7 +103,6 @@ pub(crate) struct StateFacts {
     pub(crate) revision: u64,
     pub(crate) country: String,
     pub(crate) ip: String,
-    pub(crate) config_dir: PathBuf,
     pub(crate) link: LinkView,
     pub(crate) frozen: Vec<FrozenView>,
     pub(crate) released: bool,
@@ -130,11 +120,8 @@ impl StateView {
             active: c.active_proxy().map(|e| e.id.clone()),
             failover: c.failover,
             relay_port: c.relay_port,
-            relay_alive,
             relay_error: relay_error(&f.relay, c.system_pac, f.pac),
             on,
-            system_pac: c.system_pac,
-            system_pac_now: f.pac,
             revision: f.revision,
             antigravity: c.antigravity,
             antigravity_installed: f.antigravity_installed,
@@ -151,12 +138,11 @@ impl StateView {
             presets_on: c.presets.clone(),
             extra_domains: c.extra_domains.join("\n"),
             domains: c.domains(),
-            apps: app_views(c, on, &f.running),
+            apps: app_views(&f.running),
             country: f.country,
             ip: f.ip,
             version: env!("CARGO_PKG_VERSION"),
             on_since: on_since(on),
-            config_dir: f.config_dir,
             link: f.link,
             guard: GuardView { protect: c.protect, freeze: c.freeze, released: f.released, frozen: f.frozen },
             tools: f.tools,
@@ -205,13 +191,9 @@ pub(crate) fn app_group(id: &str) -> (&'static str, bool) {
     }
 }
 
-fn app_views(c: &Config, on: bool, running: &HashSet<&'static str>) -> Vec<AppView> {
+fn app_views(running: &HashSet<&'static str>) -> Vec<AppView> {
     APPS.iter()
-        .map(|a| {
-            let (group, preset) = app_group(a.id);
-            let enabled = if preset { &c.presets } else { &c.groups };
-            AppView { id: a.id, name: a.name, running: running.contains(a.id), routed: on && enabled.get(group) == Some(&true) }
-        })
+        .map(|a| AppView { id: a.id, name: a.name, running: running.contains(a.id) })
         .collect()
 }
 
@@ -247,7 +229,6 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> StateView {
         revision: next_revision(),
         country: lock(&st.country).clone(),
         ip: lock(&st.ip).clone(),
-        config_dir: config::app_dir(),
         link: lock(&st.link).clone(),
         frozen: lock(&st.frozen).clone(),
         released: st.released.load(Ordering::SeqCst),
@@ -301,7 +282,6 @@ mod tests {
             revision: 7,
             country: "DE".into(),
             ip: "1.2.3.4".into(),
-            config_dir: "C:/x/AIRoute".into(),
             link: LinkView { phase: LinkPhase::Reconnecting, since: 5, reason: "нет ответа".into(), attempt: 2, next_try_at: Some(9), on_backup: false },
             frozen: vec![FrozenView { id: "claude".into(), name: "Claude".into(), processes: 3, since: 6 }],
             released: false,
@@ -336,11 +316,8 @@ mod tests {
             "active": "p2",
             "failover": true,
             "relayPort": 18765,
-            "relayAlive": true,
             "relayError": "",
             "on": true,
-            "systemPAC": true,
-            "systemPACNow": true,
             "revision": 7,
             "antigravity": false,
             "antigravityInstalled": false,
@@ -358,16 +335,15 @@ mod tests {
             "extraDomains": "a.com\nb.org",
             "domains": c.domains(),
             "apps": [
-                {"id": "claude", "name": "Claude", "running": true, "routed": true},
-                {"id": "chatgpt", "name": "ChatGPT", "running": false, "routed": false},
-                {"id": "antigravity", "name": "Antigravity", "running": false, "routed": true},
-                {"id": "cursor", "name": "Grok Build", "running": true, "routed": true},
+                {"id": "claude", "name": "Claude", "running": true},
+                {"id": "chatgpt", "name": "ChatGPT", "running": false},
+                {"id": "antigravity", "name": "Antigravity", "running": false},
+                {"id": "cursor", "name": "Grok Build", "running": true},
             ],
             "country": "DE",
             "ip": "1.2.3.4",
             "version": env!("CARGO_PKG_VERSION"),
             "onSince": 1000,
-            "configDir": "C:/x/AIRoute",
         });
         // отдельно: одному json! столько ключей не осилить
         expected["link"] = json!({"phase": "reconnecting", "since": 5, "reason": "нет ответа", "attempt": 2, "nextTryAt": 9, "onBackup": false});
@@ -391,8 +367,7 @@ mod tests {
         let v = state_of(&c, StateFacts { pac: false, ..facts() });
         assert_eq!(v["active"], Value::Null);
         assert_eq!(v["proxies"], json!([]));
-        assert_eq!((&v["on"], &v["onSince"], &v["relayAlive"]), (&json!(false), &json!(0), &json!(true)));
-        assert!(v["apps"].as_array().unwrap().iter().all(|a| a["routed"] == json!(false)));
+        assert_eq!((&v["on"], &v["onSince"]), (&json!(false), &json!(0)));
     }
 
     #[test]
@@ -400,7 +375,7 @@ mod tests {
         let c = sample();
         for f in [StateFacts { listener_running: false, ..facts() }, StateFacts { relay: RelayState::Ready(1), ..facts() }, StateFacts { relay: RelayState::Starting, ..facts() }] {
             let v = state_of(&c, f);
-            assert_eq!((&v["relayAlive"], &v["on"]), (&json!(false), &json!(false)));
+            assert_eq!(v["on"], json!(false));
         }
     }
 

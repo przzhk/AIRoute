@@ -7,9 +7,7 @@ use std::str::FromStr;
 /// Имя настройки из set_option (app/src/ipc/api.ts).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum OptionName {
-    Power,
     TogglePower,
-    SystemPac,
     Antigravity,
     EnvVars,
     Failover,
@@ -29,9 +27,7 @@ impl FromStr for OptionName {
 
     fn from_str(name: &str) -> Result<Self, String> {
         Ok(match name {
-            "power" => Self::Power,
             "togglePower" => Self::TogglePower,
-            "systemPAC" => Self::SystemPac,
             "antigravity" => Self::Antigravity,
             "envVars" => Self::EnvVars,
             "failover" => Self::Failover,
@@ -54,12 +50,12 @@ impl FromStr for OptionName {
 impl OptionName {
     /// Включает подключение программ, а без прокси подключать нечего.
     fn needs_proxy(&self) -> bool {
-        matches!(self, Self::Power | Self::TogglePower) || self.clears_pause()
+        matches!(self, Self::TogglePower) || self.clears_pause()
     }
 
     /// Ручной переключатель отдельной интеграции: что было до паузы главной кнопкой, больше не важно.
     fn clears_pause(&self) -> bool {
-        matches!(self, Self::SystemPac | Self::Antigravity | Self::EnvVars)
+        matches!(self, Self::Antigravity | Self::EnvVars)
     }
 }
 
@@ -74,8 +70,7 @@ pub(crate) fn apply_option(c: &mut Config, option: &OptionName, value: &Value, a
         c.paused_integrations = None;
     }
     match option {
-        OptionName::Power | OptionName::TogglePower => c.power(on),
-        OptionName::SystemPac => c.system_pac = on,
+        OptionName::TogglePower => c.power(on),
         OptionName::Antigravity => c.antigravity = on,
         OptionName::EnvVars => c.env_vars = on,
         OptionName::Failover => c.failover = on,
@@ -126,7 +121,7 @@ mod tests {
     use airoute_core::proxy::Proxy;
     use serde_json::json;
 
-    const NEEDS_PROXY: [&str; 5] = ["power", "togglePower", "systemPAC", "antigravity", "envVars"];
+    const NEEDS_PROXY: [&str; 3] = ["togglePower", "antigravity", "envVars"];
 
     fn with_proxy() -> Config {
         let proxy = Proxy { scheme: "http".into(), host: "10.0.0.1".into(), port: 80, user: String::new(), pass: String::new() };
@@ -157,9 +152,9 @@ mod tests {
     #[test]
     fn simple_options_change_their_own_field() {
         type Get = fn(&Config) -> bool;
-        let fields: [(&str, Get); 9] = [
+        let fields: [(&str, Get); 8] = [
             ("protect", |c| c.protect), ("freeze", |c| c.freeze),
-            ("systemPAC", |c| c.system_pac), ("antigravity", |c| c.antigravity),
+            ("antigravity", |c| c.antigravity),
             ("envVars", |c| c.env_vars), ("failover", |c| c.failover), ("notify", |c| c.notify), ("setupDone", |c| c.setup_done), ("autostart", |c| c.autostart),
         ];
         for (name, get) in fields {
@@ -174,10 +169,10 @@ mod tests {
 
     #[test]
     fn only_individual_integrations_forget_the_pause() {
-        for name in ["systemPAC", "antigravity", "envVars", "failover", "notify", "setupDone", "autostart", "theme", "autoCheckMin", "group:claude"] {
+        for name in ["antigravity", "envVars", "failover", "notify", "setupDone", "autostart", "theme", "autoCheckMin", "group:claude"] {
             let mut c = Config { paused_integrations: Some(Default::default()), ..with_proxy() };
             run_option(&mut c, name, json!(false), false).unwrap();
-            let kept = !matches!(name, "systemPAC" | "antigravity" | "envVars");
+            let kept = !matches!(name, "antigravity" | "envVars");
             assert_eq!(c.paused_integrations.is_some(), kept, "{name}");
         }
     }
@@ -185,7 +180,7 @@ mod tests {
     #[test]
     fn power_and_toggle() {
         let mut c = with_proxy();
-        run_option(&mut c, "power", json!(true), false).unwrap();
+        run_option(&mut c, "togglePower", Value::Null, false).unwrap();
         assert!(c.system_pac && c.claude_code() && c.codex_cli() && !c.antigravity);
         // togglePower не смотрит на присланное значение
         run_option(&mut c, "togglePower", json!(true), true).unwrap();
