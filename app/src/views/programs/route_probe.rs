@@ -23,7 +23,8 @@ fn use_route(query: Memo<String>, st: St) -> Memo<Option<Reply>> {
     let asked = StoredValue::new(0u32);
     Effect::new(move |_| {
         let q = query.get();
-        lists.track();
+        // именно читаем: непрочитанный Memo не считается и перемен не заметит
+        lists.with(|_| ());
         let number = asked.get_value() + 1;
         asked.set_value(number);
         if q.is_empty() {
