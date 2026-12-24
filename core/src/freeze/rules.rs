@@ -121,11 +121,6 @@ impl Mask {
     }
 }
 
-/// Подходит ли путь (уже приведённый `normal`) под маску.
-pub fn matches(mask: &str, path: &str) -> bool {
-    Mask::new(mask).is_some_and(|m| m.matches(&path.split('\\').collect::<Vec<_>>()))
-}
-
 /// Аргументы командной строки по правилам Windows (как CommandLineToArgvW).
 pub fn arguments(line: &str) -> Vec<String> {
     let mut out = vec![];
@@ -290,22 +285,21 @@ impl Judge {
     }
 }
 
-/// Замороженное по программам, в порядке правил. `frozen` — номер правила и момент заморозки каждого процесса.
-pub fn views(rules: &Rules, frozen: impl Iterator<Item = (usize, i64)>) -> Vec<FrozenView> {
-    let mut all: Vec<(usize, i64)> = frozen.collect();
+/// Замороженное по программам, в порядке правил. `frozen` — номер правила каждого процесса.
+pub fn views(rules: &Rules, frozen: impl Iterator<Item = usize>) -> Vec<FrozenView> {
+    let mut all: Vec<usize> = frozen.collect();
     all.sort_unstable();
     let mut out: Vec<(FrozenView, bool)> = vec![];
-    for (product, since) in all {
+    for product in all {
         let Some(p) = rules.products.get(product) else { continue };
         match out.iter_mut().find(|(v, _)| v.id == p.id) {
             Some((view, cli)) => {
                 view.processes += 1;
-                view.since = view.since.min(since);
                 if *cli && !p.cli {
                     (view.name, *cli) = (p.name.clone(), false);
                 }
             }
-            None => out.push((FrozenView { id: p.id.clone(), name: p.name.clone(), processes: 1, since }, p.cli)),
+            None => out.push((FrozenView { id: p.id.clone(), name: p.name.clone(), processes: 1 }, p.cli)),
         }
     }
     out.into_iter().map(|(v, _)| v).collect()
@@ -338,7 +332,7 @@ mod tests {
 
     #[test]
     fn masks() {
-        let yes = |mask: &str, path: &str| matches(mask, &normal(path));
+        let yes = |mask: &str, path: &str| Mask::new(mask).is_some_and(|m| m.matches(&normal(path).split('\\').collect::<Vec<_>>()));
         assert!(yes(r"C:\a\b.exe", r"\\?\C:\A\.\x\..\B.EXE"));
         assert!(yes(r"C:\a\Claude_*\**", r"C:\a\Claude_1.2_x64\app\resources\x.exe"));
         assert!(yes(r"C:\a\**\codex.exe", r"C:\a\codex.exe"), "ни одной папки между — тоже подходит");
@@ -436,9 +430,9 @@ mod tests {
 
     #[test]
     fn frozen_processes_are_shown_by_program() {
-        let shown = |frozen: &[(usize, i64)]| views(&rules(), frozen.iter().copied()).into_iter().map(|v| (v.id, v.name, v.processes, v.since)).collect::<Vec<_>>();
+        let shown = |frozen: &[usize]| views(&rules(), frozen.iter().copied()).into_iter().map(|v| (v.id, v.name, v.processes)).collect::<Vec<_>>();
         assert_eq!(shown(&[]), []);
-        assert_eq!(shown(&[(1, 7)]), [("claude".into(), "Claude Code".into(), 1, 7)]);
-        assert_eq!(shown(&[(2, 9), (1, 7), (0, 8), (0, 6)]), [("claude".into(), "Claude".into(), 3, 6), ("cursor".into(), "cursor".into(), 1, 9)]);
+        assert_eq!(shown(&[1]), [("claude".into(), "Claude Code".into(), 1)]);
+        assert_eq!(shown(&[2, 1, 0, 0]), [("claude".into(), "Claude".into(), 3), ("cursor".into(), "cursor".into(), 1)]);
     }
 }

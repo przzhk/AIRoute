@@ -190,10 +190,6 @@ impl Freeze for WindowsFreezer {
     fn thaw(&self) -> usize {
         self.guard.thaw()
     }
-
-    fn frozen(&self) -> Vec<FrozenView> {
-        self.guard.frozen()
-    }
 }
 
 impl Drop for WindowsFreezer {

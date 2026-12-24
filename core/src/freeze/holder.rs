@@ -11,7 +11,6 @@ const PASSES: usize = 10;
 struct Frozen {
     held: Held,
     product: usize,
-    since: i64,
 }
 
 pub struct Holder {
@@ -27,17 +26,14 @@ pub struct Holder {
 
 impl Default for Holder {
     fn default() -> Holder {
-        Holder::new(Method::detect())
-    }
-}
-
-impl Holder {
-    pub fn new(method: Method) -> Holder {
+        let method = Method::detect();
         let rules = Rules::default();
         let judge = Judge::new(&rules, &windows_dir());
         Holder { rules, judge, method, scanner: Scanner::default(), held: HashMap::new(), refused: HashSet::new() }
     }
+}
 
+impl Holder {
     /// Есть ли что замораживать: после разморозки сторож больше не смотрит на процессы.
     pub fn active(&self) -> bool {
         !self.rules.is_empty()
@@ -96,7 +92,7 @@ impl Holder {
             }
             match hold(p.pid, p.created, self.method, |image, command| self.judge.confirms(p.product, image, command)) {
                 Ok(held) => {
-                    self.held.insert(key, Frozen { held, product: p.product, since: chrono::Utc::now().timestamp_millis() });
+                    self.held.insert(key, Frozen { held, product: p.product });
                     new = true;
                 }
                 Err(Refusal::Gone) => {}
@@ -134,6 +130,6 @@ impl Holder {
     }
 
     pub fn frozen(&self) -> Vec<FrozenView> {
-        views(&self.rules, self.held.values().map(|f| (f.product, f.since)))
+        views(&self.rules, self.held.values().map(|f| f.product))
     }
 }

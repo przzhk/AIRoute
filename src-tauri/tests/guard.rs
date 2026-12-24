@@ -82,14 +82,14 @@ fn freezes_what_matches_catches_newcomers_and_thaws_when_dropped() {
 
     // запущенное позже ловит сам сторож, без новой просьбы
     let late = folder.dummy_without_waiting("app/c.exe");
-    eventually("новая программа заморожена", Duration::from_secs(3), || freezer.frozen().first().is_some_and(|f| f.processes == 3));
+    eventually("новая программа заморожена", Duration::from_secs(3), || guard.frozen().first().is_some_and(|f| f.processes == 3));
     assert!(!late.runs());
 
     assert_eq!(freezer.thaw(), 3);
     assert!(a.runs() && b.runs());
     eventually("поздняя программа пошла", Duration::from_secs(20), || late.runs());
     std::thread::sleep(Duration::from_millis(1200));
-    assert!(a.runs() && freezer.frozen().is_empty(), "после разморозки сторож больше не замораживает");
+    assert!(a.runs() && guard.frozen().is_empty(), "после разморозки сторож больше не замораживает");
 
     freezer.freeze();
     assert!(!a.runs());

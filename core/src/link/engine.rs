@@ -28,7 +28,6 @@ const HEDGE: Duration = Duration::from_millis(500);
 const GEO_TIMEOUT: Duration = Duration::from_secs(6);
 /// Сколько новые соединения не ждут ответа о стране, если не ответила ни одна служба, а прокси работает, мс.
 const SILENCE: u64 = 30_000;
-/// Настоящие соединения за это время считаются «программами пользуются».
 /// Как часто смотреть, запущены ли программы ИИ.
 const LOOK_AGAIN: i64 = 10_000;
 /// Часы убежали дальше ожидаемого на столько — компьютер спал, даже если об этом не известили.
@@ -71,7 +70,6 @@ pub fn snapshot_of(c: &Config, ports: Option<Ports>) -> Snapshot {
             protect: c.protect,
             freeze: c.freeze,
             proxy: active.map(key).unwrap_or_default(),
-            name: active.map(label).unwrap_or_default(),
             backups: order.len() > 1,
             home: home.as_ref().map(label),
         },
@@ -105,9 +103,7 @@ pub trait Host: Send + Sync + 'static {
     /// None — настройки сейчас не читаются: всё остаётся как было (иначе защита снялась бы из-за порчи файла).
     fn snapshot(&self) -> Option<Snapshot>;
     /// Запущена ли программа ИИ. Зовётся не чаще раза в десять секунд.
-    fn programs_running(&self) -> bool {
-        false
-    }
+    fn programs_running(&self) -> bool;
     /// Сделать активным `to`, если активен всё ещё `from`, и запомнить выбор человека.
     fn switch(&self, from: &str, to: &str) -> bool;
     /// Поднять то, что могло упасть (sing-box), перед новой попыткой.
@@ -490,18 +486,18 @@ impl Link {
                     self.core.gate.prove(since);
                 }
             }
-            Do::Backups { epoch } => {
+            Do::Backups => {
                 for backup in snapshot.order.iter().skip(1) {
                     // только с разрешённой страной, названной через сам запасной: «неизвестно» не годится
                     let Some(Verdict::Allowed(country)) = self.examine(&way(backup)).await else { continue };
                     if self.core.host.switch(&active.id, &backup.id) {
                         self.refresh();
                         self.feed(Input::Switched { name: label(backup), country });
-                        self.feed(Input::NoBackup { epoch });
+                        self.feed(Input::NoBackup);
                         return;
                     }
                 }
-                self.feed(Input::NoBackup { epoch });
+                self.feed(Input::NoBackup);
             }
             Do::CheckHome { epoch } => {
                 let Some(home) = &snapshot.home else { return };
@@ -543,7 +539,7 @@ mod tests {
         };
         let s = snapshot_of(&c, None);
         assert_eq!(s.order.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
-        assert_eq!((s.setup.enabled, s.setup.backups, s.setup.home.as_deref(), s.setup.name.as_str()), (true, true, Some("C"), "B"));
+        assert_eq!((s.setup.enabled, s.setup.backups, s.setup.home.as_deref()), (true, true, Some("C")));
         let off = snapshot_of(&Config { system_pac: false, home_proxy: "b".into(), failover: false, ..c.clone() }, None);
         assert_eq!((off.setup.enabled, off.setup.backups, off.setup.home, off.order.len()), (false, false, None, 1));
         // другой пароль — уже другой прокси, и сам пароль в ключе не лежит

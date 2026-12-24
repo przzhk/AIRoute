@@ -173,6 +173,13 @@ struct Freezer {
     thaws: AtomicUsize,
 }
 
+impl Freezer {
+    fn frozen(&self) -> Vec<FrozenView> {
+        let held = *self.held.lock().unwrap();
+        held.then(|| FrozenView { id: "claude".into(), name: "Claude".into(), processes: 2 }).into_iter().collect()
+    }
+}
+
 impl Freeze for Freezer {
     fn freeze(&self) -> Vec<FrozenView> {
         *self.held.lock().unwrap() = true;
@@ -185,10 +192,6 @@ impl Freeze for Freezer {
         }
         self.thaws.fetch_add(1, Ordering::SeqCst);
         1
-    }
-    fn frozen(&self) -> Vec<FrozenView> {
-        let held = *self.held.lock().unwrap();
-        held.then(|| FrozenView { id: "claude".into(), name: "Claude".into(), processes: 2, since: 1 }).into_iter().collect()
     }
 }
 
