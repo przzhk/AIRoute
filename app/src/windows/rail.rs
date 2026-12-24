@@ -21,6 +21,7 @@ const ROW: i32 = 44;
 struct Places {
     tops: Vec<i32>,
     height: i32,
+    /// Пункты сдвинула высота окна: отметка встаёт следом сразу, без хода. Снимается, когда выбирают другой раздел.
     resized: bool,
 }
 
@@ -81,6 +82,15 @@ fn Item(tab: Tab, section: Section, open: RwSignal<bool>, update: Memo<Option<St
 /// значки перекрашиваются ровно по её краю, а не вспыхивают.
 #[component]
 fn Highlight(section: Section, places: RwSignal<Places>, update: Memo<Option<String>>) -> impl IntoView {
+    Effect::watch(
+        move || section.tab.get(),
+        move |_, _, _| {
+            if places.with_untracked(|p| p.resized) {
+                places.update(|p| p.resized = false);
+            }
+        },
+        false,
+    );
     let measured = Memo::new(move |_| places.with(|p| !p.tops.is_empty()));
     let clip = move || {
         places.with(|p| match p.tops.get(section.tab.get().index()) {

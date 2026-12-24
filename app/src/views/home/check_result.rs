@@ -11,11 +11,13 @@ pub fn CheckResult(#[prop(into)] problems: Signal<usize>, #[prop(into)] at: Sign
     view! {
         <button class=move || if bad() { "check-res bad" } else { "check-res good" } on:click=move |_| on_open.run(())>
             <Ico icon=Signal::derive(move || if bad() { Icon::ALERT } else { Icon::CHECK }) />
-            {move || if bad() { format!("Есть проблемы: {}", problems.get()) } else { "Всё работает".into() }}
-            {move || match minutes.get() {
-                0 => ", только что".to_string(),
-                ago => format!(", {ago} мин назад"),
-            }}
+            <span class="clip">
+                {move || if bad() { format!("Есть проблемы: {}", problems.get()) } else { "Всё работает".into() }}
+                {move || match minutes.get() {
+                    0 => ", только что".to_string(),
+                    ago => format!(", {ago} мин назад"),
+                }}
+            </span>
             <span class="more">"Подробнее"</span>
         </button>
     }

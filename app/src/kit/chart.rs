@@ -10,6 +10,8 @@ const BREAK: i64 = 75_000;
 pub const PAD_LEFT: f64 = 32.0;
 pub const PAD_BOTTOM: f64 = 20.0;
 pub const PAD_TOP: f64 = 6.0;
+/// Ближе друг к другу подписи шкалы не читаются, px.
+const TICK_GAP: f64 = 13.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gap {
@@ -30,7 +32,8 @@ pub struct Chart {
     pub gaps: Vec<Gap>,
     /// Живой конец линии.
     pub head: Option<(f64, f64)>,
-    pub ticks: [u64; 2],
+    /// Отметки шкалы, мс.
+    pub ticks: Vec<u64>,
 }
 
 impl Chart {
@@ -85,7 +88,10 @@ pub fn chart_geometry(points: &[LatencyPoint], width: f64, height: f64, now: i64
 
     let alive = last.is_some_and(|(ts, ms)| ms.is_some() && now - ts <= BREAK);
     let head = lines.last().and_then(|line| line.last()).copied().filter(|_| alive);
-    let ticks = [0, (max as f64 / 200.0).round() as u64 * 100];
+    let top = (max as f64 / 200.0).round() as u64 * 100;
+    // график сжался: верхняя подпись легла бы на нижнюю
+    let apart = height_of(0, max, ch) - height_of(top, max, ch) >= TICK_GAP;
+    let ticks = if apart { vec![0, top] } else { vec![0] };
     Chart { values, cw, ch, max, lines, gaps, head, ticks }
 }
 
@@ -107,6 +113,13 @@ mod tests {
         assert!(live.head.is_some() && ended.head.is_none());
         let end = |chart: &Chart| chart.lines[0].last().map(|p| p.0).unwrap_or_default();
         assert!(end(&ended) < end(&live) - 100.0);
+    }
+
+    #[test]
+    fn scale_labels_never_lie_on_each_other() {
+        let ticks = |height| chart_geometry(&[(0, Some(80))], 400.0, height, 1000).ticks;
+        assert_eq!(ticks(100.0), [0, 200]);
+        assert_eq!(ticks(32.0), [0], "на низком графике остаётся одна подпись");
     }
 
     #[test]

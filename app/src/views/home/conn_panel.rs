@@ -149,7 +149,6 @@ fn Footer(
                 Summary::Average => Some(view! { <span class="uptime">"В среднем " {move || average.get()} " мс"</span> }.into_any()),
                 Summary::Nothing => None,
             }}
-            <span class="grow"></span>
             <Show when=move || live.get()>
                 <SpeedMeter speed=speed />
             </Show>

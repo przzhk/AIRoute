@@ -13,7 +13,7 @@ fn label(chart: &Chart) -> String {
 
 fn drawing(chart: Chart, width: f64, height: f64, live: bool, empty: &'static str) -> impl IntoView {
     let (left, middle) = (PAD_LEFT, PAD_LEFT + chart.cw / 2.0);
-    let ticks = chart.ticks.map(|v| {
+    let ticks = chart.ticks.iter().map(|&v| {
         let y = chart.y(v);
         view! {
             <g>
@@ -21,7 +21,7 @@ fn drawing(chart: Chart, width: f64, height: f64, live: bool, empty: &'static st
                 <text class="axis" x=left - 8.0 y=y + 4.0 text-anchor="end">{v}</text>
             </g>
         }
-    });
+    }).collect_view();
     let times = [("10 мин назад", left, "start"), ("5 мин", middle, "middle"), ("сейчас", width - 2.0, "end")]
         .map(|(text, x, anchor)| view! { <text class="axis" x=x y=height - 4.0 text-anchor=anchor>{text}</text> });
     let gaps = chart.gaps.iter().map(|g| view! { <rect class="gap" x=g.x y=PAD_TOP width=g.width height=chart.ch /> }).collect_view();

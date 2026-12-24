@@ -2,7 +2,7 @@
 //! поэтому всё разворачивается с того места, где его застали. В покое анимаций не остаётся.
 
 use super::geometry::{tenth, Layout};
-use super::scene::{arrived, at, plan, samples, Kind, Move, Scene};
+use super::scene::{arrived, at, plan, plan_fade, samples, Kind, Move, Scene};
 use crate::kit::dom::{page_hidden, reduced_motion};
 use crate::kit::motion::{animate, Frame, Timing};
 use leptos::html::Div;
@@ -12,13 +12,6 @@ use std::f64::consts::PI;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use web_sys::{Animation, CssStyleDeclaration, Element, HtmlElement, NodeList, SvgElement};
-
-#[wasm_bindgen]
-extern "C" {
-    // те же часы, по которым идут анимации
-    #[wasm_bindgen(js_namespace = performance, js_name = now)]
-    fn performance_now() -> f64;
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bucket {
@@ -128,8 +121,16 @@ fn set(parts: &[Part], l: &Layout, scene: Scene) {
 
 struct Run {
     motion: Move,
-    start: f64,
     anims: Vec<Animation>,
+}
+
+impl Run {
+    /// Что нарисовано в последнем кадре; None — движение уже кончилось. Время берётся у самой анимации:
+    /// она начинается не сразу, а со следующего кадра.
+    fn midway(&self) -> Option<Scene> {
+        let elapsed = self.anims.first()?.current_time()?;
+        (elapsed < self.motion.duration).then(|| at(&self.motion, elapsed))
+    }
 }
 
 #[derive(Default)]
@@ -144,10 +145,7 @@ impl Stage {
         let list = parts(root);
         let running = self.run.take();
         // что на экране прямо сейчас: середина прошлого движения или то, чем оно кончилось
-        let midway = running.as_ref().and_then(|r| {
-            let elapsed = performance_now() - r.start;
-            (elapsed < r.motion.duration).then(|| at(&r.motion, elapsed))
-        });
+        let midway = running.as_ref().and_then(Run::midway);
         let from = midway.or(self.last.map(|(_, scene)| scene));
         running.iter().flat_map(|r| &r.anims).for_each(Animation::cancel);
         set(&list, l, to);
@@ -155,42 +153,40 @@ impl Stage {
         let changed = self.last.replace((bucket, to)).is_some_and(|(was, _)| was != bucket || midway.is_some());
         let Some(from) = from.filter(|_| changed && !page_hidden()) else { return };
 
-        if reduced_motion() {
-            fade(root, l, from, to);
-            return;
-        }
-        let motion = plan(from, to);
-        if motion.kind == Kind::Rest {
-            return;
-        }
-        let forward = matches!(motion.kind, Kind::Flood | Kind::Recover);
-        let settling = forward.then(|| settling(root)).into_iter().flatten();
-        let times = samples(&motion);
-        let scenes: Vec<Scene> = times.iter().map(|&t| at(&motion, t)).collect();
-        let timing = Timing { duration: motion.duration, easing: "linear", fill: "backwards" };
-        let anims = list
-            .into_iter()
-            .chain(settling)
-            .map(|Part { el, look }| {
-                let frames = scenes.iter().zip(&times).map(|(&s, &t)| -> Frame {
-                    vec![(look.names().1, look.value(l, s).into()), ("offset", (t / motion.duration).into())]
-                });
-                animate(&el, frames, &timing)
-            })
-            .collect();
-        self.run = Some(Run { motion, start: performance_now(), anims });
+        let motion = if reduced_motion() { plan_fade(from, to) } else { plan(from, to) };
+        let anims = match motion.kind {
+            Kind::Rest => return,
+            Kind::Fade => fade(root, l, &motion),
+            _ => ride(root, l, &motion, list),
+        };
+        self.run = Some(Run { motion, anims });
     }
 }
 
+/// Заливка, линия и станции едут вместе.
+fn ride(root: &Element, l: &Layout, motion: &Move, list: Vec<Part>) -> Vec<Animation> {
+    let forward = matches!(motion.kind, Kind::Flood | Kind::Recover);
+    let settling = forward.then(|| settling(root)).into_iter().flatten();
+    let times = samples(motion);
+    let scenes: Vec<Scene> = times.iter().map(|&t| at(motion, t)).collect();
+    let timing = Timing { duration: motion.duration, easing: "linear", fill: "backwards" };
+    list.into_iter()
+        .chain(settling)
+        .map(|Part { el, look }| {
+            let frames = scenes.iter().zip(&times).map(|(&s, &t)| -> Frame {
+                vec![(look.names().1, look.value(l, s).into()), ("offset", (t / motion.duration).into())]
+            });
+            animate(&el, frames, &timing)
+        })
+        .collect()
+}
+
 /// Без движения цвет не разливается, а проявляется на всём поле.
-fn fade(root: &Element, l: &Layout, from: Scene, to: Scene) {
-    if from.flood == to.flood {
-        return;
-    }
-    let Ok(Some(field)) = root.query_selector("[data-flood]") else { return };
+fn fade(root: &Element, l: &Layout, motion: &Move) -> Vec<Animation> {
     let full = circle(radius(l), l.sw_x, l.base);
     let frame = |opacity: f64| -> Frame { vec![("clipPath", full.as_str().into()), ("opacity", opacity.into())] };
-    animate(&field, [frame(from.flood), frame(to.flood)], &Timing { duration: 200.0, easing: "linear", fill: "none" });
+    let timing = Timing { duration: motion.duration, easing: "linear", fill: "none" };
+    all(root, "[data-flood]").map(|field| animate(&field, [frame(motion.from.flood), frame(motion.to.flood)], &timing)).collect()
 }
 
 /// key меняется вместе с набором станций: тогда на поле новые элементы, и им нужен свой стиль.

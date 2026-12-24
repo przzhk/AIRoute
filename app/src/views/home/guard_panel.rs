@@ -63,16 +63,17 @@ pub fn GuardPanel() -> impl IntoView {
             <Show when=move || any.get() fallback=|| view! { <p class="guard-empty">"С запуска обрывов связи не было."</p> }>
                 <EventList events=recent />
             </Show>
-
-            <Sheet open=all on_close=move |()| all.set(false) title="События связи">
-                <div class="events-scroll">
-                    <EventList events=events />
-                </div>
-                <div class="btns end">
-                    <Button on:click=move |_| all.set(false)>"Закрыть"</Button>
-                </div>
-            </Sheet>
         </section>
+
+        // лист снаружи панели: её правила для тесного списка сжали бы и полный журнал
+        <Sheet open=all on_close=move |()| all.set(false) title="События связи">
+            <div class="events-scroll">
+                <EventList events=events />
+            </div>
+            <div class="btns end">
+                <Button on:click=move |_| all.set(false)>"Закрыть"</Button>
+            </div>
+        </Sheet>
     }
 }
 

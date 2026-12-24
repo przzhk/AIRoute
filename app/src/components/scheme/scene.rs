@@ -15,6 +15,8 @@ pub enum Kind {
     Drain,
     Snap,
     Recover,
+    /// Анимации отключены: линия уже на месте, цвет проявляется на всём поле.
+    Fade,
     /// Двигаться нечему.
     Rest,
 }
@@ -59,24 +61,28 @@ fn flow(x: f64) -> f64 {
     bezier(0.4, 0.0, 0.2, 1.0, x)
 }
 
-/// Сроки движения: всего, потом начало и длина заливки и линии.
+fn linear(x: f64) -> f64 {
+    x
+}
+
+/// Сроки движения: всего, потом начало, длина и кривая заливки и линии.
 struct Spec {
     duration: f64,
-    flood: (f64, f64),
-    reach: (f64, f64),
-    ease: Ease,
+    flood: (f64, f64, Ease),
+    reach: (f64, f64, Ease),
 }
 
 fn spec(kind: Kind) -> Option<Spec> {
     Some(match kind {
         // включение: цвет от бегунка, следом линия через выключатель к прокси и веткам
-        Kind::Flood => Spec { duration: 880.0, flood: (0.0, 600.0), reach: (90.0, 790.0), ease: flow },
+        Kind::Flood => Spec { duration: 880.0, flood: (0.0, 600.0, out), reach: (90.0, 790.0, flow) },
         // выключение быстрее: линия убирается к компьютеру, цвет стекает в бегунок
-        Kind::Drain => Spec { duration: 350.0, flood: (40.0, 310.0), reach: (0.0, 300.0), ease: out },
+        Kind::Drain => Spec { duration: 350.0, flood: (40.0, 310.0, out), reach: (0.0, 300.0, out) },
         // опасность: быстро и жёстко
-        Kind::Snap => Spec { duration: 200.0, flood: (0.0, 200.0), reach: (0.0, 200.0), ease: out },
+        Kind::Snap => Spec { duration: 200.0, flood: (0.0, 200.0, out), reach: (0.0, 200.0, out) },
         // восстановление мягче
-        Kind::Recover => Spec { duration: 700.0, flood: (0.0, 300.0), reach: (0.0, 700.0), ease: flow },
+        Kind::Recover => Spec { duration: 700.0, flood: (0.0, 300.0, out), reach: (0.0, 700.0, flow) },
+        Kind::Fade => Spec { duration: 200.0, flood: (0.0, 200.0, linear), reach: (0.0, 200.0, linear) },
         Kind::Rest => return None,
     })
 }
@@ -93,6 +99,16 @@ pub fn plan(from: Scene, to: Scene) -> Move {
     } else {
         Kind::Rest
     };
+    movement(kind, from, to)
+}
+
+/// То же, когда человек отключил анимации.
+pub fn plan_fade(from: Scene, to: Scene) -> Move {
+    let kind = if to.flood == from.flood { Kind::Rest } else { Kind::Fade };
+    movement(kind, Scene { reach: to.reach, ..from }, to)
+}
+
+fn movement(kind: Kind, from: Scene, to: Scene) -> Move {
     Move { kind, from, to, duration: spec(kind).map_or(0.0, |s| s.duration) }
 }
 
@@ -103,10 +119,10 @@ fn clamp01(v: f64) -> f64 {
 /// Что на поле через ms миллисекунд после начала движения.
 pub fn at(motion: &Move, ms: f64) -> Scene {
     let Some(s) = spec(motion.kind).filter(|_| ms < motion.duration) else { return motion.to };
-    let part = |from: f64, to: f64, (delay, len): (f64, f64), ease: Ease| from + (to - from) * ease(clamp01((ms - delay) / len));
+    let part = |from: f64, to: f64, (delay, len, ease): (f64, f64, Ease)| from + (to - from) * ease(clamp01((ms - delay) / len));
     Scene {
-        flood: part(motion.from.flood, motion.to.flood, s.flood, out),
-        reach: part(motion.from.reach, motion.to.reach, s.reach, s.ease),
+        flood: part(motion.from.flood, motion.to.flood, s.flood),
+        reach: part(motion.from.reach, motion.to.reach, s.reach),
     }
 }
 
@@ -152,6 +168,19 @@ mod tests {
         assert_eq!(at(&back, back.duration), OFF);
         let again = plan(at(&back, 100.0), ON);
         assert_eq!(at(&again, 0.0), at(&back, 100.0));
+    }
+
+    #[test]
+    fn without_animations_a_reversal_also_starts_from_what_is_on_screen() {
+        for (from, to) in [(OFF, ON), (ON, OFF)] {
+            let caught = at(&plan_fade(from, to), 120.0);
+            assert!((caught.flood - from.flood).abs() > 0.5 && caught.flood != to.flood);
+            assert_eq!(caught.reach, to.reach, "линия не едет, а сразу на месте");
+            let back = plan_fade(caught, from);
+            assert_eq!(at(&back, 0.0).flood, caught.flood);
+            assert_eq!(at(&back, back.duration), from);
+        }
+        assert_eq!(plan_fade(ON, Scene { reach: 400.0, ..ON }).kind, Kind::Rest);
     }
 
     #[test]
