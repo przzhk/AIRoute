@@ -136,7 +136,7 @@ fn Path(steps: Steps, finished: Memo<bool>) -> impl IntoView {
 }
 
 #[component]
-fn Slide(step: usize, steps: Steps, forward: Callback<()>, on_close: Callback<()>) -> impl IntoView {
+fn Slide(step: usize, steps: Steps, forward: [Callback<()>; LAST], on_close: Callback<()>) -> impl IntoView {
     let node = NodeRef::<Div>::new();
     node.on_load(move |slide| {
         if let Some(arrival) = steps.arrival.try_get_value().flatten() {
@@ -145,8 +145,8 @@ fn Slide(step: usize, steps: Steps, forward: Callback<()>, on_close: Callback<()
     });
     let back = Callback::new(move |()| steps.go(step.saturating_sub(1)));
     let body = match step {
-        0 => view! { <ProxyStep next=forward /> }.into_any(),
-        1 => view! { <AppsStep next=forward back=back /> }.into_any(),
+        0 => view! { <ProxyStep next=forward[0] /> }.into_any(),
+        1 => view! { <AppsStep next=forward[1] back=back /> }.into_any(),
         _ => view! {
             <PowerStep back=back fix=Callback::new(move |()| steps.go(0)) choose=Callback::new(move |()| steps.go(1)) done=on_close />
         }
@@ -166,7 +166,7 @@ pub fn Setup(on_close: Callback<()>) -> impl IntoView {
     let steps = Steps { step: RwSignal::new(0), stage: NodeRef::new(), arrival: StoredValue::new(None) };
     let step = steps.step;
     // переходы вперёд живут дольше шага: ответ программы может прийти, когда шаг уже сменился
-    let forward = [Callback::new(move |()| steps.next(0)), Callback::new(move |()| steps.next(1)), Callback::new(|()| {})];
+    let forward = [0, 1].map(|from| Callback::new(move |()| steps.next(from)));
     let on = st.pick(|s| s.on);
     let online = st.pick(|s| s.link.phase == LinkPhase::Online);
     let setup_done = st.pick(|s| s.setup_done);
@@ -195,7 +195,7 @@ pub fn Setup(on_close: Callback<()>) -> impl IntoView {
             </header>
             <div class="setup-stage" node_ref=steps.stage>
                 <For each=move || [step.get()] key=|step| *step let:shown>
-                    <Slide step=shown steps=steps forward=forward[shown] on_close=on_close />
+                    <Slide step=shown steps=steps forward=forward on_close=on_close />
                 </For>
             </div>
         </div>

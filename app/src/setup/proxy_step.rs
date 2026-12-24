@@ -43,23 +43,25 @@ async fn save_draft(st: St, store: Store, raw: String, mine: RwSignal<Option<Str
 fn SavedProxies(on_pick: Callback<String>) -> impl IntoView {
     let st = St::get();
     let proxies = st.pick(|s| s.proxies.clone());
+    // отметка меняется только вслед за состоянием программы: после нажатия вернуть её на место
+    let restore = Trigger::new();
     view! {
         <Panel>
             <For each=move || proxies.get() key=|p| p.id.clone() let:proxy>
                 {
                     let id = StoredValue::new(proxy.id);
                     let saved = Memo::new(move |_| proxies.with(|all| id.with_value(|id| all.iter().find(|p| p.id == *id).cloned())));
-                    let active = Memo::new(move |_| saved.with(|p| p.as_ref().is_some_and(|p| p.active)));
+                    let active = move || {
+                        restore.track();
+                        saved.with(|p| p.as_ref().is_some_and(|p| p.active))
+                    };
                     let name = move || saved.with(|p| p.as_ref().map(|p| p.name.clone()));
                     let display = move || saved.with(|p| p.as_ref().map(|p| p.display.clone()));
                     view! {
                         <label class="row pick">
-                            // отметка меняется только вслед за состоянием программы
-                            <input type="radio" name="proxy" prop:checked=move || active.get() on:click=move |e| {
-                                e.prevent_default();
-                                if !active.get_untracked() {
-                                    on_pick.run(id.get_value());
-                                }
+                            <input type="radio" name="proxy" prop:checked=active on:change=move |_| {
+                                restore.notify();
+                                on_pick.run(id.get_value());
                             } />
                             <span class="grow">
                                 <span class="t clip">{name}</span>
@@ -85,7 +87,7 @@ pub fn ProxyStep(next: Callback<()>) -> impl IntoView {
     // прокси, добавленный на этом шаге: повторная попытка исправляет его, а не создаёт второй
     let mine = RwSignal::new(None::<String>);
     Effect::new(move |_| {
-        draft.raw.track();
+        draft.raw.with(|_| ());
         error.set(None);
     });
     let incomplete = Memo::new(move |_| adding.get() && !draft.ok.get());
