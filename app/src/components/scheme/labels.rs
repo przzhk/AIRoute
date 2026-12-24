@@ -2,7 +2,7 @@
 //! поэтому цвет букв меняется ровно по краю разливающегося цвета. Второй слой для чтения с экрана скрыт.
 
 use super::geometry::Layout;
-use super::stations::Station;
+use super::stations::{Station, StationId};
 use super::words::{explain, proxy_label, state_word, Facts};
 use crate::kit::format::{country_name, list_text};
 use crate::store::{St, Store};
@@ -56,15 +56,23 @@ fn Sentence() -> impl IntoView {
 #[component]
 fn StationLabel(layout: Memo<Layout>, row: Memo<(usize, Station)>) -> impl IntoView {
     let top = move || format!("{}px", layout.with(|l| l.branches.get(row.with(|r| r.0)).map_or(l.base, |b| b.y)));
-    let domains = move || {
-        row.with(|(_, s)| (s.logo.is_none() && s.id.key() == "rest").then(|| list_text(&s.domains[..s.domains.len().min(12)])))
-    };
+    // за общей станцией прячутся адреса: подсказка их называет
+    let domains = move || row.with(|(_, s)| (s.id == StationId::Rest).then(|| list_text(&s.domains[..s.domains.len().min(12)])));
     view! {
         <span class="st-label" style:left=move || layout.with(|l| format!("{}px", l.tile_x + l.tile + 14.0)) style:top=top
             style:width=move || layout.with(|l| format!("{}px", l.label_w))>
             <b title=move || row.with(|r| r.1.name.clone())>{move || row.with(|r| r.1.name.clone())}</b>
             <small title=domains>{move || row.with(|r| r.1.status)}</small>
         </span>
+    }
+}
+
+/// Подпись под узлом главной линии.
+#[component]
+fn SpotName(layout: Memo<Layout>, x: fn(&Layout) -> f64, children: Children) -> impl IntoView {
+    view! {
+        <span class="spot-name" style:left=move || format!("{}px", layout.with(x))
+            style:top=move || layout.with(|l| format!("{}px", l.base + l.proxy_r + 8.0))>{children()}</span>
     }
 }
 
@@ -85,12 +93,6 @@ pub fn Labels(
         let letters = word.with(|w| w.encode_utf16().count()) as f64;
         layout.with(|l| format!("{}px", l.word.min(((l.text_max + 60.0) / (letters * 0.8)).floor())))
     };
-    let name = move |x: fn(&Layout) -> f64, text: Signal<String>| {
-        view! {
-            <span class="spot-name" style:left=move || format!("{}px", layout.with(x))
-                style:top=move || layout.with(|l| format!("{}px", l.base + l.proxy_r + 8.0))>{text}</span>
-        }
-    };
     view! {
         <div class="labels" aria-hidden=copy.then_some("true")>
             <div class="said" style:left=move || format!("{}px", layout.with(|l| l.pad)) style:top=move || format!("{}px", layout.with(|l| l.word_top))
@@ -98,9 +100,9 @@ pub fn Labels(
                 <h1 style:font-size=size role=(!copy).then_some("status")>{move || word.get()}</h1>
                 <Sentence />
             </div>
-            {name(|l| l.pc_x, Signal::stored("Компьютер".to_string()))}
-            {name(|l| l.sw_x, Signal::derive(move || format!("AIRoute {}", if on.get() { "включён" } else { "выключен" })))}
-            {name(|l| l.proxy_x, Signal::derive(move || country.with(|c| proxy_label(phase.get(), c))))}
+            <SpotName layout=layout x=|l| l.pc_x>"Компьютер"</SpotName>
+            <SpotName layout=layout x=|l| l.sw_x>"AIRoute "{move || if on.get() { "включён" } else { "выключен" }}</SpotName>
+            <SpotName layout=layout x=|l| l.proxy_x>{move || country.with(|c| proxy_label(phase.get(), c))}</SpotName>
             <div aria-hidden="true">
                 <For each=move || stations.get().into_iter().enumerate() key=|(_, s)| s.id let:item>
                     <StationLabel layout=layout row=super::field::row(stations, item) />
