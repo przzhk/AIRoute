@@ -39,7 +39,9 @@ pub fn Flag(#[prop(into)] code: Signal<String>, #[prop(into)] size: Signal<f64>)
     view! {
         <Show when=move || known.get() fallback=move || view! { <span class="flag none" style:width=px style:height=px><Ico icon=Icon::PROXY /></span> }>
             <span class="flag" style:width=px style:height=px>
-                <img src=move || file(&shown.get()) alt=move || country_name(&shown.get()) title=move || country_name(&shown.get()) draggable="false" />
+                // у рисунка только пропорции: без своих размеров он не заполняет кружок
+                <img src=move || file(&shown.get()) alt=move || country_name(&shown.get()) title=move || country_name(&shown.get()) draggable="false"
+                    style:position="absolute" style:height="100%" style:left="50%" style:transform="translateX(-50%)" />
             </span>
         </Show>
     }
