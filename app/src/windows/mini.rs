@@ -6,6 +6,7 @@ use crate::components::scheme::geometry::mini_layout;
 use crate::components::scheme::power::use_power;
 use crate::components::scheme::size::use_size;
 use crate::components::scheme::words::state_word;
+use crate::components::toasts::Toasts;
 use crate::ipc::api;
 use crate::kit::dom::follow_theme;
 use crate::kit::format::country_name;
@@ -102,7 +103,7 @@ fn Loaded() -> impl IntoView {
     view! {
         <div class="win">
             <Panel />
-            // сюда встают сообщения (Toasts)
+            <Toasts />
         </div>
     }
 }
