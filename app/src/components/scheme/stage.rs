@@ -198,7 +198,8 @@ pub fn use_stage(root: NodeRef<Div>, layout: Memo<Option<Layout>>, bucket: Memo<
     let stage = Rc::new(RefCell::new(Stage::default()));
     Effect::new(move |_| {
         let (l, bucket) = (layout.get(), bucket.get());
-        key.track();
+        // именно чтение: Memo, который никто не читал, о переменах не сообщает
+        key.with(|_| ());
         let (Some(el), Some(l)) = (root.get(), l) else { return };
         let stage = Rc::clone(&stage);
         // разметка этого же изменения встаёт следом за эффектом: ждём её, кадр ещё не нарисован

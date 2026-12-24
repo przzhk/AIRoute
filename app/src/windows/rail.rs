@@ -33,7 +33,7 @@ fn elements(root: &Element, selector: &str) -> Vec<HtmlElement> {
 fn use_places(nav: NodeRef<Nav>, update: Memo<Option<String>>, open: RwSignal<bool>) -> RwSignal<Places> {
     let places = RwSignal::new(Places::default());
     Effect::new(move |_| {
-        update.track();
+        update.with(|_| ());
         open.track();
         let Some(root) = nav.get() else { return };
         let measure = {

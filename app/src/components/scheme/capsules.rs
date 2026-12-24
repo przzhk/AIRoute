@@ -69,8 +69,9 @@ pub fn use_capsules(layer: NodeRef<Div>, layout: Memo<Option<Layout>>, stations:
     });
     // линия оборвалась или раскладка сменилась: то, что ещё в пути, убирается
     Effect::new(move |_| {
-        layout.track();
-        flowing.track();
+        // именно чтение: Memo, который никто не читал, о переменах не сообщает
+        layout.with(|_| ());
+        flowing.with(|_| ());
         if let Some(el) = layer.get_untracked() {
             el.set_text_content(None);
         }
