@@ -1,6 +1,7 @@
 //! Общее состояние программы и мелочи, которые нужны всем модулям.
 
 use crate::queue::SettingsQueue;
+use airoute_contract::LatencyPoint;
 use airoute_core::config::Config;
 use airoute_core::link::engine::Link;
 use airoute_core::link::{FrozenView, LinkEvent, LinkView};
@@ -54,7 +55,7 @@ pub(crate) struct AppState {
     pub(crate) listener: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     pub(crate) singbox: SingBox,
     /// Последние измерения задержки: время и миллисекунды (None — не ответил).
-    pub(crate) latency: Mutex<VecDeque<(i64, Option<u64>)>>,
+    pub(crate) latency: Mutex<VecDeque<LatencyPoint>>,
     pub(crate) country: Mutex<String>,
     pub(crate) ip: Mutex<String>,
     pub(crate) link: Mutex<LinkView>,

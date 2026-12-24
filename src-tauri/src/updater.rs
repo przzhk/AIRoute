@@ -4,8 +4,8 @@ use crate::diag::log_line;
 use crate::lifecycle::{resume_after_update, stop_for_update};
 use crate::state::load;
 use crate::view::push_state_off_worker;
+use airoute_contract::{Release, UpdateInfo, UpdateProgress};
 use airoute_core::config;
-use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -124,24 +124,8 @@ pub(crate) async fn find_update(app: &AppHandle) -> Result<Option<Update>, Strin
 }
 
 /// Найденное обновление: так его получают кнопка «Проверить» и событие "update".
-#[derive(Clone, Serialize)]
-pub(crate) struct Release {
-    version: String,
-    notes: Option<String>,
-}
-
-impl From<&Update> for Release {
-    fn from(u: &Update) -> Self {
-        Release { version: u.version.clone(), notes: u.body.clone() }
-    }
-}
-
-/// Ответ окну на «Проверить обновления»: version и notes есть, только когда обновление есть.
-#[derive(Serialize)]
-pub(crate) struct UpdateInfo {
-    available: bool,
-    #[serde(flatten)]
-    release: Option<Release>,
+pub(crate) fn release_of(u: &Update) -> Release {
+    Release { version: u.version.clone(), notes: u.body.clone() }
 }
 
 fn update_info(release: Option<Release>) -> UpdateInfo {
@@ -151,14 +135,7 @@ fn update_info(release: Option<Release>) -> UpdateInfo {
 #[tauri::command]
 pub(crate) async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
     let update = find_update(&app).await?;
-    Ok(update_info(update.as_ref().map(Release::from)))
-}
-
-/// Событие "update_progress": сколько процентов установщика скачано.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-struct UpdateProgress {
-    /// null — сервер не сказал размер файла.
-    percent: Option<u8>,
+    Ok(update_info(update.as_ref().map(release_of)))
 }
 
 /// Считает скачанное и говорит, когда пора сообщить окну: только если число процентов изменилось.
@@ -287,6 +264,5 @@ mod tests {
         let mut unknown = Downloaded::default();
         assert_eq!(percent(unknown.add(10, None)), Some(None));
         assert_eq!(percent(unknown.add(10, None)), None);
-        assert_eq!(serde_json::to_value(UpdateProgress { percent: None }).unwrap(), serde_json::json!({"percent": null}));
     }
 }

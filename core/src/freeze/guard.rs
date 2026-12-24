@@ -117,7 +117,7 @@ fn serve(parent_pid: u32) {
                         reply.thawed = now.holder.thaw();
                     }
                 }
-                reply.frozen = now.holder.frozen().into_iter().map(|v| (v.id, v.name, v.processes)).collect();
+                reply.frozen = now.holder.frozen().into_iter().map(|v| (v.id.as_str().into(), v.name, v.processes)).collect();
                 drop(now);
                 // молчание считается с ответа: долгий первый проход — не молчание программы
                 heard = platform::awake_ms();

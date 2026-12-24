@@ -3,19 +3,12 @@
 use crate::diag::log_line;
 use crate::link_host::link;
 use crate::state::{apply_guard, load, AppState};
-use crate::view::{publish_state, StateView};
+use crate::view::publish_state;
+use airoute_contract::Applied;
 use airoute_core::apply::{apply_all, suspend};
 use airoute_core::config::Config;
-use serde::Serialize;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager};
-
-/// Ответ окну на изменение настроек.
-#[derive(Serialize)]
-pub(crate) struct Applied {
-    pub(crate) state: StateView,
-    pub(crate) msgs: Vec<String>,
-}
 
 pub(crate) fn sync_singbox(app: &AppHandle, c: &Config) -> Vec<String> {
     let st = app.state::<AppState>();

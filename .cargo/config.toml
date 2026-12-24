@@ -1,0 +1,3 @@
+# Окно: Leptos стирает типы компонентов. Вид и поведение те же, WASM меньше на пятую часть, сборка быстрее.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "erase_components"]

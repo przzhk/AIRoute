@@ -31,6 +31,7 @@ pub struct Reply {
 
 impl Reply {
     pub fn views(&self) -> Vec<FrozenView> {
-        self.frozen.iter().map(|(id, name, processes)| FrozenView { id: id.clone(), name: name.clone(), processes: *processes }).collect()
+        let view = |(id, name, processes): &(String, String, usize)| Some(FrozenView { id: id.parse().ok()?, name: name.clone(), processes: *processes });
+        self.frozen.iter().filter_map(view).collect()
     }
 }

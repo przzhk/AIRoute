@@ -5,9 +5,7 @@
 //! Общие для всего интернета адреса (вход, капча, оплата, аналитика тысяч сайтов) сюда не вносятся:
 //! PAC не видит, какая страница к ним обратилась.
 
-use serde::Serialize;
-
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Group {
     pub id: &'static str,
     pub name: &'static str,
@@ -15,10 +13,8 @@ pub struct Group {
     /// Идут только через прокси.
     pub domains: &'static [&'static str],
     /// Телеметрия и реклама: браузер по PAC несёт их только в релей, а тот отклоняет.
-    #[serde(skip)]
     pub blocked: &'static [&'static str],
     /// Отклоняются только релеем: туда же шлют своё и чужие программы, их PAC не трогает.
-    #[serde(skip)]
     pub blocked_in_relay: &'static [&'static str],
 }
 

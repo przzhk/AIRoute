@@ -3,14 +3,17 @@
 1. sing-box (из исходников, Go 1.24+):
    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go install -trimpath -ldflags "-s -w" -tags "with_quic,with_utls,with_gvisor,with_wireguard" github.com/sagernet/sing-box/cmd/sing-box@v1.14.10
    Положите sing-box.exe в src-tauri/binaries/sing-box-x86_64-pc-windows-gnu.exe
-2. Окно: cd app && npm i && npx vite build
+2. Окно (Leptos, собирается в WASM): rustup target add wasm32-unknown-unknown, Trunk 0.22+ и Tauri CLI 2 (cargo install --locked trunk tauri-cli или готовые файлы из их релизов на GitHub).
+   Отдельно собирать не нужно: шаг 4 сам вызывает trunk. Только окно: cd app && trunk build --release --cargo-profile wasm-release
+   Посмотреть окно в обычном браузере без программы: cd app && trunk serve --features demo, адрес http://localhost:5173/?demo=online (параметры — в app/src/demo/mod.rs).
 3. Подпись обновлений: TAURI_SIGNING_PRIVATE_KEY = содержимое airoute-updater.key (открытый ключ уже в src-tauri/tauri.conf.json).
    Храните копию закрытого ключа отдельно: без него установленные программы не примут обновление. С 2.2.0 ключ новый, поэтому 2.1.2 и старше обновляются установщиком вручную.
 4. rustup target add x86_64-pc-windows-gnu; нужны mingw-w64 и nsis (на Linux ещё libayatana-appindicator3-dev).
-   В корне: app/node_modules/.bin/tauri build --target x86_64-pc-windows-gnu --bundles nsis
+   В корне: cargo tauri build --target x86_64-pc-windows-gnu --bundles nsis
    Сторож airoute-guard.exe собирается вместе с программой и попадает в установщик сам.
-   Версия с консолью: cargo build --release -p airoute --target x86_64-pc-windows-gnu --features console,tauri/custom-protocol
+   Версия с консолью (сначала соберите окно, шаг 2): cargo build --release -p airoute --target x86_64-pc-windows-gnu --features console,tauri/custom-protocol
 Тесты ядра: cargo test -p airoute-core
+Тесты окна: cargo test -p airoute-ui -p airoute-contract --features airoute-ui/demo
    С настоящим sing-box: SINGBOX=путь/к/sing-box cargo test -p airoute-core --test e2e --test singbox_life -- --include-ignored
 
 Выпуск новой версии на GitHub

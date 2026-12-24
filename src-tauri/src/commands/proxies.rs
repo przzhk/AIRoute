@@ -1,19 +1,14 @@
 //! Список прокси: добавить, изменить, удалить, выбрать, переставить, проверить задержку.
 
 use crate::options::turn_everything_off;
-use crate::pipeline::{commit, Applied};
+use crate::pipeline::commit;
 use crate::queue::in_settings;
 use crate::state::{load, AppState};
+use airoute_contract::{Applied, ParsedProxy};
 use airoute_core::config::{self, ProxyEntry};
 use airoute_core::proxy::parse_proxy;
-use serde::Serialize;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
-
-#[derive(Serialize)]
-pub(crate) struct ParsedProxy {
-    display: String,
-}
 
 #[tauri::command]
 pub(crate) fn parse_proxy_cmd(raw: String) -> Result<ParsedProxy, String> {

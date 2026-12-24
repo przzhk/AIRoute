@@ -4,6 +4,7 @@
 //! Всё, что не подошло под правило, остаётся работать.
 
 use crate::link::FrozenView;
+use airoute_contract::AppId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -292,14 +293,15 @@ pub fn views(rules: &Rules, frozen: impl Iterator<Item = usize>) -> Vec<FrozenVi
     let mut out: Vec<(FrozenView, bool)> = vec![];
     for product in all {
         let Some(p) = rules.products.get(product) else { continue };
-        match out.iter_mut().find(|(v, _)| v.id == p.id) {
+        let Ok(id) = p.id.parse::<AppId>() else { continue };
+        match out.iter_mut().find(|(v, _)| v.id == id) {
             Some((view, cli)) => {
                 view.processes += 1;
                 if *cli && !p.cli {
                     (view.name, *cli) = (p.name.clone(), false);
                 }
             }
-            None => out.push((FrozenView { id: p.id.clone(), name: p.name.clone(), processes: 1 }, p.cli)),
+            None => out.push((FrozenView { id, name: p.name.clone(), processes: 1 }, p.cli)),
         }
     }
     out.into_iter().map(|(v, _)| v).collect()
@@ -432,7 +434,7 @@ mod tests {
     fn frozen_processes_are_shown_by_program() {
         let shown = |frozen: &[usize]| views(&rules(), frozen.iter().copied()).into_iter().map(|v| (v.id, v.name, v.processes)).collect::<Vec<_>>();
         assert_eq!(shown(&[]), []);
-        assert_eq!(shown(&[1]), [("claude".into(), "Claude Code".into(), 1)]);
-        assert_eq!(shown(&[2, 1, 0, 0]), [("claude".into(), "Claude".into(), 3), ("cursor".into(), "cursor".into(), 1)]);
+        assert_eq!(shown(&[1]), [(AppId::Claude, "Claude Code".into(), 1)]);
+        assert_eq!(shown(&[2, 1, 0, 0]), [(AppId::Claude, "Claude".into(), 3), (AppId::Cursor, "cursor".into(), 1)]);
     }
 }

@@ -4,7 +4,7 @@
 use crate::config::{normalize_domain, Config};
 use crate::hosts::{Group, GROUPS, PRESETS};
 use crate::proxy::looks_like_host;
-use serde::Serialize;
+use airoute_contract::{Decision, RouteOf};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
@@ -81,18 +81,9 @@ fn enabled(c: &Config) -> Vec<&'static Group> {
     groups.chain(PRESETS.iter().filter(|g| on(&c.presets, g))).collect()
 }
 
-/// Ответ окну на «куда пойдёт этот адрес».
-#[derive(Debug, PartialEq, Serialize)]
-pub struct RouteOf {
-    pub host: String,
-    /// "proxy", "blocked" или "direct".
-    pub route: &'static str,
-    /// Набор, чья запись решила. None — свой адрес или адреса нет ни в одном включённом наборе.
-    pub group: Option<&'static str>,
-}
-
 /// Куда пойдёт адрес, когда AIRoute включён: по тем же правилам, что у PAC и релея. Адрес — как его вводят
-/// или копируют из строки браузера.
+/// или копируют из строки браузера. Набор в ответе пуст, когда решил свой адрес или адреса нет ни в одном
+/// включённом наборе.
 pub fn route_of(c: &Config, address: &str) -> Result<RouteOf, String> {
     let host = typed_host(address).ok_or("Это не похоже на адрес. Введите, например, claude.ai.")?;
     let own: Vec<String> = c.extra_domains.iter().filter_map(|d| normalize_domain(d)).collect();
@@ -106,12 +97,12 @@ pub fn route_of(c: &Config, address: &str) -> Result<RouteOf, String> {
             };
             list.contains(&name.as_str())
         };
-        enabled(c).iter().find(holds).map(|g| g.id)
+        enabled(c).iter().find(holds).map(|g| g.id.to_string())
     });
     let route = match decided {
-        Some((_, Route::Proxy)) => "proxy",
-        Some((_, Route::Block | Route::BlockInRelay)) => "blocked",
-        None => "direct",
+        Some((_, Route::Proxy)) => Decision::Proxy,
+        Some((_, Route::Block | Route::BlockInRelay)) => Decision::Blocked,
+        None => Decision::Direct,
     };
     Ok(RouteOf { host, route, group })
 }
@@ -222,24 +213,25 @@ mod tests {
 
     #[test]
     fn route_of_an_address_as_typed() {
+        use Decision::{Blocked, Direct, Proxy};
         let c = settings();
         for (typed, host, route, group) in [
-            ("claude.ai", "claude.ai", "proxy", Some("claude")),
-            ("  HTTPS://Claude.AI:443/chat?x=1 ", "claude.ai", "proxy", Some("claude")),
-            ("user:pass@docs.claude.ai.", "docs.claude.ai", "proxy", Some("claude")),
-            ("*.perplexity.ai", "perplexity.ai", "proxy", Some("perplexity")),
-            ("api.claude.ai", "api.claude.ai", "proxy", None),
-            ("a.example.com/path", "a.example.com", "proxy", None),
-            ("a.claude.ai", "a.claude.ai", "blocked", Some("claude")),
-            ("http-intake.logs.us5.datadoghq.com", "http-intake.logs.us5.datadoghq.com", "blocked", Some("claude")),
-            ("chatgpt.com", "chatgpt.com", "direct", None),
-            ("ya.ru", "ya.ru", "direct", None),
-            ("localhost:8080", "localhost", "direct", None),
-            ("127.0.0.1", "127.0.0.1", "direct", None),
-            ("[::1]:80", "::1", "direct", None),
-            ("::1", "::1", "direct", None),
+            ("claude.ai", "claude.ai", Proxy, Some("claude")),
+            ("  HTTPS://Claude.AI:443/chat?x=1 ", "claude.ai", Proxy, Some("claude")),
+            ("user:pass@docs.claude.ai.", "docs.claude.ai", Proxy, Some("claude")),
+            ("*.perplexity.ai", "perplexity.ai", Proxy, Some("perplexity")),
+            ("api.claude.ai", "api.claude.ai", Proxy, None),
+            ("a.example.com/path", "a.example.com", Proxy, None),
+            ("a.claude.ai", "a.claude.ai", Blocked, Some("claude")),
+            ("http-intake.logs.us5.datadoghq.com", "http-intake.logs.us5.datadoghq.com", Blocked, Some("claude")),
+            ("chatgpt.com", "chatgpt.com", Direct, None),
+            ("ya.ru", "ya.ru", Direct, None),
+            ("localhost:8080", "localhost", Direct, None),
+            ("127.0.0.1", "127.0.0.1", Direct, None),
+            ("[::1]:80", "::1", Direct, None),
+            ("::1", "::1", Direct, None),
         ] {
-            assert_eq!(route_of(&c, typed), Ok(RouteOf { host: host.into(), route, group }), "{typed}");
+            assert_eq!(route_of(&c, typed), Ok(RouteOf { host: host.into(), route, group: group.map(String::from) }), "{typed}");
         }
         for typed in ["", "  ", "claude", "два слова", "https://", "a b.com", "http://[zz]/"] {
             assert!(route_of(&c, typed).is_err(), "{typed}");
@@ -259,9 +251,9 @@ mod tests {
                 for host in [name.to_string(), format!("zz.{name}")] {
                     let answer = route_of(&c, &host).unwrap();
                     let blocked = matches!(rules.of(&host), Some(Route::Block | Route::BlockInRelay));
-                    assert_eq!(answer.route == "blocked", blocked, "{host}");
-                    assert_eq!(answer.route == "proxy", !blocked && rules.of(&host) == Some(Route::Proxy), "{host}");
-                    if answer.route == "proxy" {
+                    assert_eq!(answer.route == Decision::Blocked, blocked, "{host}");
+                    assert_eq!(answer.route == Decision::Proxy, !blocked && rules.of(&host) == Some(Route::Proxy), "{host}");
+                    if answer.route == Decision::Proxy {
                         assert!(answer.group.is_some(), "{host}");
                         let listed = host.split('.').enumerate().any(|(i, _)| {
                             pac.contains(&format!("\"{}\":1", host.split('.').skip(i).collect::<Vec<_>>().join(".")))

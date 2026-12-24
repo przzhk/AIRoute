@@ -6,7 +6,7 @@ use airoute_core::config::{Config, ProxyEntry};
 use airoute_core::proxy::parse_proxy;
 use airoute_core::relay::Relay;
 use airoute_core::singbox::Ports;
-use airoute_core::stats::Stats;
+use airoute_core::stats::Counters;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -140,7 +140,7 @@ pub type Lines = Arc<Mutex<Vec<String>>>;
 
 pub struct Running {
     pub port: u16,
-    pub stats: Arc<Stats>,
+    pub stats: Arc<Counters>,
     pub vless_ports: Ports,
     pub logs: Lines,
 }

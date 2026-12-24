@@ -6,6 +6,7 @@ mod relay_support;
 
 use airoute_core::config::Config;
 use airoute_core::link::engine::{snapshot_of, Host, Link, Snapshot, View};
+use airoute_contract::AppId;
 use airoute_core::link::{Freeze, FrozenView, LinkEvent, LinkPhase, Source, SourceKind, Targets, Timing};
 use airoute_core::relay::{switch_target, GateState, Relay};
 use airoute_core::singbox::Ports;
@@ -176,7 +177,7 @@ struct Freezer {
 impl Freezer {
     fn frozen(&self) -> Vec<FrozenView> {
         let held = *self.held.lock().unwrap();
-        held.then(|| FrozenView { id: "claude".into(), name: "Claude".into(), processes: 2 }).into_iter().collect()
+        held.then(|| FrozenView { id: AppId::Claude, name: "Claude".into(), processes: 2 }).into_iter().collect()
     }
 }
 

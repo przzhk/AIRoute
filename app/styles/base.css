@@ -1,0 +1,28 @@
+*{box-sizing:border-box;margin:0;padding:0}
+html,body,#root{width:100%;height:100%;overflow:hidden;background:transparent}
+body{font:500 14px/1.4 var(--f-ui);color:var(--text);-webkit-font-smoothing:antialiased;user-select:none}
+button,input,select,textarea{font:inherit;color:inherit}
+button{border:0;background:none;cursor:pointer}
+button:disabled{cursor:default}
+ul,ol{list-style:none}
+h1{font:700 24px/1.15 var(--f-display);letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:16px;font-weight:650;line-height:1.3;letter-spacing:-.005em}
+code,.mono{font-family:var(--f-mono);font-size:.93em;font-weight:450}
+code{color:var(--text)}
+::selection{background:var(--lime);color:var(--ink)}
+input,textarea{caret-color:var(--good)}
+:focus{outline:none}
+:focus-visible{outline:2px solid var(--good);outline-offset:2px}
+h1:focus-visible{outline:none}
+#boot{z-index:-1}
+.ico{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.grow{flex:1;min-width:0}
+.clip{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.good{color:var(--good)}.bad{color:var(--danger)}.warn{color:var(--warn)}
+.hint{color:var(--faint)}
+.mark{width:34px;height:34px;flex:none;fill:none;stroke-width:5;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.mark-go{stroke:var(--mark-go,var(--lime))}
+circle.mark-go{fill:var(--mark-go,var(--lime));stroke-width:2}
+
+/* окно скрыто: всё, что движется, стоит (kit/dom.rs) */
+:root[data-hidden] *,:root[data-hidden] *::before,:root[data-hidden] *::after{animation-play-state:paused!important}
