@@ -3,7 +3,7 @@
 use super::super::{KnownApp, APPS};
 use super::discover::{candidates, entries, launchable, local_app_data};
 use super::env::{expand_vars, flush_env_notify};
-use super::process::{image_path, kill, Snapshot};
+use super::process::{close, image_path, Snapshot};
 use super::util::{on_com_thread, wide};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -19,6 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Столько программа может закрываться сама, пока её не завершат.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// Консольная программа без своего окна.
 pub fn hide_console(command: &mut Command) {
@@ -137,7 +139,7 @@ pub fn restart_app(id: &str) -> Result<String, String> {
         return Ok(format!("{} не запущен. Откройте его — он сразу пойдёт через прокси.", app.name));
     }
     let paths = relaunch_paths(app.stub, pids.iter().map(|&pid| image_path(pid)));
-    kill(&pids);
+    close(&pids, CLOSE_WAIT);
     if Snapshot::take().runs(app) {
         return Err("Не удалось закрыть программу. Закройте её вручную и откройте снова.".into());
     }
@@ -154,7 +156,7 @@ pub fn restart_app(id: &str) -> Result<String, String> {
 /// Закрывает программу так же, как перед перезапуском. Незапущенная — уже закрыта.
 pub fn close_app(id: &str) -> Result<(), String> {
     let app = known_app(id)?;
-    kill(&Snapshot::take().of(app));
+    close(&Snapshot::take().of(app), CLOSE_WAIT);
     if Snapshot::take().runs(app) {
         return Err(format!("Не удалось закрыть {}. Закройте её вручную.", app.name));
     }
