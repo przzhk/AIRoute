@@ -84,10 +84,9 @@ impl Host for App {
     fn publish(&self, view: View) {
         let st = self.0.state::<AppState>();
         if view.link.phase != LinkPhase::Off {
+            // пустой адрес — тоже ответ: прокси сменился, а новый ещё не назван
             *lock(&st.country) = view.country;
-            if !view.ip.is_empty() {
-                *lock(&st.ip) = view.ip;
-            }
+            *lock(&st.ip) = view.ip;
         }
         *lock(&st.link) = view.link;
         *lock(&st.frozen) = view.frozen;

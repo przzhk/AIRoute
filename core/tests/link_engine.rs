@@ -47,6 +47,8 @@ struct Seen {
     close_silent_after: AtomicUsize,
     /// Что отвечать на туннель по порту 80 до адресов проверки живости: 0 — открыть, 1 — отказать, 2 — молчать.
     plain: AtomicUsize,
+    /// Службы не называют адрес выхода.
+    no_ip: AtomicBool,
 }
 
 struct Proxy {
@@ -169,7 +171,8 @@ async fn connection(mut socket: tokio::net::TcpStream, mode: tokio::sync::watch:
                 if target.ends_with(".test:80") {
                     head(&mut socket).await?;
                     tokio::time::sleep(pause).await;
-                    let answer = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nip=192.0.2.1\nloc={country}\n");
+                    let ip = if seen.no_ip.load(Ordering::SeqCst) { "" } else { "192.0.2.1" };
+                    let answer = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nip={ip}\nloc={country}\n");
                     socket.write_all(answer.as_bytes()).await.ok()
                 } else if plain.is_some() {
                     // как служба проверки без TLS: по одному соединению отвечает сколько угодно раз
@@ -644,9 +647,14 @@ fn the_watch_connection_follows_the_proxy_and_stops_at_once() {
         .unwrap();
         w.link.refresh();
     };
+    second.seen.no_ip.store(true, Ordering::SeqCst);
     choose("p1", true);
     eventually("соединение с новым прокси", || first.silent_open() == 0 && second.silent_open() == 1);
     w.wait(LinkPhase::Online, SECS(10));
+    // адрес прежнего прокси не показывается как адрес этого
+    eventually("адрес забыт", || w.window.view.lock().unwrap().ip.is_empty());
+    assert_eq!(w.window.view.lock().unwrap().country, "NL");
+
     w.link.suspend();
     eventually("сон", || second.silent_open() == 0);
     w.link.resume();

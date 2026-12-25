@@ -221,7 +221,8 @@ impl Link {
             let mut state = lock(&self.core.state);
             if state.snapshot.setup.proxy != setup.proxy {
                 self.core.gate.new_route();
-                // задержки — прежнего прокси
+                // адрес выхода и задержки — прежнего прокси
+                state.ip.clear();
                 lock(&self.core.delays).clear();
             }
             state.snapshot = snapshot;
