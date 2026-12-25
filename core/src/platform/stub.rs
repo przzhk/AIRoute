@@ -95,6 +95,12 @@ pub fn free_space(_dir: &std::path::Path) -> Option<u64> {
     None
 }
 pub fn kill_tree(_pid: u32) {}
+pub fn elevates_as_self() -> bool {
+    false
+}
+pub fn run_elevated(_program: &std::path::Path, _args: &[String], _dir: &std::path::Path) -> std::io::Result<u32> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
 pub fn machine_path() -> String {
     String::new()
 }
