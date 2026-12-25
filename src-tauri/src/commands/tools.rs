@@ -17,7 +17,7 @@ use airoute_core::tools::desktop;
 use airoute_core::tools::install::{install, Cancel, Machine, Setup, Stage};
 use airoute_core::tools::{self, stale, Places, Tool};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
@@ -203,11 +203,11 @@ fn stale_notice(said: &AtomicBool, on: bool, stale: &[AppId]) -> Option<String> 
     Some(format!("Открыты раньше, чем AIRoute их подключил: {names}. До перезапуска они идут напрямую."))
 }
 
-/// Что из программ и их папок сейчас есть на компьютере. Только проверки файлов и реестра: смотрим раз в 5 секунд.
-type Present = [bool; 7];
+/// Что из программ и их папок сейчас есть на компьютере и где эти папки. Только проверки файлов и реестра: смотрим раз в 5 секунд.
+type Present = ([bool; 7], [PathBuf; 2]);
 
 fn present(p: &Places, chatgpt: bool) -> Present {
-    [
+    let there = [
         tools::find(Tool::ClaudeCode, p).is_some(),
         tools::find(Tool::CodexCli, p).is_some(),
         p.claude_home.is_dir(),
@@ -216,14 +216,18 @@ fn present(p: &Places, chatgpt: bool) -> Present {
         chatgpt,
         p.roaming.join("Antigravity").is_dir(),
         p.roaming.join("Antigravity IDE").is_dir(),
-    ]
+    ];
+    (there, [p.claude_home.clone(), p.codex_home.clone()])
 }
 
 static SEEN: Mutex<Option<Present>> = Mutex::new(None);
 
 /// true — набор изменился с прошлого раза (или это первый взгляд).
-fn changed(seen: &Mutex<Option<Present>>, now: Present) -> bool {
-    lock(seen).replace(now) != Some(now)
+fn changed<T: PartialEq>(seen: &Mutex<Option<T>>, now: T) -> bool {
+    let mut seen = lock(seen);
+    let same = seen.as_ref() == Some(&now);
+    *seen = Some(now);
+    !same
 }
 
 /// Окно получило фокус или прошли очередные 5 секунд: если программу поставили мимо AIRoute, пока он работал,

@@ -62,6 +62,9 @@ pub fn set_system_pac(on: bool, port: u16, _body: &str) -> Result<(), String> {
 pub fn get_user_env_opt(n: &str) -> Result<Option<String>, String> {
     Ok(with_env(|e| e.get(n).cloned()))
 }
+pub fn machine_env(_: &str) -> Option<String> {
+    None
+}
 pub fn set_user_env_opt(n: &str, v: Option<&str>) -> Result<(), String> {
     with_env(|e| match v {
         Some(v) => e.insert(n.into(), v.into()),

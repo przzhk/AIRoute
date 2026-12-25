@@ -130,6 +130,34 @@ fn collapsed(body: &str) -> String {
     }
 }
 
+/// Так кончались имена копий чужих настроек у прежних версий.
+const OLD_COPY: &str = ".before-airoute";
+
+/// Копию прежней версии заменяет метка, если файл тогда был пустым объектом.
+fn drop_copy(copy: &Path, marker: &Path) -> Result<(), String> {
+    let Ok(text) = std::fs::read(copy) else { return Ok(()) };
+    if nothing_left(&String::from_utf8_lossy(&text)) {
+        crate::owned::write_atomic(marker, b"")?;
+    }
+    std::fs::remove_file(copy).map_err(|e| format!("не удалось удалить {}: {e}", copy.display()))
+}
+
+/// Убирает копии прежних версий и у тех настроек, которых AIRoute больше не касается: в них бывают ключи API.
+pub fn drop_old_copies(backups: &Path) {
+    for file in std::fs::read_dir(backups).into_iter().flatten().flatten() {
+        let copy = file.path();
+        if let Some(name) = file.file_name().to_string_lossy().strip_suffix(OLD_COPY) {
+            // не вышло — повторится при следующем запуске
+            let _ = drop_copy(&copy, &backups.join(format!("{name}.was-empty")));
+        }
+    }
+}
+
+/// Есть ли сейчас диск или сетевая папка, где лежит `folder`.
+fn reachable(folder: &Path) -> bool {
+    folder.ancestors().filter(|p| !p.as_os_str().is_empty()).last().is_none_or(Path::exists)
+}
+
 impl JsonFieldStore {
     /// Метка «файл был пустым объектом и до AIRoute»: тогда его и вернуть таким, а не удалить. Копий чужих
     /// настроек не держим (в них бывают ключи API), а копии прежних версий убираем.
@@ -142,20 +170,14 @@ impl JsonFieldStore {
         };
         let name = format!("{prefix}{}", self.path.file_name().unwrap_or_default().to_string_lossy());
         let marker = self.backup_dir.join(format!("{name}.was-empty"));
-        let copy = self.backup_dir.join(format!("{name}.before-airoute"));
-        if let Ok(text) = std::fs::read(&copy) {
-            if nothing_left(&String::from_utf8_lossy(&text)) {
-                crate::owned::write_atomic(&marker, b"")?;
-            }
-            std::fs::remove_file(&copy).map_err(|e| format!("не удалось удалить {}: {e}", copy.display()))?;
-        }
+        drop_copy(&self.backup_dir.join(format!("{name}{OLD_COPY}")), &marker)?;
         Ok(marker)
     }
 
     /// Текст с изменённым полем и прежними комментариями и оформлением. m — каким должен стать объект.
     fn edited(&self, text: &str, key: &str, v: Option<&str>, m: &Map<String, Value>) -> Result<String, String> {
         let new = match &self.parent {
-            Some(p) => crate::jsonc::set_nested(text, p, key, v),
+            Some(p) => crate::jsonc::set_nested(text, p, key, v, m.contains_key(p)),
             None => crate::jsonc::set_field(text, key, v),
         };
         let new = new.filter(|new| parse_obj(&self.path, new, self.jsonc).as_ref() == Ok(m));
@@ -185,8 +207,19 @@ impl Store for JsonFieldStore {
             Some(t) => Some(serde_json::from_str::<Value>(t).map_err(|e| format!("неверное значение для {key}: {e}"))?),
             None => None,
         };
+        let marker = self.empty_marker()?;
+        let hollow = marker.with_extension("empty-parent");
+        let mut returned = false;
         match &self.parent {
             Some(p) => {
+                if v.is_some() {
+                    // пустой объект человека надо вернуть пустым, а не убрать
+                    match m.get(p) {
+                        Some(Value::Object(o)) if o.is_empty() => crate::owned::write_atomic(&hollow, b"")?,
+                        None => drop(std::fs::remove_file(&hollow)),
+                        _ => {}
+                    }
+                }
                 let mut o = match m.get(p) {
                     Some(Value::Object(o)) => o.clone(),
                     Some(_) => return Err(format!("в {} поле {p} не объект — поправьте файл вручную", self.path.display())),
@@ -197,7 +230,8 @@ impl Store for JsonFieldStore {
                     Some(x) => o.insert(key.into(), x),
                     None => o.shift_remove(key),
                 };
-                if o.is_empty() {
+                returned = o.is_empty() && hollow.exists();
+                if o.is_empty() && !returned {
                     m.shift_remove(p);
                 } else {
                     m.insert(p.clone(), Value::Object(o));
@@ -210,7 +244,6 @@ impl Store for JsonFieldStore {
                 };
             }
         }
-        let marker = self.empty_marker()?;
         if v.is_some() {
             if !self.path.exists() {
                 let _ = std::fs::remove_file(&marker);
@@ -239,6 +272,9 @@ impl Store for JsonFieldStore {
         }
         if emptied {
             let _ = std::fs::remove_file(&marker);
+        }
+        if returned {
+            let _ = std::fs::remove_file(&hollow);
         }
         Ok(())
     }
@@ -269,10 +305,12 @@ fn sync_fields(s: &dyn Store, l: &Ledger, on: bool, fields: &[(&str, String)]) -
 
 // ---------- Claude Code ----------
 
-/// Папка настроек программы: из переменной окружения (своей или пользователя), иначе `usual` в домашней папке.
+/// Папка настроек программы: из переменной окружения, иначе `usual` в домашней папке. Программа, открытая из Windows,
+/// получает переменную пользователя, а без неё — компьютера. Своей у AIRoute нет: main её убирает.
 fn tool_home(variable: &str, usual: &str) -> PathBuf {
     let own = std::env::var(variable).ok().filter(|v| !v.trim().is_empty());
-    let set = own.or_else(|| platform::get_user_env_opt(variable).ok().flatten().filter(|v| !v.trim().is_empty()));
+    let given = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
+    let set = own.or_else(|| given(platform::get_user_env_opt(variable).ok().flatten())).or_else(|| given(platform::machine_env(variable)));
     home_from(set.as_deref().map(platform::expand_vars), &home_dir(), usual)
 }
 
@@ -318,6 +356,9 @@ fn release_moved_claude(current: &str, usual: &Path, backups: &Path, l: &Ledger,
     old.dedup();
     let errors: Vec<String> = old.into_iter().filter_map(|ns| {
         let folder = ns.strip_prefix("claude@").map_or_else(|| usual.to_path_buf(), PathBuf::from);
+        if !reachable(&folder) {
+            return None;
+        }
         let store = JsonFieldStore { ns, ..claude_store_in(&folder, usual, backups) };
         sync_claude(&store, l, false, port).err()
     }).collect();
@@ -329,7 +370,8 @@ fn release_moved_claude(current: &str, usual: &Path, backups: &Path, l: &Ledger,
 fn connect_claude(folder: &Path, usual: &Path, backups: &Path, l: &Ledger, installed: impl FnOnce() -> bool, on: bool, port: u16) -> Result<(), String> {
     let store = claude_store_in(folder, usual, backups);
     let moved = release_moved_claude(&store.ns, usual, backups, l, port);
-    if on && !folder.is_dir() && !installed() {
+    // нет самого диска — вернуть прежние значения сейчас некуда, запись о них остаётся до его возвращения
+    if on && !folder.is_dir() && !installed() || !on && !reachable(folder) {
         return moved;
     }
     moved.and(sync_claude(&store, l, on, port))
@@ -742,6 +784,37 @@ mod tests {
         connect(&first, true);
         connect(&usual, false);
         assert_eq!(read(&first), text);
+    }
+
+    /// Было: диск с папкой отключили, запись об исходных значениях пропадала, и вернуть их было уже нечем.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_on_an_absent_drive_keeps_its_record() {
+        let Some(drive) = ('D'..='Z').rev().map(|c| PathBuf::from(format!("{c}:\\"))).find(|d| !d.exists()) else { return };
+        let home = tempfile::tempdir().unwrap();
+        let l = book(home.path());
+        let (usual, backups, away) = (home.path().join(".claude"), home.path().join("backups"), drive.join("claude"));
+        l.adopt(&claude_store_in(&away, &usual, &backups), "HTTPS_PROXY", Some("\"http://corp:3128\""), &js(&relay_url(18765))).unwrap();
+        let kept = l.entries().unwrap();
+        connect_claude(&away, &usual, &backups, &l, || false, false, 18765).unwrap();
+        connect_claude(&usual, &usual, &backups, &l, || false, false, 18765).unwrap();
+        assert_eq!(l.entries().unwrap(), kept);
+        assert!(reachable(home.path()) && !reachable(&away));
+    }
+
+    /// Было: копии с ключами API оставались, если AIRoute этих настроек больше не касался.
+    #[test]
+    fn old_copies_go_even_if_the_settings_are_not_touched() {
+        let d = tempfile::tempdir().unwrap();
+        let file = |name: &str| d.path().join(name);
+        std::fs::write(file("antigravity-settings.json.before-airoute"), "{\"key\":\"SECRET\"}").unwrap();
+        std::fs::write(file("settings.json.before-airoute"), "{}\n").unwrap();
+        std::fs::write(file("other.txt"), "x").unwrap();
+        drop_old_copies(d.path());
+        let mut left: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["other.txt", "settings.json.was-empty"]);
+        drop_old_copies(&file("нет такой папки"));
     }
 
     #[test]

@@ -234,3 +234,21 @@ fn removing_a_field_never_moves_its_neighbour_into_a_comment() {
     let left: serde_json::Value = serde_json::from_str(&strip_jsonc(&std::fs::read_to_string(&p).unwrap())).unwrap();
     assert_eq!(left, serde_json::json!({"b": 2}));
 }
+
+/// Было: пустой "env" человека после выключения пропадал.
+#[test]
+fn an_empty_env_of_the_person_comes_back() {
+    for text in ["{\"env\": {}, \"model\": \"x\"}", "{\"env\": {}}", "{\n  \"model\": \"x\",\n  \"env\": {}\n}\n"] {
+        let d = tempfile::tempdir().unwrap();
+        let l = ledger(d.path());
+        let (s, p) = store(d.path(), "claude");
+        std::fs::write(&p, text).unwrap();
+        for _ in 0..2 {
+            sync_claude(&s, &l, true, 18765).unwrap();
+            assert!(std::fs::read_to_string(&p).unwrap().contains("HTTPS_PROXY"));
+            sync_claude(&s, &l, false, 18765).unwrap();
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        }
+        assert_eq!(std::fs::read_dir(d.path().join("backups")).map_or(0, |files| files.count()), 0, "меток не остаётся");
+    }
+}

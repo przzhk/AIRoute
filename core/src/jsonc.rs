@@ -33,8 +33,9 @@ pub(crate) fn set_field(src: &str, key: &str, value: Option<&str>) -> Option<Str
     }
 }
 
-/// То же для поля внутри объекта `parent`. Объект, в котором не осталось полей, убирается вместе с `parent`.
-pub(crate) fn set_nested(src: &str, parent: &str, key: &str, value: Option<&str>) -> Option<String> {
+/// То же для поля внутри объекта `parent`. Объект, в котором не осталось полей, убирается вместе с `parent`, а с `keep`
+/// остаётся пустым.
+pub(crate) fn set_nested(src: &str, parent: &str, key: &str, value: Option<&str>, keep: bool) -> Option<String> {
     let object = parse(src)?;
     let Some(m) = object.members.iter().rfind(|m| named(src, m, parent)) else {
         return match value {
@@ -48,7 +49,7 @@ pub(crate) fn set_nested(src: &str, parent: &str, key: &str, value: Option<&str>
         _ => set_field(inner, key, value)?,
     };
     if value.is_none() && parse(&new)?.members.is_empty() {
-        return set_field(src, parent, None);
+        return set_field(src, parent, keep.then_some("{}"));
     }
     let mut out = src.to_string();
     out.replace_range(m.value.clone(), &new);
@@ -247,13 +248,13 @@ mod tests {
             ("{\"a\":2}", r#"{"a":2,"env": {"K": 1}}"#),
             ("{\n\t\"a\": 2 // свой\n}\n", "{\n\t\"a\": 2, // свой\n\t\"env\": {\n\t\t\"K\": 1\n\t}\n}\n"),
         ] {
-            let on = set_nested(text, "env", "K", Some("1")).unwrap();
+            let on = set_nested(text, "env", "K", Some("1"), true).unwrap();
             assert_eq!(on, with);
-            assert_eq!(set_nested(&on, "env", "K", None).unwrap(), text);
+            assert_eq!(set_nested(&on, "env", "K", None, false).unwrap(), text);
         }
         // пустой объект человека заполняется с отступами файла
-        assert_eq!(set_nested("{\n  \"env\": {}\n}", "env", "K", Some("1")).unwrap(), "{\n  \"env\": {\n    \"K\": 1\n  }\n}");
-        assert_eq!(set_nested("{\"a\":2}", "env", "K", None).unwrap(), "{\"a\":2}");
-        assert_eq!(set_nested("{\"env\": 5}", "env", "K", Some("1")), None);
+        assert_eq!(set_nested("{\n  \"env\": {}\n}", "env", "K", Some("1"), true).unwrap(), "{\n  \"env\": {\n    \"K\": 1\n  }\n}");
+        assert_eq!(set_nested("{\"a\":2}", "env", "K", None, false).unwrap(), "{\"a\":2}");
+        assert_eq!(set_nested("{\"env\": 5}", "env", "K", Some("1"), true), None);
     }
 }

@@ -555,3 +555,31 @@ fn migration_leaves_a_fresh_config_as_it_is() {
         assert!(c.extra_domains.is_empty() && c.presets.is_empty());
     }
 }
+
+/// Было: после обновления с 2.7.0 UUID и пароль Hysteria2 лежали открыто, пока человек не изменит какую-нибудь настройку.
+#[cfg(windows)]
+#[test]
+fn an_upgraded_config_does_not_keep_the_uuid_in_clear() {
+    let _g = home();
+    write_config(&serde_json::to_vec(&sample()).unwrap());
+    assert_eq!(Config::recover(), Ok(None));
+    for file in [config_path(), config_path().with_extension("json.bak")] {
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(UUID), "{}", file.display());
+    }
+    assert_eq!(Config::load().unwrap().proxies, sample().proxies);
+}
+
+/// Было: копия, занятая на миг антивирусом, считалась отсутствующей, и прокси пропадали.
+#[cfg(windows)]
+#[test]
+fn a_locked_good_copy_is_not_taken_for_none() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _g = home();
+    sample().save().unwrap();
+    write_config(b"");
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(config_path().with_extension("json.bak")).unwrap();
+    assert!(Config::recover().unwrap_err().contains("не удалось прочитать"));
+    assert!(config_path().exists());
+    drop(held);
+    assert!(Config::recover().unwrap().unwrap().contains("из последней удачной копии"));
+}

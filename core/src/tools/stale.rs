@@ -48,6 +48,9 @@ impl Periods {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Marks {
+    /// Порт релея, на который указывали настройки; 0 — ещё не известен.
+    #[serde(default)]
+    port: u16,
     codex: Periods,
     env: Periods,
 }
@@ -76,12 +79,18 @@ fn start_at(path: &Path, c: &Config) {
         return;
     }
     let always = |on: bool| Periods(if on { vec![(0, 0)] } else { vec![] });
-    save(path, &Marks { codex: always(c.codex_cli()), env: always(c.system_pac && c.env_vars) });
+    save(path, &Marks { codex: always(c.codex_cli()), env: always(c.system_pac && c.env_vars), port: c.relay_port });
 }
 
-fn note_at(path: &Path, codex: bool, env: bool, now: i64) {
+fn note_at(path: &Path, codex: bool, env: bool, port: u16, now: i64) {
     let mut marks = load(path);
-    let changed = [marks.codex.note(codex, now), marks.env.note(env, now)];
+    let moved = marks.port != port;
+    if moved && marks.port != 0 {
+        // открытые раньше обращаются к прежнему порту: для них настройки ещё не было
+        marks = Marks::default();
+    }
+    marks.port = port;
+    let changed = [marks.codex.note(codex, now), marks.env.note(env, now), moved];
     if changed.contains(&true) {
         save(path, &marks);
     }
@@ -91,7 +100,7 @@ fn note_at(path: &Path, codex: bool, env: bool, now: i64) {
 pub fn note(port: u16) {
     let env = platform::get_user_env_opt("HTTPS_PROXY").is_ok_and(|v| v == Some(relay_url(port)));
     let since_1601 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() / 100;
-    note_at(&path(), integrations::codex_connected(port), env, since_1601 as i64 + 116_444_736_000_000_000);
+    note_at(&path(), integrations::codex_connected(port), env, port, since_1601 as i64 + 116_444_736_000_000_000);
 }
 
 /// Процессы не читаются, пока настройка не стоит.
@@ -148,11 +157,11 @@ mod tests {
         let missed = |codex: &[i64], antigravity: &[i64]| missed_apps(&load(&file), || codex.to_vec(), || antigravity.to_vec());
         assert_eq!(missed(&[1], &[1]), []);
 
-        note_at(&file, true, false, 100);
+        note_at(&file, true, false, 1, 100);
         assert_eq!(missed(&[99], &[99]), [AppId::ChatGpt], "переменных нет — Antigravity не при чём");
         assert_eq!(missed(&[101], &[]), []);
 
-        note_at(&file, true, true, 200);
+        note_at(&file, true, true, 1, 200);
         assert_eq!(missed(&[101], &[199]), [AppId::Antigravity]);
         assert_eq!(missed(&[99, 101], &[200]), [AppId::ChatGpt]);
     }
@@ -162,10 +171,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("applied.json");
         let missed = |codex: &[i64]| missed_apps(&load(&file), || codex.to_vec(), Vec::new);
-        note_at(&file, true, false, 100);
-        note_at(&file, false, false, 200);
+        note_at(&file, true, false, 1, 100);
+        note_at(&file, false, false, 1, 200);
         assert_eq!(missed(&[50, 150]), [], "настройка снята: перезапускать незачем");
-        note_at(&file, true, false, 300);
+        note_at(&file, true, false, 1, 300);
         assert_eq!(missed(&[150]), [], "открыт, пока настройка стояла");
         assert_eq!(missed(&[250]), [AppId::ChatGpt], "открыт, пока AIRoute был выключен");
         assert_eq!(missed(&[50]), [AppId::ChatGpt], "открыт ещё до первого включения");
@@ -175,17 +184,17 @@ mod tests {
     #[test]
     fn settings_left_by_the_previous_version_count_as_always_there() {
         let d = tempfile::tempdir().unwrap();
-        let on = Config { system_pac: true, env_vars: true, groups: [("openai".to_string(), true)].into(), ..Config::default() };
+        let on = Config { system_pac: true, env_vars: true, relay_port: 1, groups: [("openai".to_string(), true)].into(), ..Config::default() };
         let missed = |file: &Path| missed_apps(&load(file), || vec![50], || vec![50]);
         let updated = d.path().join("updated.json");
         start_at(&updated, &on);
-        note_at(&updated, true, true, 100);
+        note_at(&updated, true, true, 1, 100);
         assert_eq!(missed(&updated), [], "выключатель был включён ещё при прежней версии");
 
         // выключатель включают сейчас
         let fresh = d.path().join("fresh.json");
         start_at(&fresh, &Config { system_pac: false, ..on.clone() });
-        note_at(&fresh, true, true, 100);
+        note_at(&fresh, true, true, 1, 100);
         assert_eq!(missed(&fresh), [AppId::ChatGpt, AppId::Antigravity]);
         // следующий запуск отметки не переписывает
         start_at(&fresh, &on);

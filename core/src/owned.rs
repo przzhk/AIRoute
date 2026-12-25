@@ -298,7 +298,10 @@ pub fn write_foreign(path: &Path, data: &[u8]) -> Result<(), String> {
         f.sync_all()
     });
     written.and_then(|()| crate::platform::replace_file(&tmp, &real)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
+        // прежнего файла нет — новое содержимое осталось только здесь
+        if real.exists() {
+            let _ = std::fs::remove_file(&tmp);
+        }
         format!("не удалось записать {}: {e}", path.display())
     })
 }

@@ -46,7 +46,7 @@ fn proxy_env(command: &mut Command, user: impl Fn(&str) -> Result<Option<String>
     }
 }
 
-fn machine_env(name: &str) -> Option<String> {
+pub fn machine_env(name: &str) -> Option<String> {
     let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
     key.ok()?.get_value(name).ok()
 }

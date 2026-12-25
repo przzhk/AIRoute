@@ -249,7 +249,14 @@ impl Config {
         let path = config_path();
         let Some(bytes) = read_patiently(&path)? else { return Ok(None) };
         match Config::parse(&bytes) {
-            Ok((_, 0)) => {
+            Ok((c, 0)) => {
+                // 2.7.0 хранила UUID и пароли ссылок открыто: такой файл (и его копия) переписывается сразу
+                if has_open_secrets(&bytes) {
+                    drop(_g);
+                    // не вышло — повторится при следующем запуске
+                    let _ = c.save();
+                    return Ok(None);
+                }
                 if std::fs::read(good_copy_path()).ok().as_ref() != Some(&bytes) {
                     let _ = crate::owned::write_atomic(&good_copy_path(), &bytes);
                 }
@@ -265,8 +272,9 @@ impl Config {
                 )))
             }
             Err(e) => {
+                // занятая копия — не отсутствие копии: ошибка здесь, пока ничего не тронуто
+                let good = read_patiently(&good_copy_path())?.filter(|b| Config::parse(b).is_ok());
                 let aside = set_aside(&bytes)?;
-                let good = std::fs::read(good_copy_path()).ok().filter(|b| Config::parse(b).is_ok());
                 let restored = match good {
                     Some(good) => {
                         crate::owned::write_atomic(&path, &good)?;
@@ -573,6 +581,14 @@ impl Config {
 fn secrets(p: &mut Proxy) -> impl Iterator<Item = &mut String> {
     let link = p.via_singbox();
     [Some(&mut p.pass), link.then_some(&mut p.user)].into_iter().flatten()
+}
+
+/// Есть ли в файле настроек незашифрованный секрет.
+fn has_open_secrets(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let Ok(mut c) = serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')) else { return false };
+    let open = |s: &mut String| !s.is_empty() && !s.starts_with("dpapi:");
+    c.proxies.iter_mut().map(|e| &mut e.proxy).chain(c.proxy.as_mut()).any(|p| secrets(p).any(open))
 }
 
 /// None — файла нет. Занятый или недоступный на миг файл (антивирус, синхронизация) читается со второго раза.

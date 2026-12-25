@@ -25,6 +25,14 @@ use tauri::{AppHandle, Manager};
 pub use diag::install_crash_guard;
 pub use lifecycle::release_system;
 
+/// Папки настроек Claude Code и Codex AIRoute каждый раз смотрит в реестре. Унаследованные при запуске значения человек
+/// мог с тех пор убрать или сменить, а перезапуск после обновления передал бы их дальше.
+pub fn forget_inherited_folders() {
+    for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+        std::env::remove_var(name);
+    }
+}
+
 pub fn run() {
     let hidden = std::env::args().any(|a| a == "--hidden");
     startup_log(if hidden { "режим: в трее без окна" } else { "режим: с окном" });
@@ -152,6 +160,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     singbox.cleanup_stale();
     // до первого применения: потом уже не отличить настройки прежней версии от только что включённых
     airoute_core::tools::stale::start(&c);
+    airoute_core::integrations::drop_old_copies(&airoute_core::config::app_dir().join("backups"));
     // релей и системные настройки — в отдельном потоке и до окна: WebView2 создаётся секунду-две, а программам прокси нужен сразу
     relay_host::start_in_background(app.clone(), c.relay_port);
     if let Some(said) = repaired {
