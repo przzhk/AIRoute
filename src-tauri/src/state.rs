@@ -62,8 +62,10 @@ pub(crate) struct AppState {
     /// Сама связь: создаётся при запуске, до релея.
     pub(crate) engine: OnceLock<Link>,
     /// Была ли включена защита, когда настройки читались в последний раз: если они испортятся, программы
-    /// не должны из-за этого пойти напрямую.
+    /// не должны из-за этого пойти напрямую. Пока их ни разу не прочитали, считаем включённой.
     pub(crate) protect: AtomicBool,
+    /// Что не подключилось или не вернулось при последнем применении настроек: для окна.
+    pub(crate) apply_errors: Mutex<Vec<String>>,
     pub(crate) frozen: Mutex<Vec<FrozenView>>,
     /// Человек нажал «Разморозить»: не замораживаем снова, пока связь хотя бы раз не восстановится.
     pub(crate) released: AtomicBool,
@@ -86,7 +88,8 @@ impl AppState {
             ip: Mutex::new(String::new()),
             link: Mutex::new(LinkView::default()),
             engine: OnceLock::new(),
-            protect: AtomicBool::new(false),
+            protect: AtomicBool::new(true),
+            apply_errors: Mutex::new(Vec::new()),
             frozen: Mutex::new(Vec::new()),
             released: AtomicBool::new(false),
             events: Mutex::new(VecDeque::new()),
@@ -129,8 +132,9 @@ impl AppState {
         self.relay_state() == RelayState::Ready(port) && self.listener_running()
     }
 
-    /// Оставить ли подключение программ, хотя релей не отвечает: при включённой защите они получают отказ,
-    /// а не идут напрямую, пока релей перезапускается.
+    /// Оставить ли подключение программ, хотя релей не отвечает: с защитой их не возвращают на прямой путь, пока
+    /// релей перезапускается. Кто берёт адрес из настроек, получает отказ порта; браузерам нужен ещё файл
+    /// автонастройки на этом порту — без него они идут напрямую.
     pub(crate) fn keep_routes(&self, c: &Config) -> bool {
         c.protect && c.relay_port > 0 && matches!(self.relay_state(), RelayState::Starting | RelayState::Failed(_))
     }
@@ -182,6 +186,12 @@ mod tests {
             st.set_relay_state(state);
             assert!(!st.keep_routes(&c), "готовый релей и так подключён, остановленный — выход из программы");
         }
+    }
+
+    /// Пока настройки ни разу не прочитаны, их нечитаемость не должна снимать подключение.
+    #[test]
+    fn protection_is_assumed_until_the_settings_are_read() {
+        assert!(AppState::new(None).protect.load(Ordering::SeqCst));
     }
 
     #[test]
