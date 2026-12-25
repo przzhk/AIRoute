@@ -6,8 +6,10 @@ use crate::pipeline::{commit, reconcile};
 use crate::queue::in_settings;
 use crate::state::{load, lock, notify, AppState};
 use airoute_contract::{AppId, AppOffer, InstallProgress, Installable};
-use airoute_core::integrations;
+use airoute_core::config::{relay_url, Config};
+use airoute_core::integrations::{self, JsonFieldStore};
 use airoute_core::link::LinkPhase;
+use airoute_core::owned::Store;
 use airoute_core::platform;
 use airoute_core::tools::computer::ThisComputer;
 use airoute_core::tools::desktop;
@@ -63,15 +65,61 @@ fn program(target: Installable) -> AppId {
     }
 }
 
-/// Чем закончилась установка для окна: программа на месте, осталось сказать, работает ли она через прокси.
-fn connect_result(connected: bool, system_pac: bool, target: Installable, problems: &[String]) -> Result<(), String> {
-    let name = tools::name(target);
-    match (connected, system_pac) {
-        (true, _) => Ok(()),
-        // выключили, пока шла установка
-        (false, false) => Err(format!("{name} установлен. Через прокси он пойдёт, когда вы включите AIRoute.")),
-        (false, true) => Err(format!("{name} установлен, но подключить его не получилось. {}", problems.join(" ")).trim_end().to_string()),
+/// Что из настроек после применения действительно стоит: кому мало системного прокси, тот без них идёт напрямую.
+struct Stored {
+    claude: bool,
+    codex: bool,
+    ide: bool,
+    env: bool,
+}
+
+impl Stored {
+    fn read(c: &Config) -> Stored {
+        let port = c.relay_port;
+        Stored {
+            claude: integrations::claude_connected(port),
+            codex: integrations::codex_connected(port),
+            ide: ide_connected(&integrations::antigravity_ide_settings_path(), port),
+            env: platform::get_user_env_opt("HTTPS_PROXY").is_ok_and(|v| v == Some(relay_url(port))),
+        }
     }
+}
+
+/// Редактор Antigravity IDE берёт прокси из своих настроек. Его папки нет — писать было некуда, и это не сбой.
+fn ide_connected(settings: &Path, port: u16) -> bool {
+    if !settings.parent().and_then(Path::parent).is_some_and(Path::is_dir) {
+        return true;
+    }
+    let store = JsonFieldStore { ns: "antigravity_ide".into(), path: settings.into(), jsonc: true, parent: None, backup_dir: Default::default() };
+    let value = store.get("http.proxy").ok().flatten();
+    value.and_then(|v| serde_json::from_str::<String>(&v).ok()) == Some(relay_url(port))
+}
+
+/// Чем закончилась установка для окна: программа на месте, осталось сказать, работает ли она через прокси.
+fn connect_result(c: &Config, stored: &Stored, target: Installable, problems: &[String]) -> Result<(), String> {
+    let name = tools::name(target);
+    // выключили, пока шла установка
+    if !c.system_pac {
+        return Err(format!("{name} установлен. Через прокси он пойдёт, когда вы включите AIRoute."));
+    }
+    let connected = match target {
+        Installable::Tool(Tool::ClaudeCode) => stored.claude,
+        // codex внутри приложения ChatGPT читает тот же .env
+        Installable::Tool(Tool::CodexCli) | Installable::App(AppId::ChatGpt) => stored.codex,
+        Installable::App(AppId::Antigravity) => (!c.antigravity || stored.ide) && (!c.env_vars || stored.env),
+        Installable::App(_) => true,
+    };
+    if !connected {
+        return Err(format!("{name} установлен, но подключить его не получилось. {}", problems.join(" ")).trim_end().to_string());
+    }
+    // помощник Antigravity (language_server) PAC не читает, только переменные
+    if target == Installable::App(AppId::Antigravity) && !c.env_vars {
+        return Err(format!(
+            "{name} установлен, но подключён не весь: его помощник не читает настройки прокси Windows. \
+             Нажмите «⋯» → «Переменные HTTP_PROXY», включите «Задать в Windows» и перезапустите {name}."
+        ));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -105,13 +153,7 @@ pub(crate) async fn install_tool(app: AppHandle, tool: Installable) -> Result<()
         let route = program(tool).route();
         let applied = commit(app, |c| apply_option(c, &route, &Value::Bool(true), |_| false))?;
         let c = load()?;
-        let connected = match tool {
-            Installable::Tool(Tool::ClaudeCode) => integrations::claude_connected(c.relay_port),
-            Installable::Tool(Tool::CodexCli) => integrations::codex_connected(c.relay_port),
-            // программам с окном хватает системных настроек прокси
-            Installable::App(_) => c.system_pac,
-        };
-        connect_result(connected, c.system_pac, tool, &applied.msgs)
+        connect_result(&c, &Stored::read(&c), tool, &applied.msgs)
     })
     .await
 }
@@ -208,13 +250,46 @@ mod tests {
         assert!(gate(true, LinkPhase::Online, false, tool).is_err());
     }
 
+    const ALL_STORED: Stored = Stored { claude: true, codex: true, ide: true, env: true };
+
     #[test]
     fn an_installed_but_not_connected_tool_is_explained() {
         let tool = Installable::Tool(Tool::CodexCli);
-        assert_eq!(connect_result(true, true, tool, &[]), Ok(()));
-        assert!(connect_result(false, false, tool, &[]).unwrap_err().contains("когда вы включите AIRoute"));
-        assert_eq!(connect_result(false, true, tool, &[]).unwrap_err(), "Codex CLI установлен, но подключить его не получилось.");
-        assert!(connect_result(false, true, tool, &["Файл занят.".into()]).unwrap_err().ends_with("не получилось. Файл занят."));
+        let on = Config { system_pac: true, ..Config::default() };
+        let failed = Stored { codex: false, ..ALL_STORED };
+        assert_eq!(connect_result(&on, &ALL_STORED, tool, &[]), Ok(()));
+        assert!(connect_result(&Config::default(), &failed, tool, &[]).unwrap_err().contains("когда вы включите AIRoute"));
+        assert_eq!(connect_result(&on, &failed, tool, &[]).unwrap_err(), "Codex CLI установлен, но подключить его не получилось.");
+        assert!(connect_result(&on, &failed, tool, &["Файл занят.".into()]).unwrap_err().ends_with("не получилось. Файл занят."));
+    }
+
+    /// Было: программе с окном хватало системного прокси, и «установлен и подключён» показывалось при незаписанных настройках.
+    #[test]
+    fn a_desktop_program_is_connected_only_with_the_settings_it_needs() {
+        let on = Config { system_pac: true, ..Config::default() };
+        let chatgpt = connect_result(&on, &Stored { codex: false, ..ALL_STORED }, AppId::ChatGpt.into(), &["Codex CLI: нет доступа".into()]);
+        assert!(chatgpt.unwrap_err().ends_with("Codex CLI: нет доступа"));
+        let antigravity = |c: &Config, s: Stored| connect_result(c, &s, AppId::Antigravity.into(), &[]);
+        assert!(antigravity(&on, ALL_STORED).unwrap_err().contains("«Задать в Windows»"), "помощник без переменных идёт напрямую");
+        let full = Config { env_vars: true, ..on.clone() };
+        assert_eq!(antigravity(&full, ALL_STORED), Ok(()));
+        assert!(antigravity(&full, Stored { env: false, ..ALL_STORED }).is_err());
+        // настройки редактора проверяются, только когда их просили
+        assert_eq!(antigravity(&full, Stored { ide: false, ..ALL_STORED }), Ok(()));
+        assert!(antigravity(&Config { antigravity: true, ..full }, Stored { ide: false, ..ALL_STORED }).is_err());
+        let none = Stored { claude: false, codex: false, ide: false, env: false };
+        assert_eq!(connect_result(&on, &none, AppId::Cursor.into(), &[]), Ok(()));
+    }
+
+    #[test]
+    fn the_editor_is_checked_by_its_own_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = d.path().join(r"Antigravity IDE\User\settings.json");
+        assert!(ide_connected(&settings, 18765), "редактора нет");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        assert!(!ide_connected(&settings, 18765), "редактор есть, а настроек прокси нет");
+        std::fs::write(&settings, format!("{{\n  // своё\n  \"http.proxy\": \"{}\",\n}}", relay_url(18765))).unwrap();
+        assert!(ide_connected(&settings, 18765));
     }
 
     #[test]
