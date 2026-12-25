@@ -164,7 +164,7 @@ impl World for Network {
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, Fail> {
-        if let Some(direct) = builder().no_proxy().build().ok() {
+        if let Ok(direct) = builder().no_proxy().build() {
             if let Some(data) = self.fetch(direct, url).await {
                 return Ok(data);
             }

@@ -39,10 +39,11 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .manage(AppState::new(relay_host::find_singbox()))
         // Claude Code или Codex могли поставить без AIRoute, пока окно было в стороне
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Focused(true) = event {
-                commands::tools::on_focus(window.app_handle());
-            }
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(true) => commands::tools::on_focus(window.app_handle()),
+            // вход на свой сервер вместе с паролем не переживает закрытое окно
+            tauri::WindowEvent::CloseRequested { .. } if window.label() == "main" => commands::server::on_window_closed(),
+            _ => {}
         })
         .setup(move |app| {
             setup(app.handle(), hidden)?;
@@ -88,6 +89,13 @@ pub fn run() {
             commands::tools::cancel_install,
             commands::tools::app_offers,
             commands::tools::open_download_page,
+            commands::server::server_connect,
+            commands::server::server_new_password,
+            commands::server::server_install,
+            commands::server::server_check,
+            commands::server::server_remove,
+            commands::server::server_forget,
+            commands::server::server_cancel,
             updater::check_update,
             updater::install_update,
             window::toggle_mini,

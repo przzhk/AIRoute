@@ -413,6 +413,11 @@ impl Server {
         &self.ssh.fingerprint
     }
 
+    /// Стоит ли на сервере то, что в этом входе ставили или нашли и ещё не убрали.
+    pub fn installed(&self) -> bool {
+        self.installed.is_some()
+    }
+
     /// Выполняет сценарий с правами администратора и разбирает его ответ.
     async fn script(&self, args: &str, silence: Duration, on_line: &mut (dyn FnMut(&str) + Send)) -> Result<Reply, Fail> {
         let command = format!("sh {}/setup.sh {args}", self.dir);

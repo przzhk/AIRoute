@@ -62,24 +62,29 @@ pub(crate) async fn update_proxy(app: AppHandle, id: String, raw: String, name: 
 pub(crate) async fn remove_proxy(app: AppHandle, id: String) -> Result<Applied, String> {
     in_settings(app, move |app| {
         let mut applied = commit(app, |c| {
-            c.proxies.retain(|e| e.id != id);
-            // удалён сам выбранный прокси или тот, на котором работали: возвращаться не к чему
-            if c.home_proxy == id || c.active == id {
-                c.home_proxy.clear();
-            }
-            if c.active == id {
-                c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
-            }
-            // без прокси интеграции не нужны: выключаем, система вернётся как была
-            if c.proxies.is_empty() {
-                turn_everything_off(c);
-            }
+            forget_proxy(c, &id);
             Ok(())
         })?;
         applied.msgs.push("Прокси удалён.".into());
         Ok(applied)
     })
     .await
+}
+
+/// Убрать прокси из настроек: общее для «Удалить» и уборки своего сервера.
+pub(crate) fn forget_proxy(c: &mut config::Config, id: &str) {
+    c.proxies.retain(|e| e.id != id);
+    // удалён сам выбранный прокси или тот, на котором работали: возвращаться не к чему
+    if c.home_proxy == id || c.active == id {
+        c.home_proxy.clear();
+    }
+    if c.active == id {
+        c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
+    }
+    // без прокси интеграции не нужны: выключаем, система вернётся как была
+    if c.proxies.is_empty() {
+        turn_everything_off(c);
+    }
 }
 
 /// Выбрать активный прокси. Общее для окна и трея; только в потоке настроек.
