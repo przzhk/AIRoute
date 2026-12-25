@@ -63,6 +63,8 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
         }
         st.set_relay_state(RelayState::Starting);
     }
+    // до просьбы к сторожу: своя замена отвечает так же, как он
+    st.free_port();
     if let Ok(c) = load() {
         pac_guard::take_port_back(preferred, &c.token);
     }
@@ -77,12 +79,13 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
     match &result {
         Ok(port) => {
             // до того, как Windows начнёт указывать на PAC
-            pac_guard::keep();
+            pac_guard::keep(*port);
             st.set_relay_state(RelayState::Ready(*port));
         }
         Err(e) => {
             stop_listener(app);
             st.set_relay_state(RelayState::Failed(e.clone()));
+            hold_port(&st, preferred);
         }
     }
     result
@@ -154,8 +157,16 @@ fn wait_ready(app: &AppHandle, port: u16) -> Result<u16, String> {
     Err(format!("релей на порту {port} не ответил"))
 }
 
+/// Порт, который теперь записан в настройках (запуск мог сменить его), иначе `port`.
+fn hold_port(st: &AppState, port: u16) {
+    let c = load().ok();
+    let port = c.as_ref().map(|c| c.relay_port).filter(|&p| p > 0).unwrap_or(port);
+    st.hold_port(port, c.map(|c| c.token).unwrap_or_default());
+}
+
 pub(crate) fn stop_listener(app: &AppHandle) {
     let st = app.state::<AppState>();
+    st.free_port();
     if let Some(task) = lock(&st.listener).take() {
         task.abort();
     }
@@ -173,6 +184,7 @@ pub(crate) fn relay_lost(app: &AppHandle, port: u16, why: String) {
         }
         st.set_relay_state(RelayState::Failed(why.clone()));
         stop_listener(app);
+        hold_port(&st, port);
     }
     log_line(&why);
     if let Some(link) = link(app) {

@@ -13,11 +13,12 @@
    Сторож airoute-guard.exe собирается вместе с программой и попадает в установщик сам.
    Версия с консолью (сначала соберите окно, шаг 2): cargo build --release -p airoute --target x86_64-pc-windows-gnu --features console,tauri/custom-protocol
 Тесты ядра: cargo test -p airoute-core
+Тесты программы и сторожа (Windows): cargo test -p airoute. Сторож проверяется на подставных программах, настройки Windows не меняются.
 Тесты окна: cargo test -p airoute-ui -p airoute-contract --features airoute-ui/demo
    С настоящим sing-box: SINGBOX=путь/к/sing-box cargo test -p airoute-core --test e2e --test singbox_life -- --include-ignored
 
 Выпуск новой версии на GitHub
-1. Поднимите version в src-tauri/tauri.conf.json и src-tauri/Cargo.toml, соберите установщик (шаг 4) с ключом подписи.
+1. Поднимите version в src-tauri/tauri.conf.json и в Cargo.toml всех пакетов (src-tauri, core, contract, app), соберите установщик (шаг 4) с ключом подписи.
 2. Создайте релиз vX.Y.Z и приложите два файла:
    - AIRoute-setup.exe — установщик из target/x86_64-pc-windows-gnu/release/bundle/nsis/ (переименованный);
    - latest.json — по образцу ниже, signature = содержимое файла .sig рядом с установщиком.

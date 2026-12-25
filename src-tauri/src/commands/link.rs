@@ -7,12 +7,17 @@ use airoute_contract::Applied;
 use airoute_core::link::LinkEvent;
 use tauri::{AppHandle, State};
 
-/// Не ждать назначенной попытки.
+/// Не ждать назначенной попытки. Связь держит свой замок, пока замораживает программы, а медленный сторож отвечает
+/// до 10 секунд: не в главном потоке, иначе замрут окно и трей.
 #[tauri::command]
-pub(crate) fn retry_link(app: AppHandle) {
-    if let Some(link) = link(&app) {
-        link.retry();
-    }
+pub(crate) async fn retry_link(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(link) = link(&app) {
+            link.retry();
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// «Разморозить»: программы работают, пока связь не восстановится хотя бы раз. Релей по-прежнему отказывает.
@@ -38,4 +43,16 @@ pub(crate) fn release_now(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn get_events(state: State<AppState>) -> Vec<LinkEvent> {
     lock(&state.events).iter().rev().cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Синхронная команда Tauri выполняется в главном потоке: проверка не соберётся, если `retry_link` станет такой.
+    #[test]
+    fn retry_does_not_run_on_the_main_thread() {
+        fn is_async<F: std::future::Future>(_: fn(AppHandle) -> F) {}
+        is_async(retry_link);
+    }
 }

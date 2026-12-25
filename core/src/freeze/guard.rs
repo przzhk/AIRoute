@@ -19,8 +19,9 @@ use std::time::Duration;
 
 /// Как часто искать новые программы, пока есть что замораживать.
 const SCAN_MS: u64 = 500;
-/// Столько молчания программы при замороженных процессах — и они отпускаются: она зависла. Связь просит заморозить
-/// каждые 2 секунды, это и есть сердцебиение. Время сна компьютера не считается.
+/// Столько без просьб связи при замороженных процессах — и они отпускаются: она зависла. Связь просит заморозить
+/// каждые 2 секунды, это и есть сердцебиение; `ping` сторожа релея им не считается — он идёт и при зависшей связи.
+/// Время сна компьютера не считается.
 const SILENCE_MS: u64 = 10_000;
 /// Не больше стольких перезапусков после сбоя за десять минут: программа, падающая на старте, не должна крутиться.
 const RESTARTS: usize = 3;
@@ -87,6 +88,8 @@ fn serve(parent_pid: u32) {
     });
 
     let mut restart = vec![];
+    // порт релея со слов программы: настройки после сбоя могут не читаться
+    let mut told = 0;
     let mut bye = false;
     let (mut heard, mut scanned) = (platform::awake_ms(), platform::awake_ms());
     loop {
@@ -102,8 +105,14 @@ fn serve(parent_pid: u32) {
                 let Ok(request) = serde_json::from_str::<Request>(&line) else { continue };
                 let mut reply = Reply { pid: std::process::id(), ..Reply::default() };
                 let mut now = crate::lock(&state);
+                let heartbeat = matches!(request, Request::Freeze { .. } | Request::Thaw);
+                if let Request::Hello { port, .. } | Request::Ping { port } = &request {
+                    if *port > 0 {
+                        told = *port;
+                    }
+                }
                 match request {
-                    Request::Hello { restart: args } => restart = args,
+                    Request::Hello { restart: args, .. } => restart = args,
                     Request::Freeze { rules } => {
                         if !now.ending {
                             reply.problems = now.holder.freeze(rules);
@@ -111,7 +120,7 @@ fn serve(parent_pid: u32) {
                         }
                     }
                     Request::Thaw => reply.thawed = now.holder.thaw(),
-                    Request::Ping => {}
+                    Request::Ping { .. } => {}
                     Request::Bye => {
                         bye = true;
                         reply.thawed = now.holder.thaw();
@@ -120,7 +129,9 @@ fn serve(parent_pid: u32) {
                 reply.frozen = now.holder.frozen().into_iter().map(|v| (v.id.as_str().into(), v.name, v.processes)).collect();
                 drop(now);
                 // молчание считается с ответа: долгий первый проход — не молчание программы
-                heard = platform::awake_ms();
+                if heartbeat {
+                    heard = platform::awake_ms();
+                }
                 for problem in &reply.problems {
                     log(problem);
                 }
@@ -159,7 +170,7 @@ fn serve(parent_pid: u32) {
     };
     // установщик переименовывает работающего сторожа перед заменой файлов: тогда программу запустит он сам
     let replaced = myself.as_ref().is_some_and(|me| me.image() != own_image);
-    after(parent, &image, &restart, bye, ending || replaced, &standing_in);
+    after(parent, &image, &restart, told, bye, ending || replaced, &standing_in);
 }
 
 /// Папка настроек проверки: только в отладочной сборке и только с AIROUTE_HOME. Сторож проверки не читает и не
@@ -178,7 +189,7 @@ fn points_here(port: u16) -> bool {
 
 /// Трубы закрылись: программа выходит, упала, её сняли — или сама закрыла сторожа. `stay` — запускать заново нельзя:
 /// кончается сеанс Windows или идёт обновление.
-fn after(parent: Option<Watched>, image: &str, restart: &[String], bye: bool, stay: bool, standing_in: &AtomicBool) {
+fn after(parent: Option<Watched>, image: &str, restart: &[String], told: u16, bye: bool, stay: bool, standing_in: &AtomicBool) {
     // попрощавшуюся не ждём: она сама ждёт ухода сторожа
     let ended = bye || parent.as_ref().is_none_or(|p| p.ends_within(Duration::from_secs(5)));
     // жива и не прощалась: сама закрыла трубы, подменять и перезапускать некого
@@ -191,7 +202,7 @@ fn after(parent: Option<Watched>, image: &str, restart: &[String], bye: bool, st
         let code = code.map_or_else(|| "неизвестен".into(), |c| format!("0x{c:08X}"));
         log(&format!("AIRoute закрылся без прощания, код выхода {code}{}", if again { ": запускаю снова" } else { "" }));
     }
-    let port = Config::load().unwrap_or_default().relay_port;
+    let port = if told > 0 { told } else { Config::load().unwrap_or_default().relay_port };
     let announced = move || points_here(port);
     let restarting = again.then(|| {
         let (image, restart) = (image.to_string(), restart.to_vec());
@@ -233,8 +244,13 @@ fn watch_session(state: Arc<Mutex<State>>, standing_in: Arc<AtomicBool>) {
         SessionEnd::Cancelled => crate::lock(&state).ending = false,
         SessionEnd::Ending => {
             if standing_in.load(Ordering::SeqCst) && test_home().is_none() {
-                for m in crate::apply::suspend(&Config::load().unwrap_or_default()) {
+                let msgs = crate::apply::suspend(&Config::load().unwrap_or_default());
+                for m in &msgs {
                     log(&format!("конец сеанса Windows: {m}"));
+                }
+                // всё возвращено: после перезагрузки запускать AIRoute незачем
+                if msgs.is_empty() {
+                    let _ = platform::keep_run_once(false);
                 }
             }
         }
@@ -256,18 +272,32 @@ fn under_limit(history: &[i64], now: i64) -> bool {
     history.iter().filter(|&&at| (0..RESTART_WINDOW).contains(&(now - at))).count() < RESTARTS
 }
 
+fn restarts_file() -> std::path::PathBuf {
+    config::app_dir().join("guard-restarts.txt")
+}
+
+/// Когда перезапускали за последние десять минут.
+fn restarts(now: i64) -> Vec<i64> {
+    let text = std::fs::read_to_string(restarts_file()).unwrap_or_default();
+    text.lines().filter_map(|l| l.parse().ok()).filter(|at| (0..RESTART_WINDOW).contains(&(now - at))).collect()
+}
+
+/// Запустит ли сторож программу после сбоя ещё раз.
+pub fn restarts_left() -> bool {
+    let now = chrono::Utc::now().timestamp();
+    under_limit(&restarts(now), now)
+}
+
 /// Отмечает перезапуск в файле рядом с настройками: сторож после перезапуска уже другой.
 fn allow_restart() -> bool {
-    let path = config::app_dir().join("guard-restarts.txt");
     let now = chrono::Utc::now().timestamp();
-    let mut history: Vec<i64> = std::fs::read_to_string(&path).unwrap_or_default().lines().filter_map(|l| l.parse().ok()).collect();
-    history.retain(|at| (0..RESTART_WINDOW).contains(&(now - at)));
+    let mut history = restarts(now);
     if !under_limit(&history, now) {
         log("AIRoute падает слишком часто: больше не запускаю");
         return false;
     }
     history.push(now);
-    let _ = std::fs::write(&path, history.iter().map(|at| format!("{at}\n")).collect::<String>());
+    let _ = std::fs::write(restarts_file(), history.iter().map(|at| format!("{at}\n")).collect::<String>());
     true
 }
 

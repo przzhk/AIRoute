@@ -62,7 +62,8 @@ impl Vless {
     /// Отказ при добавлении с названной причиной: иначе sing-box не запустится или прокси молча не заработает.
     fn check(&self) -> Result<(), String> {
         let no = |what: String| Err(format!("{what} из ссылки vless не поддерживается"));
-        if let Some(e) = self.p("encryption").filter(|e| *e != "none") {
+        // другие значения sing-box не нужны, а ссылка с ними работает
+        if let Some(e) = self.p("encryption").filter(|e| e.starts_with("mlkem")) {
             return no(format!("шифрование «{e}» (encryption)"));
         }
         if self.p("headerType") == Some("http") {
@@ -212,7 +213,7 @@ mod tests {
         }
         assert!(parse_vless(&link(0, "")).unwrap_err().contains("порт 0"));
         // fp и pbk смотрятся, только когда они нужны
-        for query in ["encryption=none&headerType=none&security=none&fp=zzz", "security=tls&pbk=KEY&sid=x"] {
+        for query in ["encryption=auto", "encryption=none&headerType=none&security=none&fp=zzz", "security=tls&pbk=KEY&sid=x"] {
             parse_vless(&link(443, query)).unwrap();
         }
     }

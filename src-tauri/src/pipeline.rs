@@ -52,6 +52,7 @@ fn post_apply(app: &AppHandle, c: &Config) -> Applied {
     }
     let mut msgs = sync_singbox(app, c);
     msgs.extend(apply_all(c, ready));
+    crate::lifecycle::keep_run_once(app, c, airoute_core::apply::effective(c, ready).system_pac);
     for m in &msgs {
         log_line(m);
     }

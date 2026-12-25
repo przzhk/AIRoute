@@ -29,9 +29,11 @@ pub fn run() {
     let hidden = std::env::args().any(|a| a == "--hidden");
     startup_log(if hidden { "режим: в трее без окна" } else { "режим: с окном" });
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            startup_log("второй запуск: показываю окно уже работающей копии");
-            window::show_main_window(app)
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if wants_window(&args) {
+                startup_log("второй запуск: показываю окно уже работающей копии");
+                window::show_main_window(app)
+            }
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -122,6 +124,19 @@ pub fn run() {
     });
 }
 
+/// Без окна (WebView2 сломан или не установлен) программа продолжает работу в трее, как и при открытии позже:
+/// выйти значило бы вернуть настройки и пустить ИИ напрямую.
+fn window_at_start(opened: tauri::Result<()>, failed: impl FnOnce(tauri::Error)) {
+    if let Err(e) = opened {
+        failed(e);
+    }
+}
+
+/// Второй запуск с `--hidden` (автозапуск, RunOnce) окна не открывает.
+fn wants_window(args: &[String]) -> bool {
+    !args.iter().any(|a| a == "--hidden")
+}
+
 /// Порядок запуска: релей, окно, трей, фоновые задачи. Строки «этап N» в startup.log показывают, где он остановился.
 fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     startup_log("этап 1: плагины созданы, читаю настройки");
@@ -147,12 +162,32 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     // при запуске вместе с Windows окна нет совсем: WebView2 появится, когда его откроют
     if !hidden {
         startup_log("этап 4: создаю окно");
-        if let Err(e) = window::open_main(app) {
-            startup_log(&format!("главное окно не создано: {e}"));
-            lifecycle::shutdown(app);
-            return Err(e);
-        }
+        window_at_start(window::open_main(app), |e| {
+            let e = e.to_string();
+            // в стороне: окно с ошибкой не должно держать запуск и трей
+            std::thread::spawn(move || window::main_failed(&e));
+        });
     }
     startup_log("запуск завершён");
+    diag::STARTED.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_cannot_be_created_does_not_end_the_program() {
+        let mut told = false;
+        window_at_start(Err(tauri::Error::WindowNotFound), |_| told = true);
+        assert!(told);
+    }
+
+    #[test]
+    fn a_hidden_second_start_does_not_open_the_window() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert!(!wants_window(&args(&["airoute.exe", "--hidden"])));
+        assert!(wants_window(&args(&["airoute.exe"])));
+    }
 }
