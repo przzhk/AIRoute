@@ -31,10 +31,16 @@ port_busy() {
   _hex=$(printf '%04X' "$1"); _st=0A; [ "$2" = udp ] && _st=07
   cat "/proc/net/$2" "/proc/net/${2}6" 2>/dev/null | awk -v p=":$_hex" -v s="$_st" 'index($2,p)==length($2)-4 && $4==s {f=1} END{exit !f}'
 }
-# кто занял: имя программы, если ss есть и видит его
+# кто занял: имя программы, если система его показывает
 port_owner() {
-  has ss || return 0
-  { ss -H -lntp "sport = :$1"; ss -H -lnup "sport = :$1"; } 2>/dev/null | sed -n 's/.*(("\([^"]*\)".*/\1/p' | head -n1
+  if has ss; then
+    { ss -H -lntp "sport = :$1"; ss -H -lnup "sport = :$1"; } 2>/dev/null | sed -n 's/.*(("\([^"]*\)".*/\1/p' | head -n1
+  elif has netstat; then
+    # в Alpine ss нет: netstat даёт номер процесса, а имя берётся у самого процесса
+    pid=$(netstat -lntup 2>/dev/null | sed -n "s/^[^ ]*  *[0-9]*  *[0-9]*  *[^ ]*:$1  *.* \([0-9][0-9]*\)\/.*/\1/p" | head -n1)
+    cat "/proc/$pid/comm" 2>/dev/null
+  fi
+  return 0
 }
 fw_kind() {
   if has ufw && ufw status 2>/dev/null | grep -q '^Status: active'; then echo ufw
