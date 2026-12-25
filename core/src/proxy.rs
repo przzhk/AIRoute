@@ -67,6 +67,20 @@ impl Proxy {
             format!("{}:{}", self.host, self.port)
         }
     }
+    /// Прокси с адресом самого релея: соединения ходили бы по кругу, пока не кончатся порты компьютера.
+    pub fn refuse_own_relay(&self, port: u16) -> Result<(), String> {
+        let loops = |ip: IpAddr| ip.to_canonical().is_loopback() || ip.is_unspecified();
+        // url разбирает и сокращённые записи вроде 127.1, которые понимает система
+        let loopback = self.host.parse().map(loops).unwrap_or_else(|_| match url::Host::parse(&self.host) {
+            Ok(url::Host::Ipv4(ip)) => loops(ip.into()),
+            Ok(url::Host::Domain(name)) => name.trim_end_matches('.').rsplit('.').next() == Some("localhost"),
+            _ => false,
+        });
+        if self.port == port && loopback {
+            return Err("Это адрес самого AIRoute, а не прокси. Укажите адрес своего прокси.".into());
+        }
+        Ok(())
+    }
     /// Работает через местный sing-box: в `pass` вся ссылка, а туннель открывается ещё до связи с сервером.
     pub fn via_singbox(&self) -> bool {
         matches!(self.kind(), Kind::Vless | Kind::Hysteria2)
@@ -182,7 +196,11 @@ pub fn parse_proxy(raw: &str) -> Result<Proxy, String> {
         return finish(p, h, port);
     }
 
-    let parts: Vec<&str> = s.split(':').collect();
+    // IPv6 в скобках — одна часть: двоеточия внутри не разделители
+    let parts: Vec<&str> = match s.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((host, rest)) if rest.is_empty() || rest.starts_with(':') => std::iter::once(host).chain(rest.split(':').skip(1)).collect(),
+        _ => s.split(':').collect(),
+    };
     match parts.len() {
         1 => Err("в строке нет порта, нужен вид адрес:порт".into()),
         2 => finish(p, parts[0], parts[1]),
@@ -244,11 +262,29 @@ mod tests {
             ("https://u:p@proxy.example.com:443/", "https://u:•••@proxy.example.com:443"),
             ("  'http://1.2.3.4:80'  ", "http://1.2.3.4:80"),
             ("socks5://u:p@1.2.3.4:1080", "socks5://u:•••@1.2.3.4:1080"),
+            ("[2001:db8::1]:8080", "http://[2001:db8::1]:8080"),
+            ("http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080"),
+            ("socks5://[::1]:1080", "socks5://[::1]:1080"),
+            ("[2001:db8::1]:8080:user:pass", "http://user:•••@[2001:db8::1]:8080"),
         ] {
             assert_eq!(parse_proxy(i).map(|p| p.display()), Ok(w.to_string()), "{i}");
         }
         let p = parse_proxy("http://u%40x:p%3Aw@h.example.com:1").unwrap();
         assert_eq!((p.user.as_str(), p.pass.as_str()), ("u@x", "p:w"));
+    }
+    #[test]
+    fn the_relay_address_is_refused_in_every_loopback_spelling() {
+        let refused = |host: &str, port: u16| {
+            let p = Proxy { scheme: "http".into(), host: host.into(), port, user: String::new(), pass: String::new() };
+            p.refuse_own_relay(18800).is_err()
+        };
+        for host in ["127.0.0.1", "127.0.0.2", "127.1", "0.0.0.0", "localhost", "LocalHost.", "::1", "::", "::ffff:127.0.0.1", "0:0:0:0:0:0:0:1"] {
+            assert!(refused(host, 18800), "{host}");
+            assert!(!refused(host, 3128), "другой порт — другая программа на этом компьютере: {host}");
+        }
+        for host in ["1.2.3.4", "192.168.0.1", "2001:db8::1", "proxy.example.com", "localhost.example.com", "127.0.0.1.example.com"] {
+            assert!(!refused(host, 18800), "{host}");
+        }
     }
     #[test]
     fn bad() {
@@ -259,6 +295,7 @@ mod tests {
             ("1.2.3.4:8000:user", "три части"),
             ("1.2.3.4:99999", "порт"),
             ("1.2.3.4", "нет порта"),
+            ("[2001:db8::1]", "нет порта"),
             ("a:b:c:d", "четырёх"),
             ("1.2.3.4:80:2.3.4.5:90", "четырёх"),
             ("1.2.3.4:8000:user:pa:ss", "ожидал"),

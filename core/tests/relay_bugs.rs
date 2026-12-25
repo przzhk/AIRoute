@@ -174,3 +174,17 @@ fn vless_that_failed_to_start_is_not_waited_for() {
     assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("Прокси ещё не запущен (sing-box не стартовал)"));
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
 }
+
+/// RELAY-5: прокси с адресом самого релея заставлял его соединяться с собой без конца.
+#[test]
+fn the_relay_itself_saved_as_a_proxy_is_refused_at_once() {
+    let _home = home();
+    let r = relay();
+    for host in ["127.0.0.1", "localhost", "127.1", "[::1]", "[::ffff:127.0.0.1]"] {
+        save(vec![entry("a", &format!("{host}:{}", r.port))]);
+        let t = std::time::Instant::now();
+        let reply = r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n");
+        assert!(reply.starts_with("HTTP/1.1 502 ") && reply.contains("самого AIRoute"), "{host}: {reply}");
+        assert!(t.elapsed() < Duration::from_secs(5), "{host}: {:?}", t.elapsed());
+    }
+}

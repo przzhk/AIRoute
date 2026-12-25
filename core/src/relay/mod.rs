@@ -77,15 +77,12 @@ impl Relay {
         }
     }
 
-    /// Открывает туннель до target через активный прокси.
-    pub async fn tunnel(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), String> {
-        self.dial(target).await.map_err(|e| e.to_string())
-    }
-
-    /// То же, но с видом ошибки: от него зависит код ответа клиенту.
+    /// Открывает туннель до target через активный прокси. Вид ошибки решает, что ответить клиенту.
     async fn dial(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), TunnelError> {
         let cfg = self.config();
         let Some(e) = cfg.active_proxy() else { return Err("Прокси ещё не сохранён".into()) };
+        // такой прокси мог попасть из файла, и порт релея мог смениться уже после сохранения
+        e.proxy.refuse_own_relay(self.port)?;
         // на запасной релей не переходит: его страна не проверена, а сбой одного сайта — не сбой прокси.
         // Переходит связь, спросив страну через сам запасной.
         let started = Instant::now();

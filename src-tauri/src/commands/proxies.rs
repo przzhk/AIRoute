@@ -29,6 +29,7 @@ pub(crate) async fn add_proxy(app: AppHandle, raw: String, name: String) -> Resu
             if name.is_empty() {
                 name = format!("Прокси {}", c.proxies.len() + 1);
             }
+            p.refuse_own_relay(c.relay_port)?;
             let id = config::new_id();
             c.proxies.push(ProxyEntry { id: id.clone(), name, proxy: p });
             if c.proxies.len() == 1 {
@@ -47,6 +48,7 @@ pub(crate) async fn update_proxy(app: AppHandle, id: String, raw: String, name: 
         commit(app, |c| {
             let e = c.proxies.iter_mut().find(|e| e.id == id).ok_or("прокси не найден")?;
             if let Some(p) = parsed {
+                p.refuse_own_relay(c.relay_port)?;
                 e.proxy = p;
             }
             if !name.trim().is_empty() {
