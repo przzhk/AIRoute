@@ -11,7 +11,7 @@ mod upstream;
 pub use gate::{Gate, GateState, Report, TRAFFIC};
 pub use guard::stand_in;
 pub use local::{guard_serves, relay_alive, request_quit};
-pub(crate) use upstream::{probe_tunnel, tls};
+pub(crate) use upstream::{probe_connect, probe_tunnel, tls};
 pub use upstream::{open_tunnel, Stream};
 
 use crate::config::{config_path, Config, ProxyEntry};

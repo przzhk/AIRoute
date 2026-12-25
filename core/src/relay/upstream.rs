@@ -128,6 +128,11 @@ pub(crate) async fn probe_tunnel(p: &Proxy, singbox_ports: &Mutex<HashMap<String
     PROBE.scope((), open_tunnel(p, singbox_ports, id, target, timeout)).await
 }
 
+/// Соединение, отказ в котором виден сразу: для пустого соединения связи с прокси.
+pub(crate) async fn probe_connect(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    PROBE.scope((), connect(host, port)).await
+}
+
 async fn connect(host: &str, port: u16) -> std::io::Result<TcpStream> {
     if PROBE.try_with(|_| ()).is_ok() {
         for addr in tokio::net::lookup_host((host, port)).await? {

@@ -6,8 +6,8 @@ use super::{EventKind, LinkPhase};
 use crate::relay::GateState;
 
 /// Шаг проверок живости по умолчанию, мс.
-const TRAFFIC_PACE: i64 = 3_000;
-const RUNNING_PACE: i64 = 10_000;
+const TRAFFIC_PACE: i64 = 2_000;
+const RUNNING_PACE: i64 = 7_000;
 
 fn setup() -> Setup {
     Setup { enabled: true, protect: true, freeze: true, proxy: "a".into(), backups: false, home: None }
@@ -43,7 +43,7 @@ impl Run {
 
     fn alive(&mut self, result: Result<(), &str>) -> Vec<Do> {
         let epoch = self.m.epoch();
-        self.feed(Input::Alive { epoch, result: result.map_err(Into::into) })
+        self.feed(Input::Alive { epoch, result: result.map_err(Into::into), dear: false })
     }
 
     fn geo(&mut self, verdict: Verdict) -> Vec<Do> {
@@ -315,7 +315,7 @@ fn a_new_proxy_is_checked_and_old_answers_are_ignored() {
     let asked = r.feed(Input::Setup(Setup { proxy: "b".into(), ..setup() }));
     assert_eq!(asked.len(), 2);
     assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.m.country()), (LinkPhase::Checking, GateState::Hold, false, ""));
-    r.feed(Input::Alive { epoch: old, result: Err("старый".into()) });
+    r.feed(Input::Alive { epoch: old, result: Err("старый".into()), dear: false });
     r.feed(Input::Geo { epoch: old, full: true, verdict: Verdict::Blocked("RU".into()), exits: vec![] });
     assert_eq!(r.m.phase(), LinkPhase::Checking);
     r.geo(Verdict::Allowed("NL".into()));
@@ -434,6 +434,24 @@ fn how_often_it_asks_follows_the_use_of_services() {
     assert_eq!(measure(Activity::Traffic), (Some(20_000), Some(TRAFFIC_PACE)));
     assert_eq!(measure(Activity::Running), (Some(300_000), Some(RUNNING_PACE)));
     assert_eq!(measure(Activity::None), (None, Some(30_000)), "без программ о стране по расписанию не спрашивают");
+}
+
+#[test]
+fn where_a_probe_is_as_dear_as_before_it_is_not_repeated_more_often() {
+    let mut r = Run::online(setup());
+    let mut pace = |activity| {
+        r.feed(Input::Tick { activity, heard: None });
+        r.now += 60_000;
+        r.feed(Input::Tick { activity, heard: None });
+        let epoch = r.m.epoch();
+        r.feed(Input::Alive { epoch, result: Ok(()), dear: true });
+        let asked = r.now;
+        while !r.next().iter().any(|d| matches!(d, Do::Live { .. })) {}
+        let took = r.now - asked;
+        r.alive(Ok(()));
+        took
+    };
+    assert_eq!((pace(Activity::Traffic), pace(Activity::Running)), (3_000, 10_500));
 }
 
 #[test]
@@ -576,13 +594,65 @@ fn retry_tries_now_and_starts_the_pauses_again() {
     assert_eq!(r.wait(), 1_000);
 }
 
+/// Прокси закрыл пустое соединение: одна обычная проверка живости, и ничего больше.
+#[test]
+fn a_closed_watch_connection_asks_one_live_check() {
+    let mut r = Run::online(setup());
+    let epoch = r.m.epoch();
+    assert_eq!(r.m.watching(), Some(epoch));
+    assert_eq!(r.feed(Input::Closed { epoch }), [Do::Live { epoch }]);
+    assert!(r.alive(Ok(())).is_empty());
+    assert_eq!(r.m.phase(), LinkPhase::Online);
+    // во время пробы: ответ мог прийти раньше конца соединения, поэтому после него — ещё одна
+    r.next();
+    assert!(r.feed(Input::Closed { epoch }).is_empty());
+    assert_eq!(r.alive(Ok(())), [Do::Live { epoch }]);
+    assert!(r.alive(Ok(())).is_empty());
+    // а неудачная проба всё сказала сама
+    r.next();
+    r.feed(Input::Closed { epoch });
+    r.alive(Err("нет связи"));
+    assert_eq!((r.m.phase(), r.m.watching()), (LinkPhase::Reconnecting, None));
+    assert!(r.feed(Input::Closed { epoch }).is_empty(), "это соединение до обрыва");
+}
+
+#[test]
+fn the_watch_connection_follows_the_link() {
+    let mut r = Run::online(setup());
+    let before = r.m.epoch();
+    // без программ и обращений к сервисам следить не за чем
+    r.feed(Input::Tick { activity: Activity::None, heard: None });
+    assert_eq!(r.m.watching(), None);
+    r.feed(Input::Tick { activity: Activity::Traffic, heard: None });
+    assert_eq!(r.m.watching(), Some(before));
+
+    // другой прокси: прежнее соединение не нужно, его конец ни о чём не говорит
+    r.feed(Input::Setup(Setup { proxy: "b".into(), ..setup() }));
+    assert_eq!(r.m.watching(), None);
+    assert!(r.feed(Input::Closed { epoch: before }).is_empty());
+    r.alive(Ok(()));
+    r.geo(Verdict::Allowed("DE".into()));
+    assert_eq!(r.m.watching(), Some(r.m.epoch()));
+
+    let epoch = r.m.epoch();
+    r.feed(Input::Suspend);
+    assert_eq!(r.m.watching(), None);
+    assert!(r.feed(Input::Closed { epoch }).is_empty());
+
+    let mut r = Run::online(setup());
+    let epoch = r.m.epoch();
+    r.feed(Input::Setup(Setup { enabled: false, ..setup() }));
+    assert_eq!(r.m.watching(), None);
+    assert!(r.feed(Input::Closed { epoch }).is_empty());
+}
+
 #[test]
 fn an_answer_of_a_probe_started_before_sleep_is_ignored() {
     let mut r = Run::online(setup());
     r.next();
     let epoch = r.m.epoch();
     r.feed(Input::Suspend);
-    r.feed(Input::Alive { epoch, result: Ok(()) });
+    r.feed(Input::Alive { epoch, result: Ok(()), dear: false });
     r.feed(Input::Geo { epoch, full: true, verdict: Verdict::Allowed("DE".into()), exits: vec![] });
     assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Checking, GateState::Shut, true));
 }

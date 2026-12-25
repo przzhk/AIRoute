@@ -2,9 +2,12 @@
 
 use super::country::{code, Answer};
 use crate::config::ProxyEntry;
+use crate::lock;
+use crate::proxy::Proxy;
 use crate::relay::{probe_tunnel, tls, Stream};
 use crate::singbox::Ports;
 use std::future::Future;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinSet;
@@ -89,25 +92,107 @@ impl Way {
     }
 }
 
-/// Соединение через sing-box, оставленное открытым: новое на каждый вопрос стоило бы полного рукопожатия.
-pub type Kept = tokio::sync::Mutex<Option<(String, Box<dyn Stream>)>>;
+/// Что проверка живости помнит об активном прокси: открытое соединение, по которому бьётся «сердце», и пускает ли
+/// прокси на порт 80, без которого это соединение не открыть.
+#[derive(Default)]
+pub struct Kept(std::sync::Mutex<Memory>);
 
-/// Проверка живости. Если первая цель молчит дольше `hedge` или отказала, зовёт `doubt` и спрашивает вторую,
-/// независимую: отказ одного сайта — не отказ прокси. Ответ — за сколько миллисекунд ответили.
-pub async fn alive(way: &Way, targets: &Targets, kept: &Kept, timeout: Duration, hedge: Duration, doubt: impl FnOnce()) -> Result<u64, String> {
+#[derive(Default)]
+struct Memory {
+    /// Растёт, когда прежнее соединение больше не годится: проба, начатая раньше, своё не оставит.
+    generation: u64,
+    stream: Option<Box<dyn Stream>>,
+    /// О каком прокси то, что ниже: отвечал ли он по порту 80 и сколько раз подряд не ответил там, где туннель открылся.
+    proxy: Option<Proxy>,
+    answered: bool,
+    refusals: u8,
+}
+
+/// Одна потеря пакета ещё не отказ прокси от порта 80.
+const REFUSALS: u8 = 2;
+
+impl Kept {
+    /// Другой прокси, другая сеть, сон, обрыв: открытое соединение закрывается.
+    pub fn forget(&self) {
+        let mut memory = lock(&self.0);
+        memory.generation += 1;
+        memory.stream = None;
+    }
+
+    fn take(&self) -> (u64, Option<Box<dyn Stream>>) {
+        let mut memory = lock(&self.0);
+        (memory.generation, memory.stream.take())
+    }
+
+    fn put(&self, generation: u64, stream: Box<dyn Stream>) {
+        let mut memory = lock(&self.0);
+        if memory.generation == generation {
+            memory.stream = Some(stream);
+        }
+    }
+
+    /// Прокси не пускает на порт 80: пробы идут туннелями.
+    pub fn refuses(&self, proxy: &Proxy) -> bool {
+        let memory = lock(&self.0);
+        memory.proxy.as_ref() == Some(proxy) && memory.refusals >= REFUSALS
+    }
+
+    /// Туннель открылся, а удар сердца: ответил (`Some(true)`), получил отказ или всё ещё молчит (`None`). Молчание
+    /// прокси, который по порту 80 уже отвечал, — задержка, а не отказ.
+    fn note(&self, proxy: &Proxy, beat: Option<bool>) {
+        let mut memory = lock(&self.0);
+        if memory.proxy.as_ref() != Some(proxy) {
+            memory.proxy = Some(proxy.clone());
+            (memory.answered, memory.refusals) = (false, 0);
+        }
+        match beat {
+            Some(true) => (memory.answered, memory.refusals) = (true, 0),
+            None if memory.answered => {}
+            _ => memory.refusals = memory.refusals.saturating_add(1),
+        }
+    }
+}
+
+/// Проверка живости. Если первая проба молчит дольше `hedge` или отказала, зовёт `doubt` и начинает вторую, по новому
+/// туннелю к другому адресу: отказ одного сайта — не отказ прокси. Срок `timeout` у них общий. Ответ — за сколько
+/// миллисекунд ответили.
+///
+/// С `kept` (активный прокси) первая проба — маленький запрос по открытому соединению. Без него, а также когда прокси не
+/// пускает на порт 80, — туннель; через sing-box туннель «открывается» ещё до связи с сервером, там запрос всегда.
+pub async fn alive(way: &Way, targets: &Targets, kept: Option<&Kept>, timeout: Duration, hedge: Duration, doubt: impl FnOnce()) -> Result<u64, String> {
+    let singbox = way.entry.proxy.via_singbox();
+    let kept = kept.filter(|k| singbox || !k.refuses(&way.entry.proxy));
+    let deadline = Instant::now() + timeout;
+    let beat = OnceLock::new();
+    let beat = &beat;
     let one = |i: usize| async move {
         let started = Instant::now();
+        let left = deadline.saturating_duration_since(started);
         let asked = async {
-            if way.entry.proxy.via_singbox() {
-                pulse(way, &targets.plain[i], kept, timeout).await
-            } else {
-                let (host, port) = &targets.live[i];
-                way.tunnel(host, *port, timeout).await.map(drop)
+            match kept {
+                Some(kept) if i == 0 => {
+                    let answer = pulse(way, &targets.plain[0], Some(kept), left).await;
+                    // по истечении срока это молчание, а не отказ
+                    if answer.is_ok() || Instant::now() < deadline {
+                        let _ = beat.set(answer.is_ok());
+                    }
+                    answer
+                }
+                _ if singbox => pulse(way, &targets.plain[i], None, left).await,
+                _ => {
+                    // после удара сердца вторая проба — первый туннель: у него и удара разные адреса
+                    let (host, port) = &targets.live[if kept.is_some() { 0 } else { i }];
+                    way.tunnel(host, *port, left).await.map(drop)
+                }
             }
         };
         asked.await.map(|()| started.elapsed().as_millis() as u64)
     };
-    either(one(0), || one(1), hedge, doubt).await
+    let result = either(one(0), || one(1), hedge, doubt).await;
+    if let Some(kept) = kept.filter(|_| !singbox && result.is_ok()) {
+        kept.note(&way.entry.proxy, beat.get().copied());
+    }
+    result
 }
 
 /// Первый удачный из двух: второй начинается, когда первый отказал или задумался.
@@ -141,23 +226,24 @@ async fn either<B: Future<Output = Result<u64, String>>>(
     }
 }
 
-/// Маленький запрос по уже открытому соединению, а если его нет или оно оборвалось — по новому.
-async fn pulse(way: &Way, (host, port, path): &(String, u16, String), kept: &Kept, timeout: Duration) -> Result<(), String> {
-    let key = format!("{} {} {host}", way.entry.id, way.entry.proxy.pass);
+/// Маленький запрос по открытому соединению из `kept`, а если его нет или оно оборвалось — по новому.
+async fn pulse(way: &Way, (host, port, path): &(String, u16, String), kept: Option<&Kept>, timeout: Duration) -> Result<(), String> {
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {AGENT}\r\n\r\n");
     let asked = async {
-        let mut slot = kept.lock().await;
-        if let Some((for_key, mut stream)) = slot.take() {
-            if for_key == key && head_of(&mut stream, &request).await.is_ok() {
-                *slot = Some((for_key, stream));
+        let (generation, open) = kept.map_or((0, None), Kept::take);
+        if let Some(mut stream) = open {
+            if head_of(&mut stream, &request).await.is_ok() {
+                if let Some(kept) = kept {
+                    kept.put(generation, stream);
+                }
                 return Ok(());
             }
         }
         let mut stream = way.tunnel(host, *port, timeout).await?;
         let head = head_of(&mut stream, &request).await?;
         // ответ с телом оставил бы его в соединении
-        if head.starts_with("HTTP/1.1 204") {
-            *slot = Some((key.clone(), stream));
+        if let Some(kept) = kept.filter(|_| head.starts_with("HTTP/1.1 204")) {
+            kept.put(generation, stream);
         }
         Ok(())
     };
@@ -340,6 +426,26 @@ mod tests {
         assert_eq!(doubts, 4);
     }
 
+    #[test]
+    fn a_slow_beat_is_not_a_refusal_of_port_80() {
+        let proxy = |text| crate::proxy::parse_proxy(text).unwrap();
+        let (a, b) = (proxy("192.0.2.1:8080"), proxy("192.0.2.2:8080"));
+        let kept = Kept::default();
+        // по порту 80 ещё не отвечал: и молчание, и отказ в счёт, но не с одного раза
+        kept.note(&a, None);
+        assert!(!kept.refuses(&a));
+        kept.note(&a, Some(false));
+        assert!(kept.refuses(&a) && !kept.refuses(&b));
+        // другой прокси начинает с чистого листа; ответивший однажды может и задуматься
+        kept.note(&b, Some(true));
+        kept.note(&b, None);
+        kept.note(&b, None);
+        assert!(!kept.refuses(&b) && !kept.refuses(&a));
+        kept.note(&b, Some(false));
+        kept.note(&b, Some(false));
+        assert!(kept.refuses(&b), "а отказ остаётся отказом");
+    }
+
     /// Настоящие службы через настоящий прокси. Адрес выхода не печатается.
     /// AIROUTE_TEST_PROXY=http://127.0.0.1:18765 cargo test -p airoute-core real_services -- --ignored --nocapture
     #[tokio::test]
@@ -367,7 +473,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         for _ in 0..3 {
-            println!("живость {:?}", alive(&way, &targets, &Kept::default(), Duration::from_secs(5), Duration::from_millis(500), || {}).await);
+            println!("живость {:?}", alive(&way, &targets, Some(&Kept::default()), Duration::from_secs(5), Duration::from_millis(500), || {}).await);
         }
         assert!(silent.is_empty(), "не ответили: {silent:?}");
     }

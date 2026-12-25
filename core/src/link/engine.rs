@@ -6,25 +6,27 @@ use super::probe::{alive, survey, Kept, Way};
 use super::{Activity, Do, EventKind, Freeze, FrozenView, Input, LinkEvent, LinkPhase, LinkView, Machine, Setup, Targets, Timing};
 use crate::config::{Config, ProxyEntry};
 use crate::lock;
-use crate::relay::{Gate, Report, TRAFFIC};
+use crate::relay::{probe_connect, Gate, Report, TRAFFIC};
 use crate::singbox::Ports;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::Notify;
+use tokio::sync::{watch, Notify};
 
 /// Как часто искать новые программы для заморозки, пока связи нет.
 const FREEZE_AGAIN: i64 = 2_000;
-/// Сколько ждать ответа прокси; у медленного срок растёт вместе с его задержкой. Короче, чем ждёт само соединение:
-/// ложную тревогу отсекает вторая проба до другого, не связанного адреса — обе сразу молчат, только когда молчит
-/// прокси. Цель: отказ в соединении замечен за пять секунд, тишина — за десять.
+/// Сколько ждать ответа прокси, на обе пробы вместе; у медленного срок растёт вместе с его задержкой. Короче, чем ждёт
+/// само соединение: ложную тревогу отсекает вторая проба до другого, не связанного адреса — обе сразу молчат, только
+/// когда молчит прокси.
 const LIVE_TIMEOUT: u64 = 3_000;
 const LIVE_TIMEOUT_MAX: u64 = 6_000;
-/// Через сколько молчания первой пробы начинать вторую. Отказ в соединении на Windows сам приходит через 2 с.
-const HEDGE: Duration = Duration::from_millis(500);
+/// Через сколько молчания первой пробы начинать вторую (и придерживать новые соединения), мс: втрое дольше обычного
+/// ответа. Ниже полусекунды один потерянный пакет уже придерживал бы.
+const HEDGE: (u64, u64) = (500, 1_500);
 const GEO_TIMEOUT: Duration = Duration::from_secs(6);
 /// Сколько новые соединения не ждут ответа о стране, если не ответила ни одна служба, а прокси работает, мс.
 const SILENCE: u64 = 30_000;
@@ -131,13 +133,18 @@ struct State {
     running: bool,
 }
 
+/// Куда держать пустое соединение и под каким номером сообщать о его конце.
+type Watched = Option<(u64, String, u16)>;
+
 struct Core {
     state: Mutex<State>,
     gate: Arc<Gate>,
     freezer: Arc<dyn Freeze>,
     host: Arc<dyn Host>,
     targets: Targets,
+    timing: Timing,
     wake: Notify,
+    watched: watch::Sender<Watched>,
     asks: UnboundedSender<Do>,
     queue: Mutex<Option<UnboundedReceiver<Do>>>,
     kept: Kept,
@@ -177,7 +184,9 @@ impl Link {
             freezer,
             host,
             targets,
+            timing,
             wake: Notify::new(),
+            watched: Default::default(),
             asks,
             queue: Mutex::new(Some(queue)),
             kept: Kept::default(),
@@ -212,6 +221,8 @@ impl Link {
             let mut state = lock(&self.core.state);
             if state.snapshot.setup.proxy != setup.proxy {
                 self.core.gate.new_route();
+                // задержки — прежнего прокси
+                lock(&self.core.delays).clear();
             }
             state.snapshot = snapshot;
         }
@@ -268,6 +279,8 @@ impl Link {
         self.core.freezer.thaw();
         state.frozen.clear();
         state.holding = false;
+        self.core.watched.send_replace(None);
+        self.core.kept.forget();
         // заслонка остаётся как есть: пока настройки Windows не возвращены, закрытое должно оставаться закрытым
         self.core.wake.notify_one();
     }
@@ -290,6 +303,7 @@ impl Link {
         let asks = state.machine.step(at, input);
         if state.machine.epoch() != epoch {
             core.gate.unprove();
+            core.kept.forget();
         }
         core.gate.strict(state.machine.guarding() && state.machine.phase() != LinkPhase::Off);
         core.gate.set(state.machine.gate());
@@ -309,6 +323,12 @@ impl Link {
                 }
             }
         }
+        // через sing-box конец соединения видит он сам, а не мы
+        let watched = state.machine.watching().and_then(|epoch| {
+            let active = state.snapshot.order.first().filter(|e| !e.proxy.via_singbox())?;
+            Some((epoch, active.proxy.host.clone(), active.proxy.port))
+        });
+        core.watched.send_if_modified(|was| std::mem::replace(was, watched.clone()) != watched);
         let view = View {
             link: state.machine.view(),
             frozen: state.frozen.clone(),
@@ -385,6 +405,7 @@ impl Link {
     /// Главный цикл: сроки и вопросы. Заканчивается только вместе с программой.
     pub async fn run(self) {
         let Some(mut queue) = lock(&self.core.queue).take() else { return };
+        tokio::spawn(self.clone().watch(self.core.watched.subscribe()));
         loop {
             let due = self.deadline();
             let before = now();
@@ -415,20 +436,75 @@ impl Link {
         }
     }
 
-    fn timeout(&self) -> Duration {
+    /// Обычный (срединный) ответ прокси, мс.
+    fn typical(&self) -> u64 {
         let mut delays: Vec<u64> = lock(&self.core.delays).iter().copied().collect();
         delays.sort_unstable();
-        let typical = delays.get(delays.len() / 2).copied().unwrap_or(0);
-        Duration::from_millis((typical * 3).clamp(LIVE_TIMEOUT, LIVE_TIMEOUT_MAX))
+        delays.get(delays.len() / 2).copied().unwrap_or(0)
     }
 
-    async fn check_alive(&self, way: &Way, doubt: impl FnOnce()) -> Result<u64, String> {
-        alive(way, &self.core.targets, &self.core.kept, self.timeout(), HEDGE, doubt).await
+    /// Обычный ответ — один путь туда и обратно по открытому соединению, а новому туннелю второй пробы нужно два-три.
+    fn timeout(&self) -> Duration {
+        Duration::from_millis((self.typical() * 6).clamp(LIVE_TIMEOUT, LIVE_TIMEOUT_MAX))
+    }
+
+    async fn check_alive(&self, way: &Way, kept: Option<&Kept>, doubt: impl FnOnce()) -> Result<u64, String> {
+        let hedge = Duration::from_millis((self.typical() * 3).clamp(HEDGE.0, HEDGE.1));
+        alive(way, &self.core.targets, kept, self.timeout(), hedge, doubt).await
+    }
+
+    /// Пустое соединение с активным прокси: пока всё спокойно, оно только ждёт, и его конец виден сразу, а не к сроку
+    /// пробы. Ничего не чинит и не решает: конец — повод для обычной проверки. Молчание так не заметить.
+    async fn watch(self, mut watched: watch::Receiver<Watched>) {
+        // кто был прошлым, сколько его соединений подряд прожили недолго и когда можно открыть следующее
+        let (mut of, mut short, mut after) = ((String::new(), 0), 0, Instant::now());
+        let pauses = self.core.timing.watch_again.map(|ms| Duration::from_millis(ms as u64));
+        loop {
+            let target = watched.borrow_and_update().clone();
+            let Some((epoch, host, port)) = target else {
+                if watched.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            if of.0 != host || of.1 != port {
+                (of, short, after) = ((host.clone(), port), 0, Instant::now());
+            }
+            let mut opened = None;
+            let held = async {
+                tokio::time::sleep_until(after.into()).await;
+                if let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_secs(3), probe_connect(&host, port)).await {
+                    opened = Some(Instant::now());
+                    let mut read = [0u8; 256];
+                    while stream.read(&mut read).await.is_ok_and(|n| n > 0) {}
+                    self.feed(Input::Closed { epoch });
+                }
+            };
+            // связь переменилась — прежнее соединение закрывается тем, что его бросили
+            let ended = tokio::select! {
+                _ = held => true,
+                changed = watched.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    false
+                }
+            };
+            let long = opened.is_some_and(|at| at.elapsed().as_millis() >= self.core.timing.watch_long as u128);
+            if long {
+                short = 0;
+            }
+            // прокси, закрывающий пустые соединения, не должен крутить нас без паузы
+            if ended {
+                after = Instant::now() + pauses[short.min(pauses.len() - 1)];
+                short += 1;
+            }
+        }
     }
 
     /// Живость и страна запасного или выбранного прокси — через него самого.
     async fn examine(&self, way: &Way) -> Option<Verdict> {
-        self.check_alive(way, || {}).await.ok()?;
+        self.check_alive(way, None, || {}).await.ok()?;
         Some(judge(&survey(way, &self.core.targets, true, 0, GEO_TIMEOUT).await))
     }
 
@@ -446,7 +522,7 @@ impl Link {
                     self.core.host.revive();
                 }
                 let link = self.clone();
-                let result = self.check_alive(&way(active), move || link.feed(Input::Doubt { epoch })).await;
+                let result = self.check_alive(&way(active), Some(&self.core.kept), move || link.feed(Input::Doubt { epoch })).await;
                 if let Ok(ms) = result {
                     let mut delays = lock(&self.core.delays);
                     delays.push_back(ms);
@@ -455,7 +531,10 @@ impl Link {
                     }
                 }
                 self.core.host.latency(result.as_ref().ok().copied());
-                self.feed(Input::Alive { epoch, result: result.map(drop) });
+                // через sing-box и без порта 80 проба и раньше была такой же по цене
+                let proxy = &active.proxy;
+                let dear = proxy.via_singbox() || self.core.kept.refuses(proxy);
+                self.feed(Input::Alive { epoch, result: result.map(drop), dear });
             }
             Do::Geo { epoch, full } => {
                 let turn = self.core.turn.fetch_add(1, Ordering::Relaxed);

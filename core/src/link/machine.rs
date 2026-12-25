@@ -11,7 +11,8 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     /// Проверка живости: пока к сервисам ИИ ходят (и после опасности), пока программа лишь запущена и без программ.
-    /// Мёртвый прокси сам по себе ничего не выпускает (напрямую релей не ходит), поэтому в тишине можно реже.
+    /// Мёртвый прокси сам по себе ничего не выпускает (напрямую релей не ходит), поэтому в тишине можно реже. Первые
+    /// два шага растягиваются в полтора раза, где проба дорога (`Input::Alive`).
     pub live: i64,
     pub live_running: i64,
     pub live_idle: i64,
@@ -32,13 +33,17 @@ pub struct Timing {
     pub home_steady: i64,
     /// Паузы между проверками запрещённой страны; последняя повторяется.
     pub blocked: [i64; 5],
+    /// Паузы перед новым пустым соединением с прокси, когда прежние жили недолго; последняя повторяется. Прожившее
+    /// `watch_long` начинает счёт заново.
+    pub watch_again: [i64; 3],
+    pub watch_long: i64,
 }
 
 impl Default for Timing {
     fn default() -> Self {
         Timing {
-            live: 3_000,
-            live_running: 10_000,
+            live: 2_000,
+            live_running: 7_000,
             live_idle: 30_000,
             geo_active: 20_000,
             geo_quiet: 300_000,
@@ -49,6 +54,8 @@ impl Default for Timing {
             home_rarely: 300_000,
             home_steady: 60_000,
             blocked: [10_000, 20_000, 40_000, 60_000, 180_000],
+            watch_again: [5_000, 15_000, 60_000],
+            watch_long: 60_000,
         }
     }
 }
@@ -73,14 +80,17 @@ pub enum Input {
     Setup(Setup),
     /// None — релей работает, Some — почему нет.
     Relay(Option<String>),
-    /// Итог проверки живости (после второй, независимой пробы).
-    Alive { epoch: u64, result: Result<(), String> },
+    /// Итог проверки живости (после второй, независимой пробы). `dear` — проба этому прокси стоит не меньше прежней:
+    /// чаще прежнего её не повторять, чтобы трафика не стало больше.
+    Alive { epoch: u64, result: Result<(), String>, dear: bool },
     /// Первая проба не ответила: идёт вторая, новые соединения пока подождут.
     Doubt { epoch: u64 },
     /// Итог опроса о стране. `full` — спрашивали всех. `exits` — адреса выхода, названные службами ИИ.
     Geo { epoch: u64, full: bool, verdict: Verdict, exits: Vec<(String, String)> },
     /// Настоящее соединение через прокси не открылось.
     Suspicion,
+    /// Прокси закрыл пустое соединение (`watching`): повод проверить живость, о стране это не говорит.
+    Closed { epoch: u64 },
     /// Новое соединение с сервисом ИИ ждёт свежего ответа о стране.
     Unproven,
     /// Связь перешла на запасной: его название и страна, спрошенная через него.
@@ -190,6 +200,9 @@ pub struct Machine {
     exits: HashMap<String, String>,
     rotating: bool,
     live_busy: bool,
+    dear: bool,
+    /// Пустое соединение закрылось, пока шла проба: её ответ мог быть раньше.
+    closed: bool,
     geo_busy: bool,
     backups_busy: bool,
     backups_at: i64,
@@ -295,6 +308,12 @@ impl Machine {
         self.phase != LinkPhase::Off && !self.suspended && self.relay_down.is_none()
     }
 
+    /// Держать ли пустое соединение с прокси: пока всё спокойно и есть кому это важно. Номер — чтобы его конец не
+    /// приписали другому прокси или другой сети.
+    pub fn watching(&self) -> Option<u64> {
+        (self.phase == LinkPhase::Online && self.activity != Activity::None).then_some(self.epoch)
+    }
+
     /// Когда звать `Tick`, если раньше ничего не случится.
     pub fn deadline(&self) -> Option<i64> {
         use LinkPhase::*;
@@ -335,8 +354,9 @@ impl Machine {
         match input {
             Input::Setup(setup) => self.setup_changed(now, setup, &mut out),
             Input::Relay(down) => self.relay(now, down, &mut out),
-            Input::Alive { epoch, result } if epoch == self.epoch => {
+            Input::Alive { epoch, result, dear } if epoch == self.epoch => {
                 self.live_busy = false;
+                self.dear = dear;
                 self.alive_result(now, result, &mut out);
             }
             Input::Doubt { epoch } if epoch == self.epoch => self.doubt = self.phase == LinkPhase::Online,
@@ -351,8 +371,14 @@ impl Machine {
                 self.home_busy = false;
                 self.home_result(now, ok, blocked, &mut out);
             }
+            Input::Closed { epoch } if epoch == self.epoch => {
+                if self.phase == LinkPhase::Online && self.able() {
+                    self.closed = self.live_busy;
+                    self.live(&mut out);
+                }
+            }
             // ответы прежнего прокси или прежней сети
-            Input::Alive { .. } | Input::Doubt { .. } | Input::Geo { .. } | Input::Home { .. } => {}
+            Input::Alive { .. } | Input::Doubt { .. } | Input::Geo { .. } | Input::Home { .. } | Input::Closed { .. } => {}
             Input::Suspicion => {
                 if self.phase == LinkPhase::Online && self.able() && now - self.last_suspicion >= 1_000 {
                     self.last_suspicion = now;
@@ -433,6 +459,7 @@ impl Machine {
     fn forget(&mut self) {
         self.epoch += 1;
         self.live_busy = false;
+        self.closed = false;
         self.geo_busy = false;
         self.backups_busy = false;
         self.home_busy = false;
@@ -450,13 +477,16 @@ impl Machine {
 
     /// Пауза до следующей проверки живости.
     fn pace(&self) -> i64 {
-        if self.danger != Danger::None {
-            return self.timing.live;
-        }
-        match self.activity {
+        let often = match self.activity {
+            _ if self.danger != Danger::None => self.timing.live,
             Activity::Traffic => self.timing.live,
             Activity::Running => self.timing.live_running,
-            Activity::None => self.timing.live_idle,
+            Activity::None => return self.timing.live_idle,
+        };
+        if self.dear {
+            often * 3 / 2
+        } else {
+            often
         }
     }
 
@@ -540,11 +570,13 @@ impl Machine {
     fn alive_result(&mut self, now: i64, result: Result<(), String>, out: &mut Vec<Do>) {
         use LinkPhase::*;
         self.doubt = false;
+        let closed = std::mem::take(&mut self.closed);
         match result {
             Ok(()) => {
                 self.alive = true;
                 self.probed_at = now;
                 match self.phase {
+                    Online if closed => self.live(out),
                     Online => self.next_live = Some(now + self.pace()),
                     Reconnecting | Offline => {
                         self.enter(now, Checking, "Прокси отвечает, проверяю страну");
