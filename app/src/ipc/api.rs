@@ -2,7 +2,7 @@
 
 use super::tauri::{args, call};
 use airoute_contract::{
-    AppId, Applied, CheckItem, LatencyPoint, LinkEvent, OptionName, ParsedProxy, RepPage, Reputation, RouteOf, State, Stats, Tool, UpdateInfo,
+    AppId, AppOffer, Applied, CheckItem, Installable, LatencyPoint, LinkEvent, OptionName, ParsedProxy, RepPage, Reputation, RouteOf, State, Stats, UpdateInfo,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -164,12 +164,20 @@ pub async fn show_main() -> Answer<Done> {
 }
 
 /// Поставить и подключить инструмент; отклоняется фразой для человека. Ход приходит событием install.
-pub async fn install_tool(tool: Tool) -> Answer<Done> {
+pub async fn install_tool(tool: Installable) -> Answer<Done> {
     call("install_tool", args([("tool", id(tool))])).await
 }
 
-pub async fn cancel_install(tool: Tool) -> Answer<Done> {
+pub async fn cancel_install(tool: Installable) -> Answer<Done> {
     call("cancel_install", args([("tool", id(tool))])).await
+}
+
+pub async fn app_offers() -> Answer<Vec<AppOffer>> {
+    call("app_offers", NONE).await
+}
+
+pub async fn open_download_page(app: AppId) -> Answer<Done> {
+    call("open_download_page", args([("app", id(app))])).await
 }
 
 /// Попробовать прокси сейчас, не дожидаясь назначенной попытки.

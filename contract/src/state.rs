@@ -216,6 +216,49 @@ impl Tool {
     }
 }
 
+/// Что ставится по кнопке «Установить»: программа для терминала или программа с окном.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Installable {
+    Tool(Tool),
+    App(AppId),
+}
+
+impl From<Tool> for Installable {
+    fn from(tool: Tool) -> Self {
+        Installable::Tool(tool)
+    }
+}
+
+impl From<AppId> for Installable {
+    fn from(app: AppId) -> Self {
+        Installable::App(app)
+    }
+}
+
+/// Как поставить программу с окном на этом компьютере.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Way {
+    /// Одной кнопкой, без вопросов Windows.
+    Direct,
+    /// Одной кнопкой, но Windows спросит разрешение администратора.
+    AsksWindows,
+    /// Только со страницы загрузки: у этой учётной записи нет прав администратора.
+    Page,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppOffer {
+    pub id: AppId,
+    /// Сколько скачивать, МБ, округлённо.
+    pub size_mb: u32,
+    pub way: Way,
+    /// Страница загрузки открывает Microsoft Store: он качает сам, не через прокси.
+    pub store: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolView {
     pub installed: bool,
@@ -344,6 +387,14 @@ pub(crate) mod tests {
             assert_eq!(app.as_str().parse(), Ok(app));
         }
         assert!("Claude".parse::<AppId>().is_err());
+    }
+
+    #[test]
+    fn installable_names_do_not_collide() {
+        roundtrip(Installable::Tool(Tool::ClaudeCode), json!("claudeCode"));
+        roundtrip(Installable::App(AppId::Claude), json!("claude"));
+        let offer = AppOffer { id: AppId::ChatGpt, size_mb: 860, way: Way::AsksWindows, store: true };
+        roundtrip(offer, json!({"id": "chatgpt", "sizeMb": 860, "way": "asksWindows", "store": true}));
     }
 
     #[test]

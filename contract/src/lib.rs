@@ -16,7 +16,8 @@ pub use reputation::{
 };
 pub use server::{ServerAuth, ServerDone, ServerLogin, ServerPlan, ServerReply, ServerStep, ServerView};
 pub use state::{
-    AppId, AppView, FrozenView, Group, GuardView, LinkPhase, LinkView, ProxyView, State, Theme, Tool, ToolView, ToolsView, MAX_CHECK_MIN,
+    AppId, AppOffer, AppView, FrozenView, Group, GuardView, Installable, LinkPhase, LinkView, ProxyView, State, Theme, Tool, ToolView, ToolsView, Way,
+    MAX_CHECK_MIN,
 };
 
 /// Значение уходит ровно таким JSON и читается из него обратно без потерь.

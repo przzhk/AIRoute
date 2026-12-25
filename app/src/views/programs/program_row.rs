@@ -1,8 +1,8 @@
 //! Строка программы: переключатель и то, что требует внимания. Остальное раскрывается под ней.
 
 use super::dests::Dest;
+use super::install_block::{InstallBlock, InstallButton};
 use super::part::Part;
-use super::tool_block::ToolBlock;
 use crate::components::app_icon::AppIcon;
 use crate::components::button::{Button, Size};
 use crate::components::ico::{Ico, Icon};
@@ -17,7 +17,7 @@ use crate::kit::tools::tool_of;
 use crate::kit::verdict::{exception, Facts, Tone};
 use crate::store::{Job, St, Store};
 use crate::views::sites::{Addresses, SiteTable};
-use airoute_contract::{AppId, OptionName, Stage, Tool};
+use airoute_contract::{AppId, Installable, OptionName, Stage, Tool};
 use leptos::prelude::*;
 use std::time::Duration;
 use wasm_bindgen_futures::spawn_local;
@@ -45,14 +45,15 @@ fn Start(id: AppId, running: Memo<bool>) -> impl IntoView {
     view! { <Button size=Size::Small busy=busy on:click=start>{move || if running.get() { "Перезапустить" } else { "Запустить" }}</Button> }
 }
 
-/// Установка инструмента для терминала видна и в свёрнутой строке.
-fn tool_note(tool: Tool, job: Option<Job>) -> Option<(Tone, String)> {
-    let name = tool.name();
-    match job? {
-        Job::Failed(_) => Some((Tone::Danger, format!("{name}: не установился"))),
-        Job::Running { stage: Stage::Download, percent: Some(percent), .. } => Some((Tone::Idle, format!("{name}: {percent} %"))),
-        Job::Running { .. } => Some((Tone::Idle, format!("{name}: установка"))),
-    }
+/// Установка видна и в свёрнутой строке: самой программы — без названия, инструмента для терминала — с ним.
+fn job_note(tool: Option<Tool>, job: Option<Job>) -> Option<(Tone, String)> {
+    let named = |own: &str, tools: &str| tool.map_or_else(|| own.to_string(), |tool| format!("{}: {tools}", tool.name()));
+    Some(match job? {
+        Job::Failed(_) => (Tone::Danger, named("Не установился", "не установился")),
+        Job::Running { stage: Stage::Download, percent: Some(percent), .. } => (Tone::Idle, named(&format!("Скачиваю: {percent} %"), &format!("{percent} %"))),
+        Job::Running { stage: Stage::Wait, .. } => (Tone::Idle, named("Ждёт очереди", "ждёт очереди")),
+        Job::Running { .. } => (Tone::Idle, named("Устанавливается", "установка")),
+    })
 }
 
 /// Редактор Antigravity IDE читает прокси только из своих настроек.
@@ -104,11 +105,16 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
     });
 
     let link = st.pick(|s| (s.link.phase, s.guard.protect));
-    let job = tool.map(|tool| (tool, store.installs.job(tool)));
+    let own_job = store.installs.job(id.into());
+    // программу ставят по кнопке, пока её нет
+    let offered = Memo::new(move |_| !here.get() || own_job.with(Option::is_some));
+    let job = tool.map(|tool| (tool, store.installs.job(tool.into())));
     let why = Memo::new(move |_| {
         let (phase, protect) = link.get();
         let own = exception(Facts { chosen: chosen.get(), phase, frozen: frozen.get(), protect, here: here.get(), stale: stale.get() });
-        own.map(|(tone, word)| (tone, word.to_string())).or_else(|| job.and_then(|(tool, job)| tool_note(tool, job.get())))
+        job_note(None, own_job.get())
+            .or_else(|| own.map(|(tone, word)| (tone, word.to_string())))
+            .or_else(|| job.and_then(|(tool, job)| job_note(Some(tool), job.get())))
     });
     let why_class = |tone| match tone {
         Tone::Warn => "why warn",
@@ -122,6 +128,7 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
     let hosts = Memo::new(move |_| traffic.with(|t| t.as_ref().map(|t| t.hosts.clone()).unwrap_or_default()));
     let any_hosts = Memo::new(move |_| hosts.with(|h| !h.is_empty()));
     let domains = Memo::new(move |_| dest.with(|d| d.domains.clone()));
+    let shown = RwSignal::new(open);
     let choose = move |value| {
         if running.get_untracked() {
             store.stale.flip(id);
@@ -129,7 +136,6 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
         store.set_option(option.clone(), value);
     };
 
-    let shown = RwSignal::new(open);
     let disclosure = use_disclosure(shown.into());
     let (node, mounted) = (disclosure.node, disclosure.mounted);
     let body = format!("more-{}", id.as_str());
@@ -154,6 +160,7 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
                     {move || why.get().map(|(tone, text)| view! { <p class=why_class(tone)>{text}</p> })}
                 </div>
                 <Show when=move || stale.get() && !frozen.get()><Start id=id running=running /></Show>
+                <Show when=move || offered.get()><InstallButton target=Installable::App(id) started=Callback::new(move |()| shown.set(true)) /></Show>
                 <span class="amt" title="Трафик с запуска AIRoute">{move || Some(bytes.get()).filter(|b| *b > 0).map(fmt_bytes)}</span>
                 <Switch label=Signal::derive(move || format!("{} через прокси", name.get())) on=chosen on_change=choose />
                 <button type="button" class="ib" title=word aria-label=move || format!("{}: {}", word(), name.get())
@@ -165,8 +172,10 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
             <Show when=move || mounted.get()>
                 <div class="more" id=body.clone() node_ref=node>
                     <div>
-                        <Part title=state action=move || view! { <Show when=move || here.get()><Start id=id running=running /></Show> } />
-                        {tool.map(|tool| view! { <ToolBlock tool=tool program=name chosen=chosen /> })}
+                        <Show when=move || offered.get() fallback=move || view! { <Part title=state action=move || view! { <Start id=id running=running /> } /> }>
+                            <InstallBlock target=Installable::App(id) title=state program=name chosen=chosen bare=true />
+                        </Show>
+                        {tool.map(|tool| view! { <InstallBlock target=Installable::Tool(tool) title=tool.name().to_string() program=name chosen=chosen /> })}
                         {(id == AppId::Antigravity).then(|| view! { <AntigravityIde /> })}
                     </div>
                     <div class="sites-all">

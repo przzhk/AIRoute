@@ -1,5 +1,5 @@
-//! Установка Claude Code и Codex CLI официальным способом. Всё скачивается только через прокси человека,
-//! скачанное проверяется по подписи издателя, права администратора и Node.js не нужны.
+//! Установка по кнопке. Всё скачивается только через прокси человека и проверяется по подписи издателя; здесь
+//! программы для терминала (им не нужны ни права администратора, ни Node.js) и общее с tools/desktop.rs.
 //!
 //! - Claude Code: берём exe с downloads.claude.ai, сверяем SHA-256 из манифеста и подпись «Anthropic, PBC»,
 //!   затем запускаем его `install`. PATH установщик не меняет, поэтому это делаем мы.
@@ -9,14 +9,15 @@
 //! Система (подпись, запуск, место на диске, PATH) спрятана за `Machine`: всё остальное проверяется
 //! с поддельным сервером и временными папками.
 
-use super::{find, Places, Tool};
+use super::{desktop, find, Places, Tool};
 use crate::config::{relay_url, NO_PROXY_LIST};
-pub use airoute_contract::Stage;
+use airoute_contract::AppId;
+pub use airoute_contract::{Installable, Stage};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 /// Отменённая установка отвечает ровно этим.
@@ -28,10 +29,12 @@ const CLAUDE_SIGNER: &str = "Anthropic, PBC";
 const CODEX_SIGNER: &str = "OpenAI OpCo, LLC";
 /// Свободное место: у Claude Code файл в 330 МБ скачивается и ставится копией, у Codex архив в 210 МБ распаковывается.
 const NEEDED_SPACE: u64 = 1_500_000_000;
-/// Дольше установка не идёт: установщик Codex, например, может бесконечно ждать чужую блокировку.
+/// Дольше программа для терминала не ставится: установщик Codex, например, может бесконечно ждать чужую блокировку.
 const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Столько сервер может молчать посреди загрузки.
 const STALL: Duration = Duration::from_secs(60);
+/// Установщики идут по одному: вместе они мешают друг другу, а вопросы Windows наслаиваются.
+static TURN: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Default::default);
 
 /// Кнопка «Отмена».
 #[derive(Clone, Default)]
@@ -60,6 +63,8 @@ pub struct Setup {
     pub proxy: String,
     pub claude_releases: String,
     pub codex_releases: String,
+    pub apps: &'static [desktop::Program],
+    pub turn: Arc<tokio::sync::Mutex<()>>,
     /// Где держать скачанное, пока идёт установка.
     pub temp: PathBuf,
     pub places: Places,
@@ -76,6 +81,8 @@ impl Setup {
             proxy: relay_url(relay_port),
             claude_releases: CLAUDE_RELEASES.into(),
             codex_releases: CODEX_RELEASES.into(),
+            apps: &desktop::PROGRAMS,
+            turn: TURN.clone(),
             temp: std::env::temp_dir(),
             places: Places::system(),
             system_root: std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()),
@@ -94,9 +101,12 @@ pub struct Run {
     pub env_remove: Vec<&'static str>,
     pub input: Vec<u8>,
     pub dir: PathBuf,
+    /// С правами администратора: Windows спросит разрешение; окружение, ввод и вывод тогда не передаются.
+    pub elevated: bool,
 }
 
-/// Запущенный установщик. Если его бросить незаконченным, он завершается вместе с дочерними процессами.
+/// Запущенный установщик. Если его бросить незаконченным, он завершается вместе с дочерними процессами (кроме
+/// запущенного с правами администратора: его из обычной программы не остановить).
 pub trait Running: Send {
     /// Строки вывода, появившиеся с прошлого вызова.
     fn lines(&mut self) -> Vec<String>;
@@ -111,16 +121,20 @@ pub trait Machine: Send + Sync {
     fn start(&self, run: Run) -> std::io::Result<Box<dyn Running>>;
     /// Добавляет папку в PATH пользователя, чтобы программа находилась в новых окнах терминала.
     fn add_to_path(&self, dir: &Path) -> Result<(), String>;
+    /// Даст ли Windows права администратора этому же пользователю.
+    fn can_elevate(&self) -> bool;
+    /// Есть ли программа с окном на компьютере.
+    fn installed(&self, app: AppId) -> bool;
 }
 
 pub type Progress<'a> = &'a (dyn Fn(Stage, Option<u8>) + Send + Sync);
 
 /// Временная папка одной установки: убирается при любом исходе.
-struct Work(PathBuf);
+pub(super) struct Work(pub(super) PathBuf);
 
 impl Work {
-    fn new(temp: &Path, tool: Tool) -> Result<Work, String> {
-        let dir = temp.join(format!("AIRoute-install-{:?}-{}", tool, crate::config::new_id()));
+    pub(super) fn new(temp: &Path) -> Result<Work, String> {
+        let dir = temp.join(format!("AIRoute-install-{}", crate::config::new_id()));
         std::fs::create_dir_all(&dir).map_err(|e| file_error(&e))?;
         Ok(Work(dir))
     }
@@ -138,27 +152,59 @@ impl Drop for Work {
     }
 }
 
-/// Ставит программу и возвращает путь к ней. Ошибка — фразой для человека: что случилось и что сделать.
-pub async fn install(tool: Tool, setup: &Setup, machine: &dyn Machine, progress: Progress<'_>, cancel: &Cancel) -> Result<PathBuf, String> {
-    let work = Work::new(&setup.temp, tool)?;
+/// Ставит программу; для программы для терминала возвращает путь к ней. Ошибка — фразой для человека: что случилось
+/// и что сделать.
+pub async fn install(target: Installable, setup: &Setup, machine: &dyn Machine, progress: Progress<'_>, cancel: &Cancel) -> Result<Option<PathBuf>, String> {
+    let done = match target {
+        Installable::Tool(tool) => terminal(tool, setup, machine, progress, cancel).await.map(Some),
+        Installable::App(app) => match setup.apps.iter().find(|p| p.app == app) {
+            Some(program) => desktop::install(program, setup, machine, progress, cancel).await.map(|()| None),
+            None => Err(NOT_THERE.into()),
+        },
+    };
+    done.map_err(|e| if e == CANCELLED { e } else { format!("Не удалось установить {}. {e}", super::name(target)) })
+}
+
+async fn terminal(tool: Tool, setup: &Setup, machine: &dyn Machine, progress: Progress<'_>, cancel: &Cancel) -> Result<PathBuf, String> {
+    let work = Work::new(&setup.temp)?;
     let flow = async {
         progress(Stage::Prepare, None);
-        for dir in [&setup.temp, &setup.places.home] {
-            if machine.free_space(dir).is_some_and(|free| free < NEEDED_SPACE) {
-                return Err(NO_SPACE.to_string());
-            }
-        }
+        room(machine, &[&setup.temp, &setup.places.home], NEEDED_SPACE)?;
         let http = client(&setup.proxy)?;
         match tool {
             Tool::ClaudeCode => claude(setup, machine, &http, &work.0, progress).await,
             Tool::CodexCli => codex(setup, machine, &http, &work.0, progress).await,
         }
     };
-    let done = tokio::select! {
-        done = tokio::time::timeout(setup.limit, flow) => done.unwrap_or_else(|_| Err(TOO_LONG.into())),
-        () = cancel.cancelled() => return Err(CANCELLED.into()),
-    };
-    done.map_err(|e| format!("Не удалось установить {}. {e}", tool.name()))
+    cancellable(setup.limit, cancel, flow).await
+}
+
+/// Работа с ограничением по времени, которую обрывает «Отмена».
+pub(super) async fn cancellable<T>(limit: Duration, cancel: &Cancel, work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::select! {
+        done = tokio::time::timeout(limit, work) => done.unwrap_or_else(|_| Err(TOO_LONG.into())),
+        () = cancel.cancelled() => Err(CANCELLED.into()),
+    }
+}
+
+/// Хватает ли места в этих папках.
+pub(super) fn room(machine: &dyn Machine, folders: &[&Path], needed: u64) -> Result<(), String> {
+    if folders.iter().any(|dir| machine.free_space(dir).is_some_and(|free| free < needed)) {
+        let gigabytes = (needed as f64 / 1e9).to_string().replace('.', ",");
+        return Err(format!("Не хватает места на диске: нужно около {gigabytes} ГБ свободного. Освободите место и попробуйте снова."));
+    }
+    Ok(())
+}
+
+/// Очередь на установщик.
+pub(super) async fn turn<'a>(setup: &'a Setup, progress: Progress<'_>) -> tokio::sync::MutexGuard<'a, ()> {
+    if let Ok(turn) = setup.turn.try_lock() {
+        return turn;
+    }
+    progress(Stage::Wait, None);
+    let turn = setup.turn.lock().await;
+    progress(Stage::Prepare, None);
+    turn
 }
 
 // ---------- Claude Code ----------
@@ -177,12 +223,13 @@ async fn claude(setup: &Setup, machine: &dyn Machine, http: &reqwest::Client, wo
     let checksum = manifest["platforms"][platform]["checksum"].as_str().filter(|c| c.len() == 64).ok_or(BAD_ANSWER)?;
 
     let exe = work.join("claude.exe");
-    let sum = download(http, &format!("{base}/{version}/{platform}/claude.exe"), &exe, progress).await?;
+    let sum = download(get(http, &format!("{base}/{version}/{platform}/claude.exe")).await?, &exe, progress).await?;
     if !sum.eq_ignore_ascii_case(checksum) {
         return Err("Скачанный файл повреждён: не совпала контрольная сумма. Попробуйте ещё раз.".into());
     }
     signed_by(machine, &exe, CLAUDE_SIGNER)?;
 
+    let _turn = turn(setup, progress).await;
     progress(Stage::Install, None);
     let run = Run {
         program: exe,
@@ -252,7 +299,7 @@ async fn codex(setup: &Setup, machine: &dyn Machine, http: &reqwest::Client, wor
     }
     let script = script.strip_prefix(b"\xef\xbb\xbf").map(<[u8]>::to_vec).unwrap_or(script);
     let run = Run {
-        program: system32.join("WindowsPowerShell").join("v1.0").join("powershell.exe"),
+        program: powershell(&setup.system_root),
         args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &powershell_command(&setup.proxy)]
             .map(String::from)
             .to_vec(),
@@ -261,7 +308,10 @@ async fn codex(setup: &Setup, machine: &dyn Machine, http: &reqwest::Client, wor
         env_remove: vec!["PSModulePath"],
         input: script,
         dir: work.to_path_buf(),
+        elevated: false,
     };
+    // установщик Codex скачивает сам, поэтому очередь — на всё время его работы
+    let _turn = turn(setup, progress).await;
     let mut running = machine.start(run).map_err(|e| file_error(&e))?;
     let target = if setup.arm64 { "aarch64" } else { "x86_64" };
     let (mut version, mut downloading, mut total, mut told) = (None::<String>, false, None, None);
@@ -335,15 +385,19 @@ fn archive_size(temp: &Path) -> u64 {
 
 // ---------- общее ----------
 
+pub(super) fn powershell(system_root: &Path) -> PathBuf {
+    system_root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe")
+}
+
 fn percent(done: u64, total: Option<u64>) -> Option<u8> {
     total.filter(|&t| t > 0).map(|t| (done.saturating_mul(100) / t).min(100) as u8)
 }
 
-fn proxy_env(proxy: &str) -> Vec<(&'static str, String)> {
+pub(super) fn proxy_env(proxy: &str) -> Vec<(&'static str, String)> {
     vec![("HTTPS_PROXY", proxy.to_string()), ("HTTP_PROXY", proxy.to_string()), ("NO_PROXY", NO_PROXY_LIST.to_string())]
 }
 
-fn signed_by(machine: &dyn Machine, file: &Path, expected: &str) -> Result<(), String> {
+pub(super) fn signed_by(machine: &dyn Machine, file: &Path, expected: &str) -> Result<(), String> {
     // файл мог исчезнуть: так поступает антивирус
     if !file.is_file() {
         return Err(ANTIVIRUS.into());
@@ -355,7 +409,7 @@ fn signed_by(machine: &dyn Machine, file: &Path, expected: &str) -> Result<(), S
 }
 
 /// Ждёт конца программы. Возвращает код выхода и последние строки вывода.
-async fn wait(running: &mut dyn Running) -> (i32, Vec<String>) {
+pub(super) async fn wait(running: &mut dyn Running) -> (i32, Vec<String>) {
     let mut kept: Vec<String> = Vec::new();
     loop {
         let code = running.exit();
@@ -402,18 +456,18 @@ fn explain_output(output: &[String]) -> String {
     format!("Установщик завершился с ошибкой: {}. Попробуйте ещё раз.", last.chars().take(200).collect::<String>().trim_end_matches('.'))
 }
 
-const NO_SPACE: &str = "Не хватает места на диске: нужно около 1,5 ГБ свободного. Освободите место и попробуйте снова.";
+const NO_SPACE: &str = "Не хватает места на диске. Освободите место и попробуйте снова.";
 const NO_LINK: &str = "Нет связи с сервером через прокси. Проверьте интернет и прокси и попробуйте ещё раз.";
 const REGION: &str = "Сервис недоступен из страны прокси. Выберите прокси в другой стране и попробуйте снова.";
 const HTTPS_REPLACED: &str = "Кто-то подменяет защищённое соединение, обычно это антивирус с проверкой HTTPS. Отключите в нём проверку HTTPS и попробуйте снова.";
 const ANTIVIRUS: &str = "Антивирус удалил или не дал запустить файл. Добавьте AIRoute в исключения антивируса и попробуйте снова.";
 const POLICY: &str = "Запуск установщика запрещён политикой этого компьютера. Обратитесь к тому, кто им управляет.";
-const BAD_ANSWER: &str = "Сервер прислал неожиданный ответ. Попробуйте позже.";
-const TOO_LONG: &str = "Установка идёт дольше получаса, поэтому остановлена. Проверьте скорость прокси и попробуйте снова.";
-const NOT_THERE: &str = "Установщик закончил, но программа не появилась. Проверьте, не удалил ли её антивирус, и попробуйте снова.";
+pub(super) const BAD_ANSWER: &str = "Сервер прислал неожиданный ответ. Попробуйте позже.";
+pub(super) const TOO_LONG: &str = "Установка идёт слишком долго, поэтому остановлена. Проверьте скорость прокси и попробуйте снова.";
+pub(super) const NOT_THERE: &str = "Установщик закончил, но программа не появилась. Проверьте, не удалил ли её антивирус, и попробуйте снова.";
 
 /// Ошибка диска или запуска программы.
-fn file_error(e: &std::io::Error) -> String {
+pub(super) fn file_error(e: &std::io::Error) -> String {
     match e.raw_os_error() {
         // диск полон
         Some(39 | 112) => NO_SPACE.into(),
@@ -434,13 +488,13 @@ fn http_error(e: &reqwest::Error) -> String {
     NO_LINK.into()
 }
 
-fn client(proxy: &str) -> Result<reqwest::Client, String> {
+pub(super) fn client(proxy: &str) -> Result<reqwest::Client, String> {
     let proxy = reqwest::Proxy::all(proxy).map_err(|e| http_error(&e))?;
     let builder = reqwest::Client::builder().proxy(proxy).connect_timeout(Duration::from_secs(30)).user_agent("AIRoute");
     builder.build().map_err(|e| http_error(&e))
 }
 
-async fn get(http: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+pub(super) async fn get(http: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
     let response = tokio::time::timeout(STALL, http.get(url).send()).await.map_err(|_| NO_LINK.to_string())?.map_err(|e| http_error(&e))?;
     let status = response.status().as_u16();
     match status {
@@ -452,7 +506,7 @@ async fn get(http: &reqwest::Client, url: &str) -> Result<reqwest::Response, Str
 }
 
 /// Небольшой файл целиком: версия, манифест, установщик.
-async fn get_bytes(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+pub(super) async fn get_bytes(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
     let mut response = get(http, url).await?;
     let mut body = Vec::new();
     while let Some(chunk) = next_chunk(&mut response).await? {
@@ -477,9 +531,8 @@ async fn size_of(http: &reqwest::Client, url: &str) -> Option<u64> {
     response.headers().get("content-length")?.to_str().ok()?.parse().ok()
 }
 
-/// Скачивает в файл, сообщая проценты. Возвращает SHA-256.
-async fn download(http: &reqwest::Client, url: &str, file: &Path, progress: Progress<'_>) -> Result<String, String> {
-    let mut response = get(http, url).await?;
+/// Скачивает ответ в файл, сообщая проценты. Возвращает SHA-256.
+pub(super) async fn download(mut response: reqwest::Response, file: &Path, progress: Progress<'_>) -> Result<String, String> {
     let total = response.content_length();
     let mut out = std::fs::File::create(file).map_err(|e| file_error(&e))?;
     let (mut hash, mut done, mut told) = (Sha256::new(), 0u64, percent(0, total));
@@ -502,4 +555,4 @@ async fn download(http: &reqwest::Client, url: &str, file: &Path, progress: Prog
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -1,15 +1,50 @@
-//! Claude Code и Codex CLI: что про них сказать и можно ли сейчас ставить. Без DOM: проверяется тестами.
-//! Названия инструментов — в договоре (`Tool::name`).
+//! Установка по кнопке и Claude Code с Codex CLI: что про них сказать и можно ли сейчас ставить. Без DOM:
+//! проверяется тестами.
 
 use crate::kit::verdict::{Tone, Verdict};
-use airoute_contract::{AppId, LinkPhase, Stage, Tool, ToolView};
+use airoute_contract::{AppId, AppOffer, Installable, LinkPhase, Stage, State, Tool, ToolView, Way};
 
-pub fn stage_text(stage: Stage) -> &'static str {
+pub fn stage_text(stage: Stage, way: Option<Way>) -> &'static str {
     match stage {
         Stage::Prepare => "Готовлю установку",
         Stage::Download => "Скачиваю",
+        Stage::Wait => "Жду, пока закончится другая установка",
+        Stage::Install if way == Some(Way::AsksWindows) => "Устанавливаю. Если Windows спросит разрешение, нажмите «Да»",
         Stage::Install => "Устанавливаю",
         Stage::Connect => "Подключаю к прокси",
+    }
+}
+
+/// Название того, что ставится.
+pub fn install_name(target: Installable, state: &State) -> String {
+    match target {
+        Installable::Tool(tool) => tool.name().into(),
+        Installable::App(app) => state.apps.iter().find(|a| a.id == app).map(|a| a.name.clone()).unwrap_or_default(),
+    }
+}
+
+/// Можно ли ещё отменить. Начавшийся установщик программы с окном не прерывают: она осталась бы поставленной наполовину.
+pub fn cancellable(target: Installable, stage: Stage) -> bool {
+    matches!(target, Installable::Tool(_)) || matches!(stage, Stage::Prepare | Stage::Download | Stage::Wait)
+}
+
+/// Надпись кнопки, пока установка не начата. `offer` есть только у программ с окнами.
+pub fn install_label(offer: Option<AppOffer>) -> String {
+    match offer {
+        Some(AppOffer { way: Way::Page, .. }) => "Открыть страницу загрузки".into(),
+        Some(offer) => format!("Установить ({} МБ)", offer.size_mb),
+        None => "Установить".into(),
+    }
+}
+
+/// Что будет по нажатию на кнопку.
+pub fn offer_text(offer: Option<AppOffer>) -> &'static str {
+    match offer.map(|o| (o.way, o.store)) {
+        None => "Скачаю и сразу подключу к прокси",
+        Some((Way::Direct, _)) => "",
+        Some((Way::AsksWindows, _)) => "Windows спросит разрешение",
+        Some((Way::Page, false)) => "Одной кнопкой не поставить: у этой учётной записи нет прав администратора",
+        Some((Way::Page, true)) => "Одной кнопкой не поставить: нет прав администратора. Microsoft Store скачивает сам, не через прокси",
     }
 }
 
@@ -63,6 +98,27 @@ mod tests {
             assert!(install_block(true, phase).is_some(), "{phase:?}");
         }
         assert!(install_block(false, LinkPhase::Off).is_some_and(|why| why.contains("включите AIRoute")));
+    }
+
+    #[test]
+    fn an_app_offer_says_the_size_and_what_windows_will_ask() {
+        let offer = |way| Some(AppOffer { id: AppId::Claude, size_mb: 320, way, store: false });
+        assert_eq!(install_label(offer(Way::AsksWindows)), "Установить (320 МБ)");
+        assert_eq!(install_label(offer(Way::Page)), "Открыть страницу загрузки");
+        assert!(offer_text(offer(Way::AsksWindows)).contains("Windows спросит"));
+        assert!(!offer_text(offer(Way::Direct)).contains("Windows"));
+        assert!(stage_text(Stage::Install, Some(Way::AsksWindows)).contains("нажмите «Да»"));
+        assert_eq!(install_label(None), "Установить");
+    }
+
+    #[test]
+    fn a_running_app_installer_is_not_cancelled() {
+        for stage in [Stage::Prepare, Stage::Download, Stage::Wait] {
+            assert!(cancellable(AppId::Cursor.into(), stage), "{stage:?}");
+        }
+        for stage in [Stage::Install, Stage::Connect] {
+            assert!(!cancellable(AppId::Cursor.into(), stage) && cancellable(Tool::CodexCli.into(), stage), "{stage:?}");
+        }
     }
 
     #[test]

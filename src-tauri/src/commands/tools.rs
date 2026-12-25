@@ -1,33 +1,38 @@
-//! Установка Claude Code и Codex CLI по кнопке и подключение тех, что появились без AIRoute.
+//! Установка программ по кнопке и подключение Claude Code и Codex CLI, которые появились без AIRoute.
 
 use crate::diag::log_line;
+use crate::options::apply_option;
 use crate::pipeline::{commit, reconcile};
 use crate::queue::in_settings;
 use crate::state::{load, lock, AppState};
-use airoute_contract::InstallProgress;
+use airoute_contract::{AppId, AppOffer, InstallProgress, Installable};
 use airoute_core::integrations;
 use airoute_core::link::LinkPhase;
+use airoute_core::platform;
 use airoute_core::tools::computer::ThisComputer;
-use airoute_core::tools::install::{install, Cancel, Setup, Stage};
+use airoute_core::tools::desktop;
+use airoute_core::tools::install::{install, Cancel, Machine, Setup, Stage};
 use airoute_core::tools::{self, Places, Tool};
+use serde_json::Value;
+use std::path::Path;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Идущие установки: не больше одной на программу, с кнопкой отмены.
-static RUNNING: Mutex<Vec<(Tool, Cancel)>> = Mutex::new(Vec::new());
+static RUNNING: Mutex<Vec<(Installable, Cancel)>> = Mutex::new(Vec::new());
 
 /// Место идущей установки. Освобождается при любом её исходе.
-struct Installing(Tool);
+struct Installing(Installable);
 
 impl Installing {
-    fn begin(tool: Tool) -> Result<(Installing, Cancel), String> {
+    fn begin(target: Installable) -> Result<(Installing, Cancel), String> {
         let mut running = lock(&RUNNING);
-        if running.iter().any(|r| r.0 == tool) {
-            return Err(format!("{} уже устанавливается.", tool.name()));
+        if running.iter().any(|r| r.0 == target) {
+            return Err(format!("{} уже устанавливается.", tools::name(target)));
         }
         let cancel = Cancel::default();
-        running.push((tool, cancel.clone()));
-        Ok((Installing(tool), cancel))
+        running.push((target, cancel.clone()));
+        Ok((Installing(target), cancel))
     }
 }
 
@@ -38,9 +43,9 @@ impl Drop for Installing {
 }
 
 /// Скачивать можно только через работающий прокси: мимо него издатель увидел бы настоящий адрес.
-fn gate(system_pac: bool, phase: LinkPhase, relay_ready: bool, tool: Tool) -> Result<(), String> {
+fn gate(system_pac: bool, phase: LinkPhase, relay_ready: bool, target: Installable) -> Result<(), String> {
     if !system_pac {
-        return Err(format!("Сначала включите AIRoute: {} скачивается только через ваш прокси.", tool.name()));
+        return Err(format!("Сначала включите AIRoute: {} скачивается только через ваш прокси.", tools::name(target)));
     }
     if phase != LinkPhase::Online || !relay_ready {
         return Err("Связи через прокси сейчас нет. Дождитесь, пока AIRoute подключится, и попробуйте ещё раз.".into());
@@ -48,17 +53,18 @@ fn gate(system_pac: bool, phase: LinkPhase, relay_ready: bool, tool: Tool) -> Re
     Ok(())
 }
 
-/// Группа адресов, с переключателем которой идёт программа.
-fn group(tool: Tool) -> &'static str {
-    match tool {
-        Tool::ClaudeCode => "claude",
-        Tool::CodexCli => "openai",
+/// Программа с окном, с переключателем которой идёт то, что ставится.
+fn program(target: Installable) -> AppId {
+    match target {
+        Installable::Tool(Tool::ClaudeCode) => AppId::Claude,
+        Installable::Tool(Tool::CodexCli) => AppId::ChatGpt,
+        Installable::App(app) => app,
     }
 }
 
 /// Чем закончилась установка для окна: программа на месте, осталось сказать, работает ли она через прокси.
-fn connect_result(connected: bool, system_pac: bool, tool: Tool, problems: &[String]) -> Result<(), String> {
-    let name = tool.name();
+fn connect_result(connected: bool, system_pac: bool, target: Installable, problems: &[String]) -> Result<(), String> {
+    let name = tools::name(target);
     match (connected, system_pac) {
         (true, _) => Ok(()),
         // выключили, пока шла установка
@@ -68,7 +74,7 @@ fn connect_result(connected: bool, system_pac: bool, tool: Tool, problems: &[Str
 }
 
 #[tauri::command]
-pub(crate) async fn install_tool(app: AppHandle, tool: Tool) -> Result<(), String> {
+pub(crate) async fn install_tool(app: AppHandle, tool: Installable) -> Result<(), String> {
     let (_installing, cancel) = Installing::begin(tool)?;
     // страница ждёт конца установки: пока она идёт, скрытое окно из памяти не убирается
     let _window = crate::window::hold();
@@ -78,29 +84,31 @@ pub(crate) async fn install_tool(app: AppHandle, tool: Tool) -> Result<(), Strin
 
     let window = app.clone();
     let progress = move |stage, percent| {
-        let _ = window.emit("install", InstallProgress { tool, stage, percent });
+        let _ = window.emit("install", InstallProgress { target: tool, stage, percent });
     };
     let setup = tauri::async_runtime::spawn_blocking(move || Setup::official(c.relay_port)).await.map_err(|e| e.to_string())?;
-    log_line(&format!("установка {}: начата", tool.name()));
+    let name = tools::name(tool);
+    log_line(&format!("установка {name}: начата"));
     match install(tool, &setup, &ThisComputer, &progress, &cancel).await {
-        Ok(path) => log_line(&format!("установка {}: поставлен в {}", tool.name(), path.display())),
+        Ok(Some(path)) => log_line(&format!("установка {name}: поставлен в {}", path.display())),
+        Ok(None) => log_line(&format!("установка {name}: поставлен")),
         Err(e) => {
-            log_line(&format!("установка {}: {e}", tool.name()));
+            log_line(&format!("установка {name}: {e}"));
             return Err(e);
         }
     }
 
     progress(Stage::Connect, None);
     in_settings(app, move |app| {
-        // установку просил человек: её переключатель включается, и программа сразу подключается
-        let applied = commit(app, |c| {
-            c.groups.insert(group(tool).into(), true);
-            Ok(())
-        })?;
+        // установку просил человек: переключатель программы включается, и она сразу идёт через прокси
+        let route = program(tool).route();
+        let applied = commit(app, |c| apply_option(c, &route, &Value::Bool(true), |_| false))?;
         let c = load()?;
         let connected = match tool {
-            Tool::ClaudeCode => integrations::claude_connected(c.relay_port),
-            Tool::CodexCli => integrations::codex_connected(c.relay_port),
+            Installable::Tool(Tool::ClaudeCode) => integrations::claude_connected(c.relay_port),
+            Installable::Tool(Tool::CodexCli) => integrations::codex_connected(c.relay_port),
+            // программам с окном хватает системных настроек прокси
+            Installable::App(_) => c.system_pac,
         };
         connect_result(connected, c.system_pac, tool, &applied.msgs)
     })
@@ -108,10 +116,26 @@ pub(crate) async fn install_tool(app: AppHandle, tool: Tool) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub(crate) fn cancel_install(tool: Tool) {
+pub(crate) fn cancel_install(tool: Installable) {
     for (_, cancel) in lock(&RUNNING).iter().filter(|r| r.0 == tool) {
         cancel.cancel();
     }
+}
+
+/// Как поставить каждую программу с окном на этом компьютере.
+#[tauri::command]
+pub(crate) async fn app_offers() -> Vec<AppOffer> {
+    let offers = || {
+        let can_elevate = ThisComputer.can_elevate();
+        desktop::PROGRAMS.iter().map(|p| p.offer(can_elevate)).collect()
+    };
+    tauri::async_runtime::spawn_blocking(offers).await.unwrap_or_default()
+}
+
+/// Страница, где программу можно скачать самому (или её страница в Microsoft Store).
+#[tauri::command]
+pub(crate) fn open_download_page(app: AppId) {
+    platform::open_path(Path::new(desktop::program(app).page));
 }
 
 /// Что из программ и их папок сейчас есть на компьютере.
@@ -153,7 +177,7 @@ mod tests {
 
     #[test]
     fn installing_needs_a_working_proxy() {
-        let tool = Tool::ClaudeCode;
+        let tool = Installable::Tool(Tool::ClaudeCode);
         assert_eq!(gate(true, LinkPhase::Online, true, tool), Ok(()));
         assert!(gate(false, LinkPhase::Online, true, tool).unwrap_err().starts_with("Сначала включите AIRoute"));
         for phase in [LinkPhase::Off, LinkPhase::Starting, LinkPhase::Checking, LinkPhase::Reconnecting, LinkPhase::Offline, LinkPhase::Blocked] {
@@ -164,7 +188,7 @@ mod tests {
 
     #[test]
     fn an_installed_but_not_connected_tool_is_explained() {
-        let tool = Tool::CodexCli;
+        let tool = Installable::Tool(Tool::CodexCli);
         assert_eq!(connect_result(true, true, tool, &[]), Ok(()));
         assert!(connect_result(false, false, tool, &[]).unwrap_err().contains("когда вы включите AIRoute"));
         assert_eq!(connect_result(false, true, tool, &[]).unwrap_err(), "Codex CLI установлен, но подключить его не получилось.");
@@ -172,13 +196,20 @@ mod tests {
     }
 
     #[test]
-    fn one_installation_per_tool_at_a_time() {
-        let (first, cancel) = Installing::begin(Tool::CodexCli).unwrap();
-        assert!(Installing::begin(Tool::CodexCli).is_err_and(|e| e == "Codex CLI уже устанавливается."));
-        let other = Installing::begin(Tool::ClaudeCode).unwrap();
-        cancel_install(Tool::CodexCli);
-        drop((first, cancel, other));
-        assert!(Installing::begin(Tool::CodexCli).is_ok());
+    fn what_is_installed_turns_on_its_program() {
+        assert_eq!(program(Installable::Tool(Tool::CodexCli)).route(), AppId::ChatGpt.route());
+        assert_eq!(program(AppId::Cursor.into()), AppId::Cursor);
+    }
+
+    #[test]
+    fn one_installation_of_each_at_a_time() {
+        let codex = Installable::Tool(Tool::CodexCli);
+        let (first, cancel) = Installing::begin(codex).unwrap();
+        assert!(Installing::begin(codex).is_err_and(|e| e == "Codex CLI уже устанавливается."));
+        let others = (Installing::begin(Tool::ClaudeCode.into()).unwrap(), Installing::begin(AppId::ChatGpt.into()).unwrap());
+        cancel_install(codex);
+        drop((first, cancel, others));
+        assert!(Installing::begin(codex).is_ok());
     }
 
     #[test]

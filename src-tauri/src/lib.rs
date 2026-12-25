@@ -86,6 +86,8 @@ pub fn run() {
             commands::apps::get_installed_apps,
             commands::tools::install_tool,
             commands::tools::cancel_install,
+            commands::tools::app_offers,
+            commands::tools::open_download_page,
             updater::check_update,
             updater::install_update,
             window::toggle_mini,

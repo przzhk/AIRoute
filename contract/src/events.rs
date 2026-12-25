@@ -1,6 +1,6 @@
 //! События программы. Имя события — рядом с типом.
 
-use crate::Tool;
+use crate::Installable;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,20 +25,22 @@ pub struct LinkEvent {
     pub text: String,
 }
 
-/// Шаг установки инструмента для терминала.
+/// Шаг установки программы.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
     Prepare,
     Download,
+    /// Очередь: установщики идут по одному.
+    Wait,
     Install,
     Connect,
 }
 
-/// "install": ход установки инструмента.
+/// "install": ход установки.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InstallProgress {
-    pub tool: Tool,
+    pub target: Installable,
     pub stage: Stage,
     pub percent: Option<u8>,
 }
@@ -60,7 +62,7 @@ pub struct UpdateProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::roundtrip;
+    use crate::{roundtrip, AppId};
     use serde_json::json;
 
     #[test]
@@ -75,9 +77,9 @@ mod tests {
 
     #[test]
     fn install_progress() {
-        let event = InstallProgress { tool: Tool::ClaudeCode, stage: Stage::Download, percent: Some(7) };
-        roundtrip(event, json!({"tool": "claudeCode", "stage": "download", "percent": 7}));
-        roundtrip([Stage::Prepare, Stage::Download, Stage::Install, Stage::Connect], json!(["prepare", "download", "install", "connect"]));
+        let event = InstallProgress { target: AppId::ChatGpt.into(), stage: Stage::Download, percent: Some(7) };
+        roundtrip(event, json!({"target": "chatgpt", "stage": "download", "percent": 7}));
+        roundtrip([Stage::Prepare, Stage::Download, Stage::Wait, Stage::Install, Stage::Connect], json!(["prepare", "download", "wait", "install", "connect"]));
     }
 
     #[test]

@@ -1,14 +1,17 @@
 //! Программы для терминала, которые идут вместе с Claude и ChatGPT: Claude Code и Codex CLI.
-//! Здесь — стоят ли они и запущены ли; установка — в tools/install.rs, работа с самим компьютером — в tools/computer.rs.
+//! Здесь — стоят ли они и запущены ли; установка по кнопке (и программ с окнами) — в tools/install.rs и
+//! tools/desktop.rs, работа с самим компьютером — в tools/computer.rs.
 //!
 //! Наличие папки ~/.claude или ~/.codex установкой не считается: её заводят и программы с окнами, и она остаётся
 //! после удаления.
 
 pub mod computer;
+pub mod desktop;
 pub mod install;
 
 use crate::config::home_dir;
 use crate::platform;
+use airoute_contract::Installable;
 pub use airoute_contract::Tool;
 use std::path::{Path, PathBuf};
 
@@ -126,6 +129,14 @@ fn candidates(tool: Tool, p: &Places) -> Vec<PathBuf> {
         list.extend(["exe", "cmd", "bat"].map(|ext| dir.join(format!("{stem}.{ext}"))));
     }
     list
+}
+
+/// Название того, что ставится, для сообщений и журнала.
+pub fn name(target: Installable) -> &'static str {
+    match target {
+        Installable::Tool(tool) => tool.name(),
+        Installable::App(app) => platform::APPS.iter().find(|a| a.app_id() == app).map_or(app.as_str(), |a| a.name),
+    }
 }
 
 /// Файл программы, если она стоит.
