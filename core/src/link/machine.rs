@@ -5,6 +5,7 @@ use super::country::{is_blocked, Verdict};
 use super::{probe_pause, EventKind, LinkPhase, LinkView};
 use crate::relay::GateState;
 use std::collections::HashMap;
+use std::time::Duration;
 
 /// Все сроки, мс.
 #[derive(Clone, Copy, Debug)]
@@ -131,13 +132,15 @@ enum Told {
     Blocked,
 }
 
-/// С какой по счёту неудачной попытки говорить человеку: секундный перебой этого не стоит, а после сна сети
+/// Сколько должен длиться обрыв, чтобы говорить человеку: секундный перебой этого не стоит, а после сна сети
 /// нужно время.
-const TELL_AT: u32 = 2;
+const TELL_AFTER: i64 = 1_500;
+const TELL_AFTER_WAKE: i64 = 6_000;
 /// Сколько верить, что компьютер засыпает, если он всё ещё работает и о пробуждении не сообщили.
 const ASLEEP_AT_MOST: i64 = 60_000;
-const TELL_AT_AFTER_WAKE: u32 = 4;
-/// Сколько ответов «можно» нужно после опасности.
+/// Пробы мёртвого прокси идут часто, а поиск запасного — это опрос через каждый из них: не чаще.
+const BACKUPS_AGAIN: i64 = 5_000;
+/// Сколько ответов «можно» нужно после запрещённой страны.
 const CONFIRMATIONS: u32 = 2;
 /// У прокси с меняющимся выходом каждый ответ — лишь выборка.
 const CONFIRMATIONS_ROTATING: u32 = 5;
@@ -161,6 +164,8 @@ pub struct Machine {
     since: i64,
     reason: String,
     attempt: u32,
+    /// Когда не ответила первая из этих попыток: от него паузы и уведомление.
+    broke_at: Option<i64>,
     next_try_at: Option<i64>,
     /// Растёт, когда прежние ответы больше не годятся: другой прокси, другая сеть, сон.
     epoch: u64,
@@ -187,6 +192,7 @@ pub struct Machine {
     live_busy: bool,
     geo_busy: bool,
     backups_busy: bool,
+    backups_at: i64,
     home_busy: bool,
     next_live: Option<i64>,
     last_geo: i64,
@@ -378,7 +384,7 @@ impl Machine {
             Input::Resume => self.resume(now, &mut out),
             Input::Retry => {
                 if self.able() {
-                    self.attempt = 0;
+                    self.count_again();
                     self.check_now(now, &mut out);
                 }
             }
@@ -389,7 +395,7 @@ impl Machine {
             }
             Input::Release => match self.phase {
                 LinkPhase::Off => {}
-                // связь уже открыта, замороженные ждут второго ответа: отпустить их, следующий обрыв заморозит снова
+                // связь уже открыта, замороженные ждут ещё ответов: отпустить их, следующий обрыв заморозит снова
                 LinkPhase::Online => (self.danger, self.samples) = (Danger::None, 0),
                 _ => self.released = true,
             },
@@ -415,6 +421,12 @@ impl Machine {
         if !matches!(phase, LinkPhase::Reconnecting | LinkPhase::Offline | LinkPhase::Blocked) {
             self.next_try_at = None;
         }
+    }
+
+    /// Неудачные попытки считаются заново: паузы снова короткие, и человеку говорят не сразу.
+    fn count_again(&mut self) {
+        self.attempt = 0;
+        self.broke_at = None;
     }
 
     /// Прежние ответы и начатые проверки больше не считаются.
@@ -495,16 +507,16 @@ impl Machine {
             if self.phase != LinkPhase::Off {
                 self.forget();
                 self.enter(now, LinkPhase::Off, "");
-                self.attempt = 0;
+                self.count_again();
                 self.country.clear();
                 (self.woke, self.released, self.broken, self.told) = (false, false, false, None);
                 (self.danger, self.rotating) = (Danger::None, false);
             }
         } else if self.phase == LinkPhase::Off {
-            self.attempt = 0;
+            self.count_again();
             self.verify(now, "", 0, out);
         } else if was.proxy != self.setup.proxy {
-            self.attempt = 0;
+            self.count_again();
             self.rotating = false;
             self.country.clear();
             self.verify(now, "Проверяю другой прокси", 0, out);
@@ -567,21 +579,21 @@ impl Machine {
         (self.samples, self.unanswered) = (0, 0);
         self.exits.clear();
         self.attempt += 1;
+        let broken_for = now - *self.broke_at.get_or_insert(now);
         self.alive = false;
         self.silent = false;
         let phase = if self.offline { LinkPhase::Offline } else { LinkPhase::Reconnecting };
         let reason = if self.offline { "Нет сети".to_string() } else { format!("Прокси не отвечает: {why}") };
         self.enter(now, phase, reason.clone());
-        self.next_try_at = Some(now + self.pause(self.attempt));
+        self.next_try_at = Some(now + self.pause(broken_for));
         if fresh {
             self.broken = true;
             out.push(Do::Event(EventKind::Lost, reason));
         }
-        let tell_at = if self.woke { TELL_AT_AFTER_WAKE } else { TELL_AT };
-        if self.attempt >= tell_at {
+        if broken_for >= if self.woke { TELL_AFTER_WAKE } else { TELL_AFTER } {
             self.tell_lost(out);
         }
-        self.try_backups(out);
+        self.try_backups(now, out);
     }
 
     fn tell_lost(&mut self, out: &mut Vec<Do>) {
@@ -594,15 +606,17 @@ impl Machine {
         out.push(Do::Notify(title.into(), body.into()));
     }
 
-    fn try_backups(&mut self, out: &mut Vec<Do>) {
-        if self.setup.backups && !self.offline && !self.backups_busy {
+    fn try_backups(&mut self, now: i64, out: &mut Vec<Do>) {
+        let soon = self.attempt > 1 && now - self.backups_at < BACKUPS_AGAIN;
+        if self.setup.backups && !self.offline && !self.backups_busy && !soon {
             self.backups_busy = true;
+            self.backups_at = now;
             out.push(Do::Backups);
         }
     }
 
-    fn pause(&mut self, attempt: u32) -> i64 {
-        let base = probe_pause(attempt).as_millis() as i64;
+    fn pause(&mut self, broken_for: i64) -> i64 {
+        let base = probe_pause(Duration::from_millis(broken_for.max(0) as u64)).as_millis() as i64;
         if self.jitter == 0 {
             return base;
         }
@@ -633,8 +647,8 @@ impl Machine {
         }
     }
 
-    /// Ответ «можно». В спокойное время его достаточно. После опасности замороженные ждут ещё ответов: заслонка
-    /// после молчавшего прокси открывается по первому, после запрещённой страны — только по последнему.
+    /// Ответ «можно». В спокойное время и после молчавшего прокси или сна его достаточно. После запрещённой страны и у
+    /// прокси с ротацией нужны ещё: у первой заслонка открывается только по последнему, у вторых замороженные ждут его.
     fn sample(&mut self, now: i64, country: String, out: &mut Vec<Do>) {
         self.unanswered = 0;
         if self.danger != Danger::None {
@@ -642,7 +656,11 @@ impl Machine {
                 self.samples += 1;
                 self.sample_at = now;
             }
-            let needed = if self.rotating { CONFIRMATIONS_ROTATING } else { CONFIRMATIONS };
+            let needed = match self.danger {
+                _ if self.rotating => CONFIRMATIONS_ROTATING,
+                Danger::Blocked => CONFIRMATIONS,
+                _ => 1,
+            };
             if self.samples < needed {
                 let again = self.sample_at + self.timing.confirm;
                 if self.danger == Danger::Blocked {
@@ -718,7 +736,7 @@ impl Machine {
         if !entered {
             return;
         }
-        self.attempt = 0;
+        self.count_again();
         (self.woke, self.released, self.doubt) = (false, false, false);
         self.next_live = Some(now + self.pace());
         self.next_home = now;
@@ -736,7 +754,7 @@ impl Machine {
         let fresh = self.phase != LinkPhase::Blocked;
         if fresh {
             // счёт пауз свой, не тот, что у молчавшего прокси
-            self.attempt = 0;
+            self.count_again();
         }
         self.confirmed.insert(self.setup.proxy.clone(), country.clone());
         self.country = country.clone();
@@ -759,7 +777,7 @@ impl Machine {
             out.push(Do::Notify("Страна прокси не подходит".into(), format!("{country}: Claude, ChatGPT и Google там не работают.{tail}")));
         }
         // паузы после первых раз длинные, так что поиск запасного на каждой не накладен
-        self.try_backups(out);
+        self.try_backups(now, out);
     }
 
     fn home_result(&mut self, now: i64, ok: bool, blocked: bool, out: &mut Vec<Do>) {
@@ -791,7 +809,7 @@ impl Machine {
         if up && self.phase != LinkPhase::Checking {
             out.push(Do::Event(EventKind::Network, "Сменилась сеть, проверяю связь".into()));
         }
-        self.attempt = 0;
+        self.count_again();
         // прокси в своей сети может отвечать и без пути наружу: решает проверка, без него она не займёт и мига
         let (reason, delay) = if up { ("Сменилась сеть, проверяю связь", self.timing.settle) } else { ("Нет пути в сеть, проверяю связь", 0) };
         self.verify(now, reason, delay, out);
@@ -821,7 +839,7 @@ impl Machine {
         // о сне могли не известить: всё равно сначала проверка, потом программы
         self.woke = true;
         self.danger = self.danger.max(Danger::Lost);
-        self.attempt = 0;
+        self.count_again();
         out.push(Do::Event(EventKind::Wake, "Компьютер проснулся, проверяю связь".into()));
         self.verify(now, "Компьютер проснулся, проверяю связь", self.timing.settle, out);
     }
