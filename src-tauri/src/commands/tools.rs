@@ -5,6 +5,7 @@ use crate::options::apply_option;
 use crate::pipeline::{commit, reconcile};
 use crate::queue::in_settings;
 use crate::state::{load, lock, notify, AppState};
+use crate::view::push_state;
 use airoute_contract::{AppId, AppOffer, InstallProgress, Installable};
 use airoute_core::config::{relay_url, Config};
 use airoute_core::integrations::{self, JsonFieldStore};
@@ -14,7 +15,7 @@ use airoute_core::platform;
 use airoute_core::tools::computer::ThisComputer;
 use airoute_core::tools::desktop;
 use airoute_core::tools::install::{install, Cancel, Machine, Setup, Stage};
-use airoute_core::tools::{self, Places, Tool};
+use airoute_core::tools::{self, stale, Places, Tool};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -226,10 +227,13 @@ fn changed(seen: &Mutex<Option<Present>>, now: Present) -> bool {
 }
 
 /// Окно получило фокус или прошли очередные 5 секунд: если программу поставили мимо AIRoute, пока он работал,
-/// подключаем её.
-pub(crate) fn check_installed(app: &AppHandle) {
+/// подключаем её; если перезапустили ту, о которой напоминали, пометка в окне уходит сама.
+pub(crate) fn check_programs(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if stale::restarted() {
+            push_state(&app);
+        }
         // пока релей не готов, применение сняло бы все подключения; при его запуске оно и так выполняется
         let ready = load().is_ok_and(|c| app.state::<AppState>().relay_ready(c.relay_port));
         if ready && changed(&SEEN, present(&Places::system(), platform::package_registered("chatgpt"))) {

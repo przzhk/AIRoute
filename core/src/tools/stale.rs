@@ -4,11 +4,12 @@
 //! пока их не перезапустят.
 
 use super::{is_process_name, Tool};
-use crate::config::{app_dir, relay_url};
+use crate::config::{app_dir, relay_url, Config};
 use crate::{integrations, platform};
 use airoute_contract::AppId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Прошлые отрезки нужны, чтобы перезапуск AIRoute или релея не объявлял устаревшими тех, кто открыт при настройке.
@@ -59,12 +60,30 @@ fn load(path: &Path) -> Marks {
     std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
 }
 
+fn save(path: &Path, marks: &Marks) {
+    // не записалось — напоминание о перезапуске собьётся, на сами настройки это не влияет
+    let _ = serde_json::to_vec(marks).map(|text| std::fs::write(path, text));
+}
+
+/// При запуске программы, до первого применения. Отметок ещё нет (обновились с 2.7.0), а выключатель уже включён:
+/// сейчас его никто не трогал, настройки ставила прежняя версия, и открытые при ней программы их получили.
+pub fn start(c: &Config) {
+    start_at(&path(), c);
+}
+
+fn start_at(path: &Path, c: &Config) {
+    if path.exists() {
+        return;
+    }
+    let always = |on: bool| Periods(if on { vec![(0, 0)] } else { vec![] });
+    save(path, &Marks { codex: always(c.codex_cli()), env: always(c.system_pac && c.env_vars) });
+}
+
 fn note_at(path: &Path, codex: bool, env: bool, now: i64) {
     let mut marks = load(path);
     let changed = [marks.codex.note(codex, now), marks.env.note(env, now)];
     if changed.contains(&true) {
-        // не записалось — напоминание о перезапуске пропадёт, на сами настройки это не влияет
-        let _ = serde_json::to_vec(&marks).map(|text| std::fs::write(path, text));
+        save(path, &marks);
     }
 }
 
@@ -87,11 +106,34 @@ fn missed_apps(marks: &Marks, codex: impl FnOnce() -> Vec<i64>, antigravity: imp
     out
 }
 
-/// Программы, открытые раньше, чем до них дошли настройки: им нужен перезапуск.
-pub fn stale() -> Vec<AppId> {
+/// Что ответил прошлый расчёт: пока там пусто, пересчитывать по таймеру нечего.
+static SHOWN: Mutex<Vec<AppId>> = Mutex::new(Vec::new());
+
+fn shown() -> std::sync::MutexGuard<'static, Vec<AppId>> {
+    SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn find() -> Vec<AppId> {
     let codex = || platform::process_starts(|name| is_process_name(Tool::CodexCli, name));
     let antigravity = || platform::APPS.iter().filter(|a| a.app_id() == AppId::Antigravity).flat_map(platform::app_starts).collect();
     missed_apps(&load(&path()), codex, antigravity)
+}
+
+/// Программы, открытые раньше, чем до них дошли настройки: им нужен перезапуск.
+pub fn stale() -> Vec<AppId> {
+    let now = find();
+    shown().clone_from(&now);
+    now
+}
+
+/// true — кого-то из ждавших перезапуска уже перезапустили или закрыли: состояние пора отдать заново.
+pub fn restarted() -> bool {
+    let before = shown().clone();
+    differs(&before, find)
+}
+
+fn differs(before: &[AppId], now: impl FnOnce() -> Vec<AppId>) -> bool {
+    !before.is_empty() && now() != before
 }
 
 #[cfg(test)]
@@ -127,6 +169,34 @@ mod tests {
         assert_eq!(missed(&[150]), [], "открыт, пока настройка стояла");
         assert_eq!(missed(&[250]), [AppId::ChatGpt], "открыт, пока AIRoute был выключен");
         assert_eq!(missed(&[50]), [AppId::ChatGpt], "открыт ещё до первого включения");
+    }
+
+    /// Было: после обновления с 2.7.0 всё открытое объявлялось идущим напрямую.
+    #[test]
+    fn settings_left_by_the_previous_version_count_as_always_there() {
+        let d = tempfile::tempdir().unwrap();
+        let on = Config { system_pac: true, env_vars: true, groups: [("openai".to_string(), true)].into(), ..Config::default() };
+        let missed = |file: &Path| missed_apps(&load(file), || vec![50], || vec![50]);
+        let updated = d.path().join("updated.json");
+        start_at(&updated, &on);
+        note_at(&updated, true, true, 100);
+        assert_eq!(missed(&updated), [], "выключатель был включён ещё при прежней версии");
+
+        // выключатель включают сейчас
+        let fresh = d.path().join("fresh.json");
+        start_at(&fresh, &Config { system_pac: false, ..on.clone() });
+        note_at(&fresh, true, true, 100);
+        assert_eq!(missed(&fresh), [AppId::ChatGpt, AppId::Antigravity]);
+        // следующий запуск отметки не переписывает
+        start_at(&fresh, &on);
+        assert_eq!(missed(&fresh), [AppId::ChatGpt, AppId::Antigravity]);
+    }
+
+    #[test]
+    fn the_state_is_recomputed_only_while_someone_waits_for_a_restart() {
+        assert!(!differs(&[], || unreachable!("пустой список не пересчитывают")));
+        assert!(!differs(&[AppId::ChatGpt], || vec![AppId::ChatGpt]));
+        assert!(differs(&[AppId::ChatGpt], Vec::new), "перезапустили");
     }
 
     #[test]
