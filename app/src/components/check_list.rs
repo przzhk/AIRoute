@@ -36,6 +36,7 @@ fn line(item: CheckItem) -> impl IntoView {
         Status::Ok => ("", Icon::CHECK, "small good"),
         Status::Warn => ("warn", Icon::ALERT, "small"),
         Status::Fail => ("bad", Icon::X, "small"),
+        Status::Unknown => ("muted", Icon::MINUS, "small"),
     };
     view! { <li class=class><Ico icon=icon class=mark />{text(&item)}</li> }
 }
@@ -66,6 +67,7 @@ mod tests {
         assert_eq!(text(&item("conn", "Связь с прокси", Status::Ok, "Внешний IP: 1.2.3.4", Some(84))), "Прокси 84 мс");
         assert_eq!(text(&item("country", "Страна IP", Status::Ok, "NL", None)), "Страна");
         assert_eq!(text(&item("claude", "Claude", Status::Warn, "Отвечает медленно", Some(940))), "Claude: отвечает медленно, 940 мс");
+        assert_eq!(text(&item("claude", "claude.ai", Status::Unknown, "без браузера не проверить", Some(240))), "claude.ai: без браузера не проверить, 240 мс");
         assert_eq!(text(&item("conn", "Связь с прокси", Status::Fail, "Прокси не ответил вовремя.", None)), "Прокси: прокси не ответил вовремя");
         assert_eq!(text(&item("country", "Страна IP", Status::Fail, "RU — Claude там не работает", None)), "Страна: RU — Claude там не работает");
     }

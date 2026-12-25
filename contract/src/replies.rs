@@ -22,6 +22,8 @@ pub enum Status {
     Ok,
     Warn,
     Fail,
+    /// Отсюда не проверить: это и не «хорошо», и не «плохо».
+    Unknown,
 }
 
 /// Строка проверки прокси.
@@ -110,7 +112,7 @@ mod tests {
         roundtrip(ParsedProxy { display: "http://1.2.3.4:80".into() }, json!({"display": "http://1.2.3.4:80"}));
         let item = CheckItem { id: "conn".into(), name: "Связь".into(), status: Status::Ok, text: "да".into(), ms: None };
         roundtrip(item, json!({"id": "conn", "name": "Связь", "status": "ok", "text": "да", "ms": null}));
-        roundtrip([Status::Ok, Status::Warn, Status::Fail], json!(["ok", "warn", "fail"]));
+        roundtrip([Status::Ok, Status::Warn, Status::Fail, Status::Unknown], json!(["ok", "warn", "fail", "unknown"]));
     }
 
     #[test]
