@@ -151,6 +151,12 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
         };
         text.to_string()
     });
+    // пока установка идёт или не удалась, «Не установлен» над ней ничего не говорит
+    let install_title = Signal::derive(move || match own_job.get() {
+        Some(Job::Running { .. }) => "Установка".to_string(),
+        Some(Job::Failed(_)) => "Не установился".to_string(),
+        None => state.get(),
+    });
     view! {
         <div class="disc" class:wanted=open>
             <div class="row">
@@ -173,7 +179,7 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
                 <div class="more" id=body.clone() node_ref=node>
                     <div>
                         <Show when=move || offered.get() fallback=move || view! { <Part title=state action=move || view! { <Start id=id running=running /> } /> }>
-                            <InstallBlock target=Installable::App(id) title=state program=name chosen=chosen bare=true />
+                            <InstallBlock target=Installable::App(id) title=install_title program=name chosen=chosen bare=true />
                         </Show>
                         {tool.map(|tool| view! { <InstallBlock target=Installable::Tool(tool) title=tool.name().to_string() program=name chosen=chosen /> })}
                         {(id == AppId::Antigravity).then(|| view! { <AntigravityIde /> })}

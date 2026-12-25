@@ -138,7 +138,7 @@ pub fn InstallBlock(
     };
     let body = move || match face.get() {
         Face::Running => view! {
-            <ProgressLine percent=percent label=Signal::derive(move || format!("Установка {}", title.get())) />
+            <ProgressLine percent=percent label=Signal::derive(move || st.with(|s| format!("Установка {}", install_name(target, s)))) />
             <p role="status">
                 {move || if cancelling.get() { "Отменяю" } else { stage_text(stage.get(), offer.get().map(|o| o.way)) }}
                 {move || percent.get().filter(|_| !cancelling.get()).map(|p| format!(": {p} %"))}

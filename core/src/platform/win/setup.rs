@@ -122,14 +122,20 @@ pub fn run_elevated(program: &Path, args: &[String], dir: &Path) -> std::io::Res
     // SAFETY: строки живут до конца вызовов; описатель процесса закрывается здесь же
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        ShellExecuteExW(&mut info).map_err(|_| std::io::Error::last_os_error())?;
+        ShellExecuteExW(&mut info).map_err(win32_error)?;
         WaitForSingleObject(info.hProcess, INFINITE);
         let mut code = 0;
         let read = GetExitCodeProcess(info.hProcess, &mut code);
         let _ = CloseHandle(info.hProcess);
-        read.map_err(|_| std::io::Error::last_os_error())?;
+        read.map_err(win32_error)?;
         Ok(code)
     }
+}
+
+/// Код Win32 из самой ошибки: windows-rs прячет его в младших битах HRESULT, а GetLastError к этому времени
+/// уже могли затереть.
+fn win32_error(error: windows::core::Error) -> std::io::Error {
+    std::io::Error::from_raw_os_error(error.code().0 & 0xFFFF)
 }
 
 /// Аргументы одной строкой. Кавычек внутри быть не может: экранировать их тут не нужно никому.
@@ -163,6 +169,12 @@ mod tests {
         }
         assert!(file_signer(&dir.path().join("нет.exe")).is_err());
         assert!(free_space(dir.path()).is_some_and(|b| b > 0));
+    }
+
+    #[test]
+    fn a_refused_question_keeps_its_code() {
+        let refused = windows::core::Error::from(windows::core::HRESULT::from_win32(1223));
+        assert_eq!(win32_error(refused).raw_os_error(), Some(1223));
     }
 
     #[test]
