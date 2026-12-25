@@ -54,7 +54,7 @@ fn Panel() -> impl IntoView {
                 fallback=move || view! { <p class="mini-empty">"Прокси пока нет"</p><footer><Button variant=Variant::Primary on:click=open>"Добавить прокси"</Button></footer> }>
                 <div class="route tint" data-tauri-drag-region="true">
                     <RouteLine phase=phase place=Place::Mini />
-                    <PowerSwitch phase=phase on_toggle=move |()| power.toggle() />
+                    <PowerSwitch phase=phase pending=power.pending() on_toggle=move |()| power.toggle() />
                     <div class="country"><CountryNode phase=phase /></div>
                 </div>
                 <Under phase=phase />

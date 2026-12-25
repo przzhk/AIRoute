@@ -77,7 +77,11 @@ fn set_option(name: &str, value: JsValue) -> Answer {
     let current = state::current();
     let patch = match name.parse() {
         Ok(OptionName::TogglePower) => {
-            detach(toggle_power()?);
+            let on = match value.as_bool() {
+                Some(on) => on,
+                None => !state::read()?.on,
+            };
+            detach(power(on)?);
             object([])
         }
         Ok(OptionName::Protect | OptionName::Freeze) => {

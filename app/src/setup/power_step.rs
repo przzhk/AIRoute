@@ -85,7 +85,7 @@ pub fn PowerStep(back: Callback<()>, fix: Callback<()>, done: Callback<()>) -> i
             <div class="setup-route" data-state=move || state_name(phase.get(), true)>
                 <div class="route tint">
                     <RouteLine phase=phase place=Place::Setup />
-                    <PowerSwitch phase=phase on_toggle=move |()| power.toggle() />
+                    <PowerSwitch phase=phase pending=power.pending() on_toggle=move |()| power.toggle() />
                     <Country phase=phase />
                 </div>
             </div>
