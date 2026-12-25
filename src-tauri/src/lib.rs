@@ -167,6 +167,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         });
     }
     startup_log("запуск завершён");
+    diag::STARTED.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 

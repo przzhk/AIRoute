@@ -272,18 +272,32 @@ fn under_limit(history: &[i64], now: i64) -> bool {
     history.iter().filter(|&&at| (0..RESTART_WINDOW).contains(&(now - at))).count() < RESTARTS
 }
 
+fn restarts_file() -> std::path::PathBuf {
+    config::app_dir().join("guard-restarts.txt")
+}
+
+/// Когда перезапускали за последние десять минут.
+fn restarts(now: i64) -> Vec<i64> {
+    let text = std::fs::read_to_string(restarts_file()).unwrap_or_default();
+    text.lines().filter_map(|l| l.parse().ok()).filter(|at| (0..RESTART_WINDOW).contains(&(now - at))).collect()
+}
+
+/// Запустит ли сторож программу после сбоя ещё раз.
+pub fn restarts_left() -> bool {
+    let now = chrono::Utc::now().timestamp();
+    under_limit(&restarts(now), now)
+}
+
 /// Отмечает перезапуск в файле рядом с настройками: сторож после перезапуска уже другой.
 fn allow_restart() -> bool {
-    let path = config::app_dir().join("guard-restarts.txt");
     let now = chrono::Utc::now().timestamp();
-    let mut history: Vec<i64> = std::fs::read_to_string(&path).unwrap_or_default().lines().filter_map(|l| l.parse().ok()).collect();
-    history.retain(|at| (0..RESTART_WINDOW).contains(&(now - at)));
+    let mut history = restarts(now);
     if !under_limit(&history, now) {
         log("AIRoute падает слишком часто: больше не запускаю");
         return false;
     }
     history.push(now);
-    let _ = std::fs::write(&path, history.iter().map(|at| format!("{at}\n")).collect::<String>());
+    let _ = std::fs::write(restarts_file(), history.iter().map(|at| format!("{at}\n")).collect::<String>());
     true
 }
 

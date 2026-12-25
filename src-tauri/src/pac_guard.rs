@@ -2,7 +2,7 @@
 //! замораживает программы ИИ; если она пропала (сбой, «Снять задачу»), отпускает их, отдаёт PAC вместо неё и после
 //! сбоя запускает её снова. Здесь — один на программу клиент и то, что с ним делают при запуске и выходе.
 
-use crate::diag::{log_line, startup_log};
+use crate::diag::{log_line, startup_log, GUARDED};
 use crate::state::{load, lock};
 use airoute_contract::{AppId, OptionName};
 use airoute_core::config::Config;
@@ -55,6 +55,7 @@ pub(crate) fn keep(port: u16) {
         }
     }
     *failed = started.is_err();
+    GUARDED.store(started.is_ok(), Ordering::SeqCst);
     warm();
 }
 
