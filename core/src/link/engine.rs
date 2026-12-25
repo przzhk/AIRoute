@@ -839,8 +839,8 @@ mod tests {
         let off = snapshot_of(&Config { system_pac: false, home_proxy: "b".into(), failover: false, ..c.clone() }, None);
         assert_eq!((off.setup.enabled, off.setup.backups, off.setup.home, off.order.len()), (false, false, None, 1));
         // запасным не бывает сам релей
-        let mut looped = c.clone();
-        looped.proxies[0].proxy = parse_proxy(&format!("127.0.0.1:{}", c.relay_port)).unwrap();
+        let mut looped = Config { relay_port: 18_765, ..c.clone() };
+        looped.proxies[0].proxy = parse_proxy("127.0.0.1:18765").unwrap();
         assert_eq!(snapshot_of(&looped, None).order.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
         // другой пароль — уже другой прокси, и сам пароль в ключе не лежит
         let mut changed = c.clone();
