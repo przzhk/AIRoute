@@ -22,8 +22,8 @@ rustls-webpki = { version = "0.103", default-features = false, features = ["std"
 rustls-pki-types = "1"
 # SSH для настройки своего сервера. ring вместо aws-lc: тот не собирается под windows-gnu
 russh = { version = "0.67.1", default-features = false, features = [
-    "ring", "rsa", "flate2", "key-ecdsa", "key-encryption", "kex-ecdh", "kex-mlkem", "kex-dh",
-    "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "hash-sha1",
+    "ring", "rsa", "key-ecdsa", "key-encryption", "kex-ecdh", "kex-mlkem", "kex-dh",
+    "cipher-aes-ctr", "cipher-aes-gcm",
 ] }
 zeroize = "1"
 
