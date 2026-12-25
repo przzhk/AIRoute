@@ -215,3 +215,18 @@ fn addresses_document_agrees_with_the_lists() {
     let extra: Vec<_> = described.difference(&listed).collect();
     assert!(missing.is_empty() && extra.is_empty(), "нет в docs/addresses.md: {missing:#?}\nнет в hosts.rs: {extra:#?}");
 }
+
+/// RELAY-3: браузер и клиенты присылают национальный домен в punycode.
+#[test]
+fn own_national_domains_match_in_punycode() {
+    let c = with_own(&["Пример.РФ", "https://сайт.пример.com/путь"]);
+    check(&c, Some(Route::Proxy), &["xn--e1afmkfd.xn--p1ai", "www.xn--e1afmkfd.xn--p1ai", "xn--80aswg.xn--e1afmkfd.com"]);
+    let pac = build_pac(&Rules::new(&c), 1);
+    assert!(pac.contains(r#""xn--e1afmkfd.xn--p1ai":1"#), "{pac}");
+    for typed in ["пример.рф", "xn--e1afmkfd.xn--p1ai"] {
+        let answer = airoute_core::route::route_of(&c, typed).unwrap();
+        assert_eq!((answer.route, answer.group), (airoute_contract::Decision::Proxy, None), "{typed}");
+    }
+    // такая кавычка превращается в обычную и ломала бы файл автонастройки целиком
+    assert!(!build_pac(&Rules::new(&with_own(&["a\u{ff02}b.example"])), 1).contains(r#"a"b"#));
+}
