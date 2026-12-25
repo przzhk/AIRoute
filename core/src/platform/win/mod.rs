@@ -5,6 +5,7 @@ mod dpapi;
 mod env;
 mod freeze;
 mod icon;
+mod job;
 mod launch;
 mod pac;
 mod process;
@@ -20,6 +21,7 @@ pub use freeze::{
 };
 pub use env::{expand_vars, get_user_env_opt, get_user_path, set_user_env_opt, set_user_path};
 pub use icon::app_icon_png;
+pub use job::end_with_us;
 pub use launch::{close_app, hide_console, launch_app, open_path, restart_app};
 pub use pac::{pac_active, set_system_pac, PacStore};
 pub use process::{running_apps, wait_copies, wait_own_copies};

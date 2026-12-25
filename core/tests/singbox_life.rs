@@ -151,6 +151,29 @@ fn early_exit_is_not_running() {
     assert!(lg.lock().unwrap().iter().any(|s| s.contains("не запустился")));
 }
 
+/// Было: sing-box объяснял отказ в stderr, а в журнале оставалось только «процесс завершился».
+#[test]
+fn the_refusal_of_sing_box_reaches_the_log() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = d.path().join(if cfg!(windows) { "fake.cmd" } else { "fake.sh" });
+    let script = if cfg!(windows) {
+        "@echo FATAL[0000] initialize outbound[0]: fake refusal 1>&2\r\n@exit /b 1\r\n"
+    } else {
+        "#!/bin/sh\necho 'FATAL[0000] initialize outbound[0]: fake refusal' >&2\nexit 1\n"
+    };
+    std::fs::write(&fake, script).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let sb = SingBox::with_dir(Some(fake), d.path().join("sb"));
+    let (lg, f) = logs();
+    sb.set_log(f);
+    let ports: Ports = Default::default();
+    sb.sync(&[vless("0000000000ad", 1)], &ports);
+    assert_eq!(sb.wait_ready("0000000000ad", &ports, Duration::from_secs(10)), None);
+    let text = lg.lock().unwrap().join("\n");
+    assert!(text.contains("не запустился: sing-box отказал: initialize outbound[0]: fake refusal"), "{text}");
+}
+
 #[test]
 fn missing_binary_reports_immediately() {
     let d = tempfile::tempdir().unwrap();
@@ -383,7 +406,7 @@ fn configs_from_links_pass_sing_box_check() {
         format!("vless://{UUID}@h.example.com:443?type=ws&security=tls&path=%2Fws&host=cdn.example.com"),
         format!("vless://{UUID}@h.example.com:443?type=grpc&serviceName=s&security=tls"),
         format!("vless://{UUID}@h.example.com:443?type=httpupgrade&host=cdn.example.com"),
-        format!("vless://{UUID}@h.example.com:443?type=h2&security=tls"),
+        format!("vless://{UUID}@пример.рф:443?type=h2&security=tls&host=a.example.com,b.example.com&flow=xtls-rprx-vision-udp443"),
         format!("hysteria2://a:b@[2001:db8::1]/?obfs=salamander&obfs-password=m&insecure=1&pinSHA256={pin}"),
         "hy2://secret@h.example.com:8443".into(),
     ] {
