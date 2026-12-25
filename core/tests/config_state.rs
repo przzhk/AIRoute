@@ -42,7 +42,7 @@ fn sample() -> Config {
         proxies: vec![
             entry("aaaaaaaaaaaa", "http://bob:S3CRET-HTTP-PW-1@10.0.0.1:8080"),
             entry("bbbbbbbbbbbb", "socks5://alice:SOCKS-PW-UNIQUE@10.0.0.2:1080"),
-            entry("cccccccccccc", &format!("vless://{UUID}@10.0.0.3:443?security=reality&pbk=PUBKEY&sni=x.com#nl")),
+            entry("cccccccccccc", &format!("vless://{UUID}@10.0.0.3:443?security=reality&pbk=PUBKEY-012345678901234567890123456789012345&sni=x.com#nl")),
         ],
         active: "bbbbbbbbbbbb".into(),
         token: "TOKEN-ABCDEF".into(),

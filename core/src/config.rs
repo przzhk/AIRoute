@@ -545,7 +545,7 @@ mod tests {
     fn server_links(uuid: &str, works: [bool; 2]) -> Vec<(Proxy, bool)> {
         let link = |raw: String| crate::proxy::parse_proxy(&raw).unwrap();
         vec![
-            (link(format!("vless://{uuid}@203.0.113.5:443?security=reality&pbk=k")), works[0]),
+            (link(format!("vless://{uuid}@203.0.113.5:443?security=reality&pbk={}", "k".repeat(43))), works[0]),
             (link(format!("hysteria2://{uuid}@203.0.113.5:443")), works[1]),
         ]
     }

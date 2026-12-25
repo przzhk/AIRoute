@@ -2,20 +2,21 @@
 
 use super::super::{KnownApp, APPS};
 use super::discover::{candidates, entries, launchable, local_app_data};
-use super::env::{expand_vars, flush_env_notify};
+use super::env::{expand_vars, flush_env_notify, get_user_env_opt};
 use super::process::{close, image_path, Snapshot};
-use super::util::{on_com_thread, wide};
+use super::util::on_com_thread;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::PWSTR;
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem, ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI,
-    SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN, SIGDN_NORMALDISPLAY,
+    SIGDN_PARENTRELATIVEPARSING,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use winreg::enums::HKEY_LOCAL_MACHINE;
+use winreg::RegKey;
 
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -31,10 +32,35 @@ pub fn open_path(p: &Path) {
     let _ = Command::new("explorer.exe").arg(p).spawn();
 }
 
+/// Переменные прокси для запускаемой программы — как в реестре сейчас. У самой AIRoute они с её запуска: тогда
+/// их могло ещё не быть (она пишет их позже), а убранные с тех пор остались.
+fn proxy_env(command: &mut Command, user: impl Fn(&str) -> Result<Option<String>, String>, machine: impl Fn(&str) -> Option<String>) {
+    for name in ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"] {
+        // реестр не прочитался — оставляем как есть
+        let Ok(own) = user(name) else { continue };
+        // без своей у программы, открытой из Windows, была бы общая переменная компьютера
+        match own.or_else(|| machine(name)) {
+            Some(value) => command.env(name, expand_vars(&value)),
+            None => command.env_remove(name),
+        };
+    }
+}
+
+fn machine_env(name: &str) -> Option<String> {
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+    key.ok()?.get_value(name).ok()
+}
+
 /// Запуск exe из его папки, не привязанный к AIRoute.
+fn detached(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command.current_dir(exe.parent().unwrap_or(Path::new(""))).creation_flags(DETACHED_PROCESS);
+    proxy_env(&mut command, get_user_env_opt, machine_env);
+    command
+}
+
 fn spawn_detached(exe: &Path) -> bool {
-    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-    Command::new(exe).current_dir(dir).creation_flags(DETACHED_PROCESS).spawn().is_ok()
+    detached(exe).spawn().is_ok()
 }
 
 // ---------- меню «Пуск» ----------
@@ -86,30 +112,16 @@ fn pick_start_app<'a>(apps: &'a [StartApp], start_names: &[&str]) -> Option<&'a 
     })
 }
 
-/// Действие по умолчанию, как двойной щелчок. Вызывать в потоке с COM.
-fn shell_open(target: &str) -> bool {
-    let file = wide(target);
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        // поток сразу завершится, поэтому запуск должен закончиться до возврата
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        lpFile: PCWSTR(file.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    // SAFETY: строка живёт до конца вызова
-    unsafe { ShellExecuteExW(&mut info) }.is_ok()
-}
-
-/// false — в «Пуске» программы нет или Windows не смогла её открыть.
+/// false — в «Пуске» программы нет или Проводник не запустился.
 fn start_menu_launch(start_names: &[&str]) -> bool {
     // программу запустит Проводник со своими переменными: он должен успеть узнать об изменённых
     flush_env_notify(Duration::from_secs(3));
-    let opened = on_com_thread(|| {
+    let id = on_com_thread(|| {
         let apps = start_apps().unwrap_or_default();
-        pick_start_app(&apps, start_names).is_some_and(|a| shell_open(&format!("shell:AppsFolder\\{}", a.id)))
+        pick_start_app(&apps, start_names).map(|a| a.id.clone())
     });
-    opened.unwrap_or(false)
+    // открывает Проводник, а не мы: открытая нами программа из Win32 получила бы переменные AIRoute
+    id.flatten().is_some_and(|id| Command::new("explorer.exe").arg(format!("shell:AppsFolder\\{id}")).spawn().is_ok())
 }
 
 // ---------- запуск и перезапуск ----------
@@ -212,6 +224,27 @@ mod tests {
         assert_eq!(paths, [stub, r"C:\ide\Antigravity IDE.exe"]);
         // открыт только редактор: заглушка самой программы не подменяет его
         assert_eq!(relaunch_paths(stub, [running[3].to_string()].into_iter()), [running[3]]);
+    }
+
+    /// Было: программа получала переменные, с которыми запускалась сама AIRoute, и после «Перезапустить» шла напрямую.
+    #[test]
+    fn a_started_program_gets_the_proxy_variables_of_now() {
+        let envs = |command: &Command| -> std::collections::BTreeMap<String, Option<String>> {
+            command.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect()
+        };
+        let mut command = Command::new("x.exe");
+        let user = |name: &str| match name {
+            "HTTPS_PROXY" => Ok(Some("http://127.0.0.1:1".to_string())),
+            _ => Ok(None),
+        };
+        proxy_env(&mut command, user, |name| (name != "HTTP_PROXY").then(|| "общая".to_string()));
+        let want = [("HTTPS_PROXY", Some("http://127.0.0.1:1")), ("HTTP_PROXY", None), ("NO_PROXY", Some("общая"))];
+        assert_eq!(envs(&command), want.map(|(k, v)| (k.to_string(), v.map(str::to_string))).into());
+        let mut unread = Command::new("x.exe");
+        proxy_env(&mut unread, |_| Err("реестр не читается".into()), |_| None);
+        assert!(envs(&unread).is_empty());
+        // настоящий запуск задаёт все три: значение или удаление
+        assert_eq!(envs(&detached(Path::new("x.exe"))).len(), 3);
     }
 
     /// Только чтение: печатает пункты «Пуска» и выбранные для известных программ, ничего не запуская.

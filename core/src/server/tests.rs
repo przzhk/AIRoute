@@ -619,6 +619,7 @@ async fn a_failed_step_of_the_script_is_told_and_nothing_is_checked() {
         ("service", Fail::Service),
         ("firewall", Fail::Firewall),
         ("not_listening", Fail::Service),
+        ("broken", Fail::Broken),
     ] {
         let (machine, port) = machine(State { install_error: Some(code), ..Default::default() }).await;
         let world = Outside::default();
@@ -627,6 +628,16 @@ async fn a_failed_step_of_the_script_is_told_and_nothing_is_checked() {
         // сделанное откатил сам сценарий
         assert!(lock(&world.checked).is_empty() && ran(&machine, "setup.sh remove") == 0, "{code}");
     }
+}
+
+/// Было: «Всё, что успели поставить, убрано», хотя прежняя установка никуда не делась и каждый повтор падал так же.
+#[tokio::test]
+async fn an_install_that_does_not_start_is_not_said_to_be_removed() {
+    let (machine, port) = machine(State { installed: true, install_error: Some("broken"), ..Default::default() }).await;
+    let (_server, done) = set_up(&Outside::default(), port).await;
+    let text = done.err().expect("неудача").to_string();
+    assert!(!text.contains("убрано") && text.contains("Уберите его с сервера"), "{text}");
+    assert_eq!(ran(&machine, "setup.sh remove"), 0);
 }
 
 #[tokio::test]

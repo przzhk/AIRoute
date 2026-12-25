@@ -1,6 +1,7 @@
 //! Ссылки hysteria2:// и hy2://: https://v2.hysteria.network/docs/developers/URI-Scheme/
 
 use crate::proxy::{percent_decode, SingboxLink};
+use crate::vless::server_host;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
 use std::collections::HashMap;
@@ -28,8 +29,11 @@ pub(crate) fn parse(link: &str) -> Result<SingboxLink, String> {
     if auth.is_empty() {
         return Err("в ссылке hysteria2 нет пароля".into());
     }
-    let host = u.host_str().ok_or("в ссылке hysteria2 нет адреса сервера")?.trim_matches(|c| c == '[' || c == ']').to_string();
+    let host = server_host(&u, "hysteria2")?;
     let port = u.port().unwrap_or(443);
+    if port == 0 {
+        return Err("в ссылке hysteria2 порт 0: нужен от 1 до 65535".into());
+    }
 
     let mut tls = json!({"enabled": true, "server_name": p("sni").or(p("peer")).unwrap_or(&host)});
     if matches!(p("insecure").or(p("allowinsecure")), Some("1" | "true")) {
@@ -106,6 +110,13 @@ mod tests {
         assert_eq!(outbound(&format!("hy2://s@h.example.com?PinSha256={PIN}"))["tls"]["certificate_public_key_sha256"][0], PIN);
     }
 
+    /// Было: имя не латиницей оставалось в виде %D0%BF…, и сервер не находился.
+    #[test]
+    fn a_server_name_not_in_latin_becomes_punycode() {
+        let o = outbound("hy2://s@пример.рф:443");
+        assert_eq!((o["server"].as_str(), o["tls"]["server_name"].as_str()), (Some("xn--e1afmkfd.xn--p1ai"), Some("xn--e1afmkfd.xn--p1ai")));
+    }
+
     #[test]
     fn refused() {
         for (link, word) in [
@@ -119,6 +130,7 @@ mod tests {
             ("hysteria2://a@h.example.com:443?pinSHA256=BA:88:45:17:A1:ba:88:45:17:A1:ba:88:45:17:A1:ba:88:45:17:A1:ba:88:45:17:A1:ba:88:45:17:A1:ba:88", "всего сертификата"),
             ("hysteria2://a@h.example.com:443?pinSHA256=deadbeef", "в base64"),
             ("hysteria2://a@[zz]:443", "не разобрал"),
+            ("hysteria2://a@h.example.com:0", "порт 0"),
         ] {
             let e = parse_proxy(link).map(|p| p.display()).unwrap_err();
             assert!(e.contains(word), "{link}: {e}");
