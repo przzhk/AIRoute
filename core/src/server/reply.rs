@@ -53,7 +53,8 @@ impl Reply {
             "remove" => Fail::RemoveFailed,
             "firewall" => Fail::Firewall,
             "binary" => Fail::Unsupported,
-            // user, keys, config, service, not_listening, broken и всё, чего мы не знаем
+            "broken" => Fail::Broken,
+            // user, keys, config, service, not_listening и всё, чего мы не знаем
             _ => Fail::Service,
         })
     }
