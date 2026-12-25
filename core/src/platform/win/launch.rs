@@ -164,7 +164,7 @@ pub fn launch_app(id: &str) -> Result<String, String> {
         return Ok(format!("{} уже запущен.", app.name));
     }
     let entries = entries();
-    let direct = candidates(app, std::iter::empty(), &local_app_data(), &entries).filter_map(|p| launchable(&p)).any(|exe| spawn_detached(&exe));
+    let direct = candidates(app, std::iter::empty(), &local_app_data(), &entries).filter_map(|p| launchable(app, &p)).any(|exe| spawn_detached(&exe));
     if direct || start_menu_launch(app.start_names) {
         Ok(format!("{} запускается.", app.name))
     } else {

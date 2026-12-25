@@ -58,7 +58,7 @@ impl Snapshot {
 
 /// Программа с окном собрана на Electron: рядом с exe лежит resources\app.asar. У Claude Code и Codex CLI его нет,
 /// где бы они ни стояли. Если путь узнать нельзя, процесс не считаем программой и не закрываем.
-fn is_desktop(exe: &str) -> bool {
+pub(super) fn is_desktop(exe: &str) -> bool {
     Path::new(exe).parent().is_some_and(|dir| dir.join(r"resources\app.asar").is_file())
 }
 
