@@ -73,7 +73,8 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZEMkRGQzk0NjI0RjREODcKUldTSFRVOWlsUHd0L2M0QnBkWkNVNytpSjZZSS9xWUZZYUpJRUFPTGNLZDhHU3lMS3oyalJBblAK",
       "endpoints": ["https://localhost.invalid/latest.json"],
-      "windows": { "installMode": "passive" }
+      "windows": { "installMode": "passive" },
+      "requireSignedVersion": true
     }
   }
 }

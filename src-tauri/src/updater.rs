@@ -40,12 +40,16 @@ impl From<tauri_plugin_updater::Error> for SourceError {
     }
 }
 
-async fn check_once(app: &AppHandle, url: &url::Url, proxy: Option<url::Url>) -> Result<Option<Update>, SourceError> {
+/// Столько загрузка терпит молчание сервера: без предела «Устанавливаю…» висело бы до перезапуска программы.
+const STALL: Duration = Duration::from_secs(60);
+
+async fn check_once(app: &AppHandle, url: &url::Url, proxy: Option<url::Url>, stall: Duration) -> Result<Option<Update>, SourceError> {
     // Не останавливаем релей до скачивания, проверки подписи и распаковки.
     let owner = app.clone();
     let mut b = app
         .updater_builder()
         .on_before_exit(move || stop_for_update(&owner))
+        .configure_client(move |client| client.read_timeout(stall))
         .endpoints(vec![url.clone()])?;
     if let Some(p) = proxy {
         b = b.proxy(p);
@@ -59,12 +63,12 @@ async fn check_once(app: &AppHandle, url: &url::Url, proxy: Option<url::Url>) ->
 
 /// Спрашивает один источник: сначала напрямую, потом через свой же прокси.
 async fn check_source(app: &AppHandle, url: &url::Url, relay_port: u16) -> Result<Option<Update>, SourceError> {
-    let direct = match check_once(app, url, None).await {
+    let direct = match check_once(app, url, None, STALL).await {
         Ok(u) => return Ok(u),
         Err(e) => e,
     };
     let Ok(proxy) = format!("http://127.0.0.1:{relay_port}").parse() else { return Err(direct) };
-    let via = match check_once(app, url, Some(proxy)).await {
+    let via = match check_once(app, url, Some(proxy), STALL).await {
         Ok(u) => return Ok(u),
         Err(e) => e,
     };
@@ -198,6 +202,48 @@ mod tests {
     #[test]
     fn updates_come_only_from_this_repository() {
         assert_eq!(UPDATE_URL, "https://github.com/przzhk/AIRoute/releases/latest/download/latest.json");
+    }
+
+    /// Подставной источник: отдаёт описание версии, а установщик начинает и замолкает.
+    fn stalling_source() -> url::Url {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let url = format!("{base}/latest.json").parse().unwrap();
+        std::thread::spawn(move || {
+            let mut silent = vec![];
+            for mut s in server.incoming().flatten() {
+                let mut request = [0u8; 4096];
+                let n = s.read(&mut request).unwrap_or(0);
+                if request[..n].starts_with(b"GET /latest.json") {
+                    let body = format!(r#"{{"version":"99.0.0","platforms":{{"windows-x86_64":{{"signature":"-","url":"{base}/setup.exe"}}}}}}"#);
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                } else {
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nначало");
+                    silent.push(s);
+                }
+            }
+        });
+        url
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_stalled_download_fails() {
+        let app = tauri::Builder::default().any_thread().plugin(tauri_plugin_updater::Builder::new().build()).build(tauri::generate_context!()).unwrap();
+        let url = stalling_source();
+        tauri::async_runtime::block_on(async {
+            let update = check_once(app.handle(), &url, None, Duration::from_secs(1)).await.unwrap().expect("версия новее");
+            let download = tokio::time::timeout(Duration::from_secs(10), update.download(|_, _| {}, || {})).await;
+            assert!(matches!(download, Ok(Err(_))), "загрузка так и ждёт молчащий сервер");
+        });
+    }
+
+    /// Без этого старый установщик с настоящей подписью можно выдать за новую версию.
+    #[test]
+    fn the_version_must_be_signed() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["plugins"]["updater"]["requireSignedVersion"], true);
     }
 
     #[test]
