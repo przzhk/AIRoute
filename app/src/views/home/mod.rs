@@ -3,7 +3,6 @@
 pub mod answer;
 pub mod dock;
 pub mod event_list;
-pub mod speed;
 
 use self::answer::Answer;
 use self::dock::{GuardCard, LatencyCard};

@@ -11,6 +11,7 @@ mod native;
 mod pings;
 mod reputation;
 mod server;
+mod speed;
 mod stale;
 mod toasts;
 mod update;
@@ -25,6 +26,7 @@ pub use native::Native;
 pub use pings::{Ping, Pings};
 pub use reputation::Reputations;
 pub use server::{Fields, Removal, Screen, ServerSetup, Work};
+pub use speed::Speed;
 pub use stale::Stale;
 pub use toasts::{ToastItem, ToastKind, Toasts};
 pub use update::Updates;
@@ -57,6 +59,7 @@ pub struct Store {
     pub reputation: Reputations,
     pub stale: Stale,
     pub server: ServerSetup,
+    pub speed: Speed,
 }
 
 impl Store {
@@ -77,6 +80,7 @@ impl Store {
             reputation: Reputations::new(toasts),
             stale: Stale::new(),
             server: ServerSetup::new(app, toasts, pings),
+            speed: Speed::new(toasts),
         };
         store.app.watch();
         store.countries.watch(store.app);
