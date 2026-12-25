@@ -22,7 +22,7 @@ pub(crate) async fn release_frozen(app: AppHandle) -> Result<Applied, String> {
         release_now(&app)?;
         let _guard = apply_guard();
         let c = load()?;
-        Ok(Applied { state: publish_state(&app, &c), msgs: vec![] })
+        Ok(Applied { state: publish_state(&app, &c), msgs: vec![], errors: vec![] })
     })
     .await
     .map_err(|e| e.to_string())?

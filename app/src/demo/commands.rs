@@ -63,7 +63,7 @@ fn detach(task: impl Future<Output = Result<(), JsValue>> + 'static) {
 
 /// Ответ команды, которая меняет настройки.
 fn applied(patch: &Object, msgs: &[String]) -> JsValue {
-    object([("state", state::next(patch)), ("msgs", to_js(&msgs))]).into()
+    object([("state", state::next(patch)), ("msgs", to_js(&msgs)), ("errors", js_sys::Array::new().into())]).into()
 }
 
 /// Копия объекта с одним заменённым полем.

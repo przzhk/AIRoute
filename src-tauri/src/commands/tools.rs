@@ -110,7 +110,7 @@ pub(crate) async fn install_tool(app: AppHandle, tool: Installable) -> Result<()
             // программам с окном хватает системных настроек прокси
             Installable::App(_) => c.system_pac,
         };
-        connect_result(connected, c.system_pac, tool, &applied.msgs)
+        connect_result(connected, c.system_pac, tool, &applied.errors)
     })
     .await
 }

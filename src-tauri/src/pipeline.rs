@@ -49,12 +49,12 @@ fn post_apply(app: &AppHandle, c: &Config) -> Applied {
     if let Some(link) = link(app) {
         link.refresh();
     }
-    let mut msgs = sync_singbox(app, c);
-    msgs.extend(apply_all(c, ready));
-    for m in &msgs {
+    let mut errors = sync_singbox(app, c);
+    errors.extend(apply_all(c, ready));
+    for m in &errors {
         log_line(m);
     }
-    Applied { state: publish_state(app, c), msgs }
+    Applied { state: publish_state(app, c), msgs: vec![], errors }
 }
 
 /// Изменить настройки (атомарно: прочитать, изменить, сохранить) и применить.

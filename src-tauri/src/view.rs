@@ -69,6 +69,8 @@ fn build_state(c: &Config, f: StateFacts, on_since: impl FnOnce(bool) -> i64) ->
         guard: GuardView { protect: c.protect, freeze: c.freeze, released: f.released, frozen: f.frozen },
         tools: f.tools,
         servers: c.servers.iter().map(|s| server_view(c, s)).collect(),
+        // заполняет ветка fix-tools (TOOLS-2)
+        restart: vec![],
     }
 }
 
@@ -265,6 +267,7 @@ mod tests {
             "notify": true,
             "theme": "system",
             "lastUpdateCheck": 4,
+            "restart": [],
             "setupDone": false,
             "groups": sets(GROUPS),
             "groupsOn": {"antigravity": true, "claude": true, "openai": false, "other": true},

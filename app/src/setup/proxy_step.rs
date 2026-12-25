@@ -33,10 +33,9 @@ async fn save_draft(st: St, store: Store, raw: String, mine: RwSignal<Option<Str
     };
     let id = known.or_else(|| applied.state.proxies.iter().find(|p| !old.contains(&p.id)).map(|p| p.id.clone()));
     mine.try_set(id.clone());
-    let active = applied.state.active.clone();
-    store.app.publish(applied.state);
-    if let Some(id) = id.as_ref().filter(|&id| active.as_ref() != Some(id)) {
-        store.app.publish(api::set_active(id.clone()).await?.state);
+    store.toasts.reply(store.app, &applied);
+    if let Some(id) = id.as_ref().filter(|&id| applied.state.active.as_ref() != Some(id)) {
+        store.toasts.reply(store.app, &api::set_active(id.clone()).await?);
     }
     Ok(id)
 }

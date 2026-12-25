@@ -119,8 +119,7 @@ impl Store {
     pub async fn run(self, action: impl Future<Output = Result<Applied, String>>) -> Option<Applied> {
         match action.await {
             Ok(applied) => {
-                self.app.publish(applied.state.clone());
-                self.toasts.show_all(&applied.msgs);
+                self.toasts.reply(self.app, &applied);
                 Some(applied)
             }
             Err(e) => {

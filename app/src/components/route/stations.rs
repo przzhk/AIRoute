@@ -169,6 +169,7 @@ mod tests {
             tools: ToolsView::default(),
             servers: vec![],
             last_update_check: None,
+            restart: vec![],
         }
     }
 

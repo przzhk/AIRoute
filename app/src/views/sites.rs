@@ -104,10 +104,11 @@ pub fn OwnAddresses(saved: Memo<String>) -> impl IntoView {
         let typed = text.get_untracked();
         spawn_local(async move {
             match api::set_extra_domains(typed).await {
-                Ok(applied) => {
-                    store.app.publish(applied.state);
-                    let bad = applied.msgs.into_iter().find(|m| m.to_lowercase().contains("не похоже"));
-                    if bad.is_none() {
+                Ok(mut applied) => {
+                    // сообщение у этой команды одно — что пропущено: оно стоит под полем, а не всплывает
+                    let bad = std::mem::take(&mut applied.msgs).pop();
+                    store.toasts.reply(store.app, &applied);
+                    if bad.is_none() && applied.errors.is_empty() {
                         store.toasts.ok("Свои адреса сохранены");
                     }
                     skipped.try_set(bad);

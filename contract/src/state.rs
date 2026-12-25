@@ -48,6 +48,9 @@ pub struct State {
     pub servers: Vec<ServerView>,
     /// Когда в последний раз искали обновления, мс с 1970.
     pub last_update_check: Option<i64>,
+    /// Программы, открытые со старыми настройками: пока их не перезапустят, они идут мимо прокси.
+    #[serde(default)]
+    pub restart: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,6 +325,7 @@ pub(crate) mod tests {
             tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, codex_cli: ToolView::default() },
             servers: vec![],
             last_update_check: None,
+            restart: vec![],
         }
     }
 
@@ -355,6 +359,7 @@ pub(crate) mod tests {
             "ip": "1.2.3.4",
             "version": "2.5.0",
             "lastUpdateCheck": null,
+            "restart": [],
         });
         // отдельно: одному json! столько ключей не осилить
         v["link"] = json!({"phase": "reconnecting", "since": 5, "reason": "нет ответа", "nextTryAt": 9, "onBackup": false});

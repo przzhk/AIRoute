@@ -116,7 +116,7 @@ fn applied(edit: impl FnOnce(&mut State)) -> Result<airoute_contract::Applied, J
     edit(&mut now);
     let patch = object([("active", to_js(&now.active)), ("proxies", to_js(&now.proxies)), ("servers", to_js(&now.servers))]);
     state::next(&patch);
-    Ok(airoute_contract::Applied { state: state::read()?, msgs: vec![] })
+    Ok(airoute_contract::Applied { state: state::read()?, msgs: vec![], errors: vec![] })
 }
 
 fn add(state: &mut State) {
