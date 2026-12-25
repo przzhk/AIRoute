@@ -43,6 +43,14 @@ impl SingboxPorts {
     pub(crate) fn starting(&self, id: &str) -> bool {
         !lock(&self.ready).contains_key(id) && !lock(&self.failed).contains(id)
     }
+
+    /// Только что добавленный прокси sing-box ещё поднимает, и это не отказ прокси: ждёт исхода, но не дольше `limit`.
+    pub async fn wait_start(&self, id: &str, limit: Duration) {
+        let asked = Instant::now();
+        while self.starting(id) && asked.elapsed() < limit {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
 }
 
 pub type LogFn = Arc<dyn Fn(String) + Send + Sync>;
@@ -537,6 +545,23 @@ fn wait_socks(mut child: Child, port: u16, current: impl Fn() -> bool) -> Outcom
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_just_added_proxy_is_waited_for() {
+        let ports = Ports::default();
+        let later = ports.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            lock(&later).insert("new".into(), 1080);
+        });
+        ports.wait_start("new", Duration::from_secs(5)).await;
+        assert_eq!(lock(&ports).get("new"), Some(&1080));
+        // не запустившийся ждать нечего
+        ports.mark_failed("broken");
+        let asked = Instant::now();
+        ports.wait_start("broken", Duration::from_secs(5)).await;
+        assert!(asked.elapsed() < Duration::from_secs(1));
+    }
     #[test]
     #[cfg(any(windows, target_os = "linux"))]
     fn listener_belongs_to_its_process() {

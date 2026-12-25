@@ -12,7 +12,7 @@ use crate::singbox::{Ports, SingBox};
 use airoute_contract::{ServerProgress, ServerStep};
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 /// Сколько данных должно пройти через новый прокси: заморозка TCP обрывает связь на первых десятках килобайт,
 /// и одно рукопожатие этого не показывает.
@@ -47,16 +47,8 @@ fn through(port: u16) -> Result<reqwest::Client, Fail> {
 
 /// Дожидается порта прокси в sing-box; сам sing-box о неудаче отмечает в тех же портах.
 async fn started(ports: &Ports, id: &str) -> Result<u16, Fail> {
-    for _ in 0..200 {
-        if let Some(port) = lock(ports).get(id).copied() {
-            return Ok(port);
-        }
-        if !ports.starting(id) {
-            break;
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
-    Err(Fail::Check("sing-box не запустился".into()))
+    ports.wait_start(id, CONNECT).await;
+    lock(ports).get(id).copied().ok_or_else(|| Fail::Check("sing-box не запустился".into()))
 }
 
 /// Читает ответ, пока не наберётся `limit` байт; молчание дольше `STALL` — обрыв.

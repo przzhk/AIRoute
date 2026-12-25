@@ -83,10 +83,8 @@ pub struct Way {
 
 impl Way {
     async fn tunnel(&self, host: &str, port: u16, timeout: Duration) -> Result<Box<dyn Stream>, String> {
-        let started = Instant::now();
-        // sing-box ещё поднимается — это не отказ прокси
-        while self.entry.proxy.via_singbox() && self.ports.starting(&self.entry.id) && started.elapsed() < Duration::from_secs(10) {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        if self.entry.proxy.via_singbox() {
+            self.ports.wait_start(&self.entry.id, Duration::from_secs(10)).await;
         }
         probe_tunnel(&self.entry.proxy, &self.ports, &self.entry.id, &format!("{host}:{port}"), timeout).await
     }

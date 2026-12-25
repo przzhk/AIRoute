@@ -130,6 +130,10 @@ pub(crate) async fn ping_proxy(app: AppHandle, id: String) -> Result<u64, String
     let c = load()?;
     let e = c.proxies.iter().find(|e| e.id == id).ok_or("прокси не найден")?.clone();
     let ports = app.state::<AppState>().singbox_ports().ok_or("релей не запущен")?;
+    // сразу после добавления (окно спрашивает само) sing-box ещё поднимается; время ответа считается без этого
+    if e.proxy.via_singbox() {
+        ports.wait_start(&e.id, Duration::from_secs(10)).await;
+    }
     let t = std::time::Instant::now();
     let _s = airoute_core::relay::open_tunnel(&e.proxy, &ports, &e.id, "api.anthropic.com:443", Duration::from_secs(10)).await?;
     Ok(t.elapsed().as_millis() as u64)
