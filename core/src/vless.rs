@@ -87,7 +87,7 @@ impl Vless {
                 return Err("в ссылке vless нет открытого ключа Reality (pbk) или он повреждён: скопируйте ссылку целиком".into());
             }
             let sid = self.p("sid").unwrap_or("");
-            if sid.len() > 16 || sid.len() % 2 != 0 || !sid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if sid.len() > 16 || !sid.len().is_multiple_of(2) || !sid.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err("sid в ссылке vless повреждён: это чётное число знаков 0–9 и a–f, не больше 16".into());
             }
         }
