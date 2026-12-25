@@ -157,8 +157,9 @@ pub fn restart_app(id: &str) -> Result<String, String> {
     }
     std::thread::sleep(Duration::from_millis(1200));
     let own = paths.iter().filter(|p| !p.to_lowercase().contains("\\windowsapps\\"));
-    let direct = own.fold(false, |started, path| spawn_detached(Path::new(path)) || started);
-    if direct || start_menu_launch(app.start_names) {
+    // запускаются все, а не до первой удачи
+    let direct = own.filter(|path| spawn_detached(Path::new(path))).count();
+    if direct > 0 || start_menu_launch(app.start_names) {
         Ok(format!("{} перезапущен.", app.name))
     } else {
         Ok(format!("{} закрыт. Откройте его снова вручную.", app.name))

@@ -634,6 +634,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     #[ignore = "запускается только проверкой singbox_ends_with_the_program"]
+    #[allow(clippy::zombie_processes)] // обычную программу и надо оставить без присмотра
     fn job_helper() {
         let Some(dir) = std::env::var_os("AIROUTE_JOB_TEST") else { return };
         let (bound, _) = spawn_singbox(&Path::new(&dir).join("fake.cmd"), &json!({}), |e| panic!("{e}")).unwrap();

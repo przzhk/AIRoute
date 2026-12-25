@@ -265,8 +265,8 @@ mod tests {
             let list = vec![entry("Claude Code", None, Some(&folder))];
             let entries = LazyCell::new(move || list);
             let mine = candidates(claude, std::iter::empty(), &folder, &entries).filter(|p| p.starts_with(&folder));
-            let first = mine.filter_map(|p| launchable(claude, &p)).next();
-            first
+            let mut mine = mine.filter_map(|p| launchable(claude, &p));
+            mine.next()
         };
         assert_eq!(found(), None);
         std::fs::create_dir(d.path().join("resources")).unwrap();
