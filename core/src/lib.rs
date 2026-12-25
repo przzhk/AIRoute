@@ -14,6 +14,7 @@ pub mod proxy;
 pub mod relay;
 pub mod reputation;
 pub mod route;
+pub mod server;
 pub mod singbox;
 pub mod stats;
 pub mod tools;
