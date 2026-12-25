@@ -136,7 +136,7 @@ mod tests {
         let stats = Arc::new(Counters::default());
         assert!(cursor.advance(Some(&stats)));
         assert!(!cursor.advance(Some(&stats)));
-        let open = stats.open();
+        let open = stats.open("a.com:443");
         assert!(cursor.advance(Some(&stats)));
         drop(open);
         assert!(cursor.advance(Some(&stats)));

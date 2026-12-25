@@ -188,3 +188,57 @@ fn the_relay_itself_saved_as_a_proxy_is_refused_at_once() {
         assert!(t.elapsed() < Duration::from_secs(5), "{host}: {:?}", t.elapsed());
     }
 }
+
+/// RELAY-8: пока соединение открыто, его трафик нигде не был виден.
+#[test]
+fn traffic_is_counted_while_the_tunnel_is_still_open() {
+    let _home = home();
+    save(vec![plain("a", echo_upstream())]);
+    let r = relay();
+    let (mut c, _) = r.connect("api.example.com:443");
+    c.write_all(b"12345").unwrap();
+    assert_eq!(read_exactly(&mut c, 5), b"12345");
+    eventually("трафик открытого туннеля", || {
+        let s = r.stats.snapshot();
+        (s.active, s.total_up, s.total_down) == (1, 5, 5) && s.hosts.iter().any(|h| (h.up, h.down, h.conns) == (5, 5, 1))
+    });
+    assert!(r.stats.snapshot().log.is_empty(), "строка журнала появляется при закрытии");
+    drop(c);
+    eventually("запись в журнале", || !r.stats.snapshot().log.is_empty());
+    let s = r.stats.snapshot();
+    assert_eq!((s.total_up, s.total_down, s.hosts[0].up, s.hosts[0].down, s.hosts[0].conns), (5, 5, 5, 5, 1), "при закрытии не считается второй раз");
+}
+
+/// RELAY-10: непрочитанное тело запроса превращало ответ об ошибке в сброс соединения.
+#[test]
+fn a_big_upload_to_a_dead_proxy_still_receives_the_answer() {
+    let _home = home();
+    save(vec![plain("a", dead_port())]);
+    let r = relay();
+    let body = vec![b'x'; 300 * 1024];
+    let mut c = r.client();
+    write!(c, "POST http://example.test/x HTTP/1.1\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+    let mut tx = c.try_clone().unwrap();
+    let writer = std::thread::spawn(move || {
+        let _ = tx.write_all(&body);
+    });
+    let mut reply = Vec::new();
+    let read = c.read_to_end(&mut reply);
+    writer.join().unwrap();
+    let reply = String::from_utf8_lossy(&reply);
+    assert!(read.is_ok() && reply.starts_with("HTTP/1.1 502 ") && reply.contains("нет связи с прокси"), "{read:?}: {reply}");
+}
+
+/// RELAY-12: соединение, открытое впрок и так и не пригодившееся, писалось в журнал службы.
+#[test]
+fn an_unused_connection_leaves_no_line_in_the_log() {
+    let _home = home();
+    let r = relay();
+    let mut c = r.client();
+    c.shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(read_all(&mut c).is_empty());
+    // строка в журнал пишется уже после закрытия соединения
+    std::thread::sleep(Duration::from_millis(300));
+    let lines = r.logs.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "только строка о запуске: {lines:?}");
+}

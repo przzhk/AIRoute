@@ -195,7 +195,7 @@ fn everything() {
     c4.save().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(30));
     let e = get_via(rport, &format!("http://127.0.0.1:{target}/x")).unwrap_err();
-    assert!(e.contains("407") && e.contains("логин"), "{e}");
+    assert!(e.starts_with("502: ") && e.contains("логин"), "{e}");
 
     // 4. PAC и статистика
     let pac = get_plain(rport, "/proxy.pac");

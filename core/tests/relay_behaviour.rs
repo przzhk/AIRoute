@@ -92,16 +92,21 @@ fn connect_client_half_close_still_delivers_the_server_reply() {
 }
 
 #[test]
-fn connect_bad_password_answers_407_with_proxy_authenticate_and_russian_body() {
+fn a_bad_upstream_password_is_407_only_for_the_programs_own_probes() {
     let _home = home();
     let up = replying_upstream("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
     save(vec![entry("a", &format!("127.0.0.1:{up}:u:p"))]);
     let r = relay();
-    let reply = r.request(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n");
-    assert_eq!(reply, text_reply("407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"upstream\"\r\n", BAD_PASSWORD));
+    // браузер, получив 407, спросил бы логин для 127.0.0.1, а введённое релей всё равно не читает
+    for request in [&b"CONNECT example.com:443 HTTP/1.1\r\n\r\n"[..], b"GET http://example.test/ HTTP/1.1\r\n\r\n"] {
+        assert_eq!(r.request(request), text_reply("502 Bad Gateway", "", BAD_PASSWORD));
+    }
+    // YWlyb3V0ZTp0b2s= — airoute:tok, так представляются проверки самой программы
+    let probe = r.request(b"CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: Basic YWlyb3V0ZTp0b2s=\r\n\r\n");
+    assert_eq!(probe, text_reply("407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"upstream\"\r\n", BAD_PASSWORD));
     eventually("строка журнала", || r.logs.lock().unwrap().iter().any(|l| l == &format!("CONNECT example.com:443: {BAD_PASSWORD}")));
     let s = r.stats.snapshot();
-    assert_eq!((s.log[0].error.as_deref(), s.log[0].via.as_str(), s.hosts[0].errors), (Some(BAD_PASSWORD), "", 1));
+    assert_eq!((s.log[0].error.as_deref(), s.log[0].via.as_str()), (Some(BAD_PASSWORD), ""));
 }
 
 #[test]
@@ -218,7 +223,7 @@ fn local_endpoints_return_exact_status_and_headers() {
     assert_eq!(r.request(b"POST /quit HTTP/1.1\r\nX-AIRoute-Token: bad\r\n\r\n"), forbidden);
     assert_eq!(r.request(b"POST /quit HTTP/1.1\r\n\r\n"), forbidden);
     assert_eq!(r.request(b"GET /other HTTP/1.1\r\n\r\n"), text_reply("404 Not Found", "", "AIRoute relay"));
-    assert_eq!(without_quit.request(b"POST /quit HTTP/1.1\r\nx-airoute-token: tok\r\n\r\n"), text_reply("502 Bad Gateway", "", "shutdown unavailable").replace("502 Bad Gateway", "503 Bad Gateway"));
+    assert_eq!(without_quit.request(b"POST /quit HTTP/1.1\r\nx-airoute-token: tok\r\n\r\n"), text_reply("503 Service Unavailable", "", "shutdown unavailable"));
     assert!(asked.try_recv().is_err());
     assert_eq!(r.request(b"POST /quit HTTP/1.1\r\nx-airoute-token: tok\r\n\r\n"), text_reply("200 OK", "", "bye"));
     asked.recv_timeout(Duration::from_secs(3)).unwrap();

@@ -38,11 +38,16 @@ fn snapshot_json_keeps_its_shape() {
 fn reset_clears_totals_hosts_log_but_not_active() {
     let s = Counters::default();
     let r0 = s.revision();
-    let guard = s.open();
+    let guard = s.open("open.example:443");
     s.record("x.test:1", "p", 1, 2, Duration::ZERO, None);
     s.reset();
     let snap = s.snapshot();
-    assert_eq!((snap.active, snap.total_up, snap.total_down, snap.hosts.len(), snap.log.len()), (1, 0, 0, 0, 0));
+    assert_eq!((snap.active, snap.total_up, snap.total_down, snap.log.len()), (1, 0, 0, 0));
+    // строка открытого соединения остаётся и считает дальше
+    let hosts = || s.snapshot().hosts.iter().map(|h| (h.host.clone(), h.up, h.down, h.conns)).collect::<Vec<_>>();
+    assert_eq!(hosts(), [("open.example".to_string(), 0, 0, 1)]);
+    guard.add(3, 4);
+    assert_eq!(hosts(), [("open.example".to_string(), 3, 4, 1)]);
     assert!(s.revision() > r0);
     let r1 = s.revision();
     assert_eq!(s.revision(), r1, "без изменений номер не растёт");
