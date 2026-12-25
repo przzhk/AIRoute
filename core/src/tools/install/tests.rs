@@ -237,6 +237,7 @@ async fn claude_is_downloaded_through_the_proxy_checked_installed_and_added_to_p
     let machine = Fake::new(CLAUDE_SIGNER, move |tick, run| {
         assert_eq!(run.args, ["install", "2.1.357"]);
         assert_eq!(std::fs::read(&run.program).unwrap(), EXE, "запускается ровно скачанный файл");
+        assert!(std::fs::OpenOptions::new().write(true).open(&run.program).is_err(), "после проверки подписи файл не подменить");
         for name in ["HTTPS_PROXY", "HTTP_PROXY"] {
             assert!(run.env.contains(&(name, proxy.clone())), "{name}");
         }

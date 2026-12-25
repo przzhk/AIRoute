@@ -40,7 +40,7 @@ pub fn run() {
         .manage(AppState::new(relay_host::find_singbox()))
         // Claude Code или Codex могли поставить без AIRoute, пока окно было в стороне
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::Focused(true) => commands::tools::on_focus(window.app_handle()),
+            tauri::WindowEvent::Focused(true) => commands::tools::check_programs(window.app_handle()),
             // вход на свой сервер вместе с паролем не переживает закрытое окно
             tauri::WindowEvent::CloseRequested { .. } if window.label() == "main" => commands::server::on_window_closed(),
             _ => {}
@@ -133,6 +133,8 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     let singbox = &app.state::<AppState>().singbox;
     singbox.set_log(Arc::new(log_message));
     singbox.cleanup_stale();
+    // до первого применения: потом уже не отличить настройки прежней версии от только что включённых
+    airoute_core::tools::stale::start(&c);
     // релей и системные настройки — в отдельном потоке и до окна: WebView2 создаётся секунду-две, а программам прокси нужен сразу
     relay_host::start_in_background(app.clone(), c.relay_port);
     window::watch_events(app);

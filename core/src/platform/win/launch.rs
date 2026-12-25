@@ -3,7 +3,7 @@
 use super::super::{KnownApp, APPS};
 use super::discover::{candidates, entries, launchable, local_app_data};
 use super::env::{expand_vars, flush_env_notify};
-use super::process::{image_path, kill, Snapshot};
+use super::process::{close, image_path, Snapshot};
 use super::util::{on_com_thread, wide};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -19,6 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Столько программа может закрываться сама, пока её не завершат.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// Консольная программа без своего окна.
 pub fn hide_console(command: &mut Command) {
@@ -116,15 +118,18 @@ fn known_app(id: &str) -> Result<&'static KnownApp, String> {
     APPS.iter().find(|a| a.id == id).ok_or_else(|| "Неизвестная программа".into())
 }
 
-/// Чем запускать заново: заглушка установщика надёжнее пути с номером версии, иначе exe закрытого процесса.
-fn relaunch_path(app: &KnownApp, pids: &[u32]) -> String {
-    if !app.stub.is_empty() {
-        let stub = expand_vars(app.stub);
-        if Path::new(&stub).is_file() {
-            return stub;
+/// Чем запускать заново, по одному на каждое имя exe (редактор Antigravity IDE живёт отдельно от самой программы):
+/// заглушка установщика надёжнее пути с номером версии, иначе exe закрытого процесса.
+fn relaunch_paths(stub: &str, images: impl Iterator<Item = String>) -> Vec<String> {
+    let name = |p: &str| p.rsplit('\\').next().unwrap_or_default().to_lowercase();
+    let stub = Some(expand_vars(stub)).filter(|s| Path::new(s).is_file());
+    let mut out: Vec<String> = vec![];
+    for image in images.filter(|p| !p.is_empty()) {
+        if out.iter().all(|taken| name(taken) != name(&image)) {
+            out.push(stub.clone().filter(|s| name(s) == name(&image)).unwrap_or(image));
         }
     }
-    pids.iter().map(|&pid| image_path(pid)).find(|p| !p.is_empty()).unwrap_or_default()
+    out
 }
 
 pub fn restart_app(id: &str) -> Result<String, String> {
@@ -133,13 +138,14 @@ pub fn restart_app(id: &str) -> Result<String, String> {
     if pids.is_empty() {
         return Ok(format!("{} не запущен. Откройте его — он сразу пойдёт через прокси.", app.name));
     }
-    let path = relaunch_path(app, &pids);
-    kill(&pids);
+    let paths = relaunch_paths(app.stub, pids.iter().map(|&pid| image_path(pid)));
+    close(&pids, CLOSE_WAIT);
     if Snapshot::take().runs(app) {
         return Err("Не удалось закрыть программу. Закройте её вручную и откройте снова.".into());
     }
     std::thread::sleep(Duration::from_millis(1200));
-    let direct = !path.is_empty() && !path.to_lowercase().contains("\\windowsapps\\") && spawn_detached(Path::new(&path));
+    let own = paths.iter().filter(|p| !p.to_lowercase().contains("\\windowsapps\\"));
+    let direct = own.fold(false, |started, path| spawn_detached(Path::new(path)) || started);
     if direct || start_menu_launch(app.start_names) {
         Ok(format!("{} перезапущен.", app.name))
     } else {
@@ -150,7 +156,7 @@ pub fn restart_app(id: &str) -> Result<String, String> {
 /// Закрывает программу так же, как перед перезапуском. Незапущенная — уже закрыта.
 pub fn close_app(id: &str) -> Result<(), String> {
     let app = known_app(id)?;
-    kill(&Snapshot::take().of(app));
+    close(&Snapshot::take().of(app), CLOSE_WAIT);
     if Snapshot::take().runs(app) {
         return Err(format!("Не удалось закрыть {}. Закройте её вручную.", app.name));
     }
@@ -164,7 +170,7 @@ pub fn launch_app(id: &str) -> Result<String, String> {
         return Ok(format!("{} уже запущен.", app.name));
     }
     let entries = entries();
-    let direct = candidates(app, std::iter::empty(), &local_app_data(), &entries).filter_map(|p| launchable(&p)).any(|exe| spawn_detached(&exe));
+    let direct = candidates(app, std::iter::empty(), &local_app_data(), &entries).filter_map(|p| launchable(app, &p)).any(|exe| spawn_detached(&exe));
     if direct || start_menu_launch(app.start_names) {
         Ok(format!("{} запускается.", app.name))
     } else {
@@ -193,6 +199,19 @@ mod tests {
         let both = ["Grok Build", "Cursor"];
         assert_eq!(pick_start_app(&renamed, &both).map(|a| a.name.as_str()), Some("Grok Build"));
         assert_eq!(pick_start_app(&renamed[..2], &both).map(|a| a.name.as_str()), Some("Cursor"));
+    }
+
+    #[test]
+    fn each_closed_program_of_one_switch_is_reopened() {
+        let d = tempfile::tempdir().unwrap();
+        let stub = d.path().join("Antigravity.exe");
+        std::fs::write(&stub, b"x").unwrap();
+        let stub = stub.to_str().unwrap();
+        let running = [r"C:\v2\Antigravity.exe", "", r"C:\v2\Antigravity.exe", r"C:\ide\Antigravity IDE.exe"];
+        let paths = relaunch_paths(stub, running.iter().map(|s| s.to_string()));
+        assert_eq!(paths, [stub, r"C:\ide\Antigravity IDE.exe"]);
+        // открыт только редактор: заглушка самой программы не подменяет его
+        assert_eq!(relaunch_paths(stub, [running[3].to_string()].into_iter()), [running[3]]);
     }
 
     /// Только чтение: печатает пункты «Пуска» и выбранные для известных программ, ничего не запуская.

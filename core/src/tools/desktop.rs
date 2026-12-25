@@ -6,11 +6,10 @@
 //! - Antigravity (NSIS) и Grok Build (Inno) ставятся для одного пользователя без прав, тихими ключами.
 
 use super::install::{
-    cancellable, client, download, file_error, get, get_bytes, powershell, proxy_env, room, signed_by, turn, wait, Cancel, Machine, Progress, Run, Setup,
-    Stage, Work, BAD_ANSWER, NOT_THERE,
+    cancellable, client, download, file_error, get, get_bytes, hold, powershell, proxy_env, room, signed_by, turn, wait, Cancel, Machine, Progress, Run,
+    Setup, Stage, Work, BAD_ANSWER, NOT_THERE,
 };
 use airoute_contract::{AppId, AppOffer, Way};
-use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -174,15 +173,6 @@ async fn fetch(program: &Program, setup: &Setup, work: &Path, progress: Progress
 fn link_on_page(page: &str, start: &str, end: &str) -> Option<String> {
     let links = page.match_indices(start).filter_map(|(at, _)| page[at..].split(['"', '\'', ' ', '<', '>', '\\', '\r', '\n']).next());
     links.into_iter().find(|link| link.ends_with(end)).map(str::to_string)
-}
-
-fn hold(file: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    // FILE_SHARE_READ: читать и запускать можно, писать, переименовывать и удалять — нет
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
-    options.open(file)
 }
 
 async fn run(program: &Program, setup: &Setup, machine: &dyn Machine, file: PathBuf, work: &Path, progress: Progress<'_>) -> Result<(), String> {

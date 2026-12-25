@@ -1,5 +1,6 @@
 //! Изменение настроек и приведение системы в соответствие с ними.
 
+use crate::commands::tools::notice_stale;
 use crate::diag::log_line;
 use crate::link_host::link;
 use crate::state::{apply_guard, load, AppState};
@@ -54,7 +55,9 @@ fn post_apply(app: &AppHandle, c: &Config) -> Applied {
     for m in &msgs {
         log_line(m);
     }
-    Applied { state: publish_state(app, c), msgs }
+    let state = publish_state(app, c);
+    notice_stale(app, c.system_pac, &state.stale);
+    Applied { state, msgs }
 }
 
 /// Изменить настройки (атомарно: прочитать, изменить, сохранить) и применить.
