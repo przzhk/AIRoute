@@ -29,7 +29,9 @@ const GUARD: &str = env!("CARGO_BIN_EXE_airoute-guard");
 
 /// Предохранители сторожа (только подставные программы, никаких настроек Windows) есть лишь в сборке с проверками.
 fn fenced() {
-    assert!(cfg!(debug_assertions), "только с CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true: без этого у сторожа нет предохранителей");
+    if cfg!(not(debug_assertions)) {
+        panic!("только с CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true: без этого у сторожа нет предохранителей");
+    }
 }
 
 /// Журнал сторожа, запущенного прямо из теста, — во временной папке, а не в настоящей %APPDATA%.
