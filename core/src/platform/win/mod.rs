@@ -22,7 +22,7 @@ pub use env::{expand_vars, get_user_env_opt, get_user_path, set_user_env_opt, se
 pub use icon::app_icon_png;
 pub use launch::{close_app, hide_console, launch_app, open_path, restart_app};
 pub use pac::{pac_active, set_system_pac, PacStore};
-pub use process::{running_apps, wait_copies, wait_own_copies};
+pub use process::{app_starts, process_starts, running_apps, wait_copies, wait_own_copies};
 pub use setup::{elevates_as_self, file_signer, free_space, kill_tree, run_elevated};
 pub use signals::{ai_running, watch_signals};
 pub use util::replace_file;

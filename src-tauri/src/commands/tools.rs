@@ -4,7 +4,7 @@ use crate::diag::log_line;
 use crate::options::apply_option;
 use crate::pipeline::{commit, reconcile};
 use crate::queue::in_settings;
-use crate::state::{load, lock, AppState};
+use crate::state::{load, lock, notify, AppState};
 use airoute_contract::{AppId, AppOffer, InstallProgress, Installable};
 use airoute_core::integrations;
 use airoute_core::link::LinkPhase;
@@ -15,6 +15,7 @@ use airoute_core::tools::install::{install, Cancel, Machine, Setup, Stage};
 use airoute_core::tools::{self, Places, Tool};
 use serde_json::Value;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -138,6 +139,27 @@ pub(crate) fn open_download_page(app: AppId) {
     platform::open_path(Path::new(desktop::program(app).page));
 }
 
+/// Одно напоминание на включение: открытые раньше программы до перезапуска идут мимо прокси.
+pub(crate) fn notice_stale(app: &AppHandle, on: bool, stale: &[AppId]) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if let Some(text) = stale_notice(&SAID, on, stale) {
+        notify(app, "AIRoute: перезапустите программы", &text);
+    }
+}
+
+fn stale_notice(said: &AtomicBool, on: bool, stale: &[AppId]) -> Option<String> {
+    if !on {
+        said.store(false, Ordering::SeqCst);
+    }
+    if !on || stale.is_empty() || said.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    // .env читает и codex, запущенный в терминале
+    let name = |&app: &AppId| if app == AppId::ChatGpt { "ChatGPT и codex в терминале" } else { tools::name(app.into()) };
+    let names = stale.iter().map(name).collect::<Vec<_>>().join(", ");
+    Some(format!("Открыты раньше, чем AIRoute их подключил: {names}. До перезапуска они идут напрямую."))
+}
+
 /// Что из программ и их папок сейчас есть на компьютере.
 type Present = [bool; 4];
 
@@ -210,6 +232,21 @@ mod tests {
         cancel_install(codex);
         drop((first, cancel, others));
         assert!(Installing::begin(codex).is_ok());
+    }
+
+    #[test]
+    fn a_restart_is_asked_once_per_switch_on() {
+        let said = AtomicBool::new(false);
+        let both = [AppId::ChatGpt, AppId::Antigravity];
+        assert_eq!(stale_notice(&said, true, &[]), None);
+        let text = stale_notice(&said, true, &both).unwrap();
+        assert!(text.contains("ChatGPT и codex в терминале, Antigravity"), "{text}");
+        assert_eq!(stale_notice(&said, true, &both), None);
+        // релей падал и поднялся: выключателя никто не трогал
+        assert_eq!(stale_notice(&said, true, &[]), None);
+        assert_eq!(stale_notice(&said, true, &both), None);
+        assert_eq!(stale_notice(&said, false, &[]), None);
+        assert!(stale_notice(&said, true, &both).is_some());
     }
 
     #[test]

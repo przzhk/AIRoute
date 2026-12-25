@@ -8,6 +8,7 @@
 pub mod computer;
 pub mod desktop;
 pub mod install;
+pub mod stale;
 
 use crate::config::home_dir;
 use crate::platform;

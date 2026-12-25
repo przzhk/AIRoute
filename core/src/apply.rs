@@ -63,7 +63,9 @@ impl System for Windows {
 pub fn apply_all(c: &Config, relay_ready: bool) -> Vec<String> {
     // одна рассылка об изменении переменных на всё применение
     let _batch = platform::env_batch();
-    apply_with(&mut Windows, c, relay_ready)
+    let msgs = apply_with(&mut Windows, c, relay_ready);
+    crate::tools::stale::note(c.relay_port);
+    msgs
 }
 
 fn apply_with(system: &mut impl System, c: &Config, relay_ready: bool) -> Vec<String> {

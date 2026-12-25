@@ -76,6 +76,15 @@ pub fn restart_app(_id: &str) -> Result<String, String> {
 pub fn running_apps() -> std::collections::HashSet<&'static str> {
     Default::default()
 }
+pub fn app_starts(_app: &super::KnownApp) -> Vec<i64> {
+    vec![]
+}
+pub fn process_starts(_wanted: impl Fn(&str) -> bool) -> Vec<i64> {
+    vec![]
+}
+pub fn package_registered(_id: &str) -> bool {
+    false
+}
 pub fn wait_own_copies(_wait: Duration) -> bool {
     true
 }

@@ -39,6 +39,8 @@ pub struct State {
     pub extra_domains: String,
     pub domains: Vec<String>,
     pub apps: Vec<AppView>,
+    /// Открытые раньше, чем до них дошли настройки прокси: идут напрямую, пока их не перезапустят.
+    pub stale: Vec<AppId>,
     pub country: String,
     pub ip: String,
     pub version: String,
@@ -322,6 +324,7 @@ pub(crate) mod tests {
             tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, codex_cli: ToolView::default() },
             servers: vec![],
             last_update_check: None,
+            stale: vec![],
         }
     }
 
@@ -355,6 +358,7 @@ pub(crate) mod tests {
             "ip": "1.2.3.4",
             "version": "2.5.0",
             "lastUpdateCheck": null,
+            "stale": [],
         });
         // отдельно: одному json! столько ключей не осилить
         v["link"] = json!({"phase": "reconnecting", "since": 5, "reason": "нет ответа", "nextTryAt": 9, "onBackup": false});

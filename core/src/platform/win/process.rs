@@ -1,6 +1,7 @@
 //! Процессы: какие программы запущены, где лежит их exe, как их закрыть.
 
 use super::super::{KnownApp, APPS};
+use super::freeze::creation_time;
 use super::util::from_wide;
 use std::collections::HashSet;
 use std::path::Path;
@@ -211,6 +212,24 @@ pub(super) fn close(pids: &[u32], wait: Duration) {
     end(&processes);
 }
 
+/// Когда запущены эти процессы (FILETIME).
+fn starts(pids: impl Iterator<Item = u32>) -> Vec<i64> {
+    // SAFETY: описатель закрывает Owned
+    let one = |pid| unsafe { creation_time(*Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?)) };
+    pids.filter_map(one).collect()
+}
+
+/// Когда запущены процессы программы.
+pub fn app_starts(app: &KnownApp) -> Vec<i64> {
+    starts(Snapshot::take().of(app).into_iter())
+}
+
+/// То же для своих (того же сеанса Windows) процессов, чьё имя файла подходит под `wanted`.
+pub fn process_starts(wanted: impl Fn(&str) -> bool) -> Vec<i64> {
+    let own = session_of(std::process::id());
+    starts(Snapshot::take().pids(wanted).into_iter().filter(|&pid| session_of(pid) == own))
+}
+
 /// Какие из известных программ сейчас запущены.
 pub fn running_apps() -> HashSet<&'static str> {
     let snapshot = Snapshot::take();
@@ -275,6 +294,22 @@ mod tests {
         let exe = dir.join(name);
         std::fs::copy(r"C:\Windows\System32\PING.EXE", &exe).unwrap();
         Command::new(exe).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn start_times_of_own_processes_are_known() {
+        const TIMED: &str = "airoute-test-start.exe";
+        let d = tempfile::tempdir().unwrap();
+        let mut first = run_copy(d.path(), TIMED);
+        std::thread::sleep(Duration::from_millis(50));
+        let mut second = run_copy(&d.path().join("b"), TIMED);
+        let mut starts = process_starts(|name| name.eq_ignore_ascii_case(TIMED));
+        for child in [&mut first, &mut second] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        starts.sort();
+        assert!(starts.len() == 2 && starts[0] < starts[1], "{starts:?}");
     }
 
     #[test]
