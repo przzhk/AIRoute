@@ -135,8 +135,8 @@ fn a_poisoned_lock_does_not_break_later_connections() {
     let _home = home();
     save(vec![entry("v", VLESS)]);
     let r = relay();
-    r.vless_ports.mark_failed("v");
-    let ports = r.vless_ports.clone();
+    r.singbox_ports.mark_failed("v");
+    let ports = r.singbox_ports.clone();
     let _ = std::thread::spawn(move || {
         let _g = ports.lock().unwrap();
         panic!("нарочно");
@@ -153,7 +153,7 @@ fn starting_vless_is_waited_for_instead_of_switching_to_a_backup() {
     let _home = home();
     save(vec![entry("v", VLESS), plain("backup", echo_upstream())]);
     let r = relay();
-    let (ports, socks) = (r.vless_ports.clone(), socks_upstream());
+    let (ports, socks) = (r.singbox_ports.clone(), socks_upstream());
     let started = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(700));
         ports.lock().unwrap().insert("v".into(), socks);
@@ -169,7 +169,7 @@ fn vless_that_failed_to_start_is_not_waited_for() {
     let _home = home();
     save(vec![entry("v", VLESS), plain("backup", echo_upstream())]);
     let r = relay();
-    r.vless_ports.mark_failed("v");
+    r.singbox_ports.mark_failed("v");
     let t = std::time::Instant::now();
     assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("VLESS ещё не запущен (sing-box не стартовал)"));
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());

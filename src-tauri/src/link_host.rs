@@ -52,7 +52,7 @@ pub(crate) fn link(app: &AppHandle) -> Option<Link> {
 
 impl Host for App {
     fn snapshot(&self) -> Option<Snapshot> {
-        let ports = self.0.state::<AppState>().vless_ports();
+        let ports = self.0.state::<AppState>().singbox_ports();
         load().map(|c| snapshot_of(&c, ports)).map_err(|e| log_line(&e)).ok()
     }
 

@@ -75,18 +75,18 @@ pub(super) async fn send(w: &mut (impl AsyncWrite + Unpin + ?Sized), data: &[u8]
 }
 
 /// Туннель через один прокси любого вида.
-pub async fn open_tunnel(p: &Proxy, vless_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, String> {
-    open(p, vless_ports, id, target, timeout).await.map_err(|e| e.to_string())
+pub async fn open_tunnel(p: &Proxy, singbox_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, String> {
+    open(p, singbox_ports, id, target, timeout).await.map_err(|e| e.to_string())
 }
 
-pub(super) async fn open(p: &Proxy, vless_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, TunnelError> {
+pub(super) async fn open(p: &Proxy, singbox_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, TunnelError> {
     let attempt = async {
         match p.kind() {
             Kind::Http | Kind::Https => http_connect(p, target).await,
             Kind::Socks5 => socks5(&p.host, p.port, &p.user, &p.pass, target).await,
             Kind::Vless => {
                 // vless ходит через локальный SOCKS своего sing-box
-                let port = lock(vless_ports).get(id).copied().ok_or("VLESS ещё не запущен (sing-box не стартовал)")?;
+                let port = lock(singbox_ports).get(id).copied().ok_or("VLESS ещё не запущен (sing-box не стартовал)")?;
                 socks5("127.0.0.1", port, "", "", target).await
             }
         }
@@ -124,8 +124,8 @@ tokio::task_local! {
 
 /// Туннель для пробы связи. Windows после отказа (порт закрыт) пробует ещё две секунды и только потом говорит о нём;
 /// пробе этого ждать нельзя.
-pub(crate) async fn probe_tunnel(p: &Proxy, vless_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, String> {
-    PROBE.scope((), open_tunnel(p, vless_ports, id, target, timeout)).await
+pub(crate) async fn probe_tunnel(p: &Proxy, singbox_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, String> {
+    PROBE.scope((), open_tunnel(p, singbox_ports, id, target, timeout)).await
 }
 
 async fn connect(host: &str, port: u16) -> std::io::Result<TcpStream> {

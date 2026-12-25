@@ -21,21 +21,21 @@ use std::time::{Duration, Instant};
 /// Порты готовых прокси vless (id -> порт) и отметки о тех, что не запустились.
 /// Если прокси нет ни там, ни там, его sing-box ещё запускается.
 #[derive(Default)]
-pub struct VlessPorts {
+pub struct SingboxPorts {
     ready: Mutex<HashMap<String, u16>>,
     failed: Mutex<HashSet<String>>,
 }
 
-pub type Ports = Arc<VlessPorts>;
+pub type Ports = Arc<SingboxPorts>;
 
-impl std::ops::Deref for VlessPorts {
+impl std::ops::Deref for SingboxPorts {
     type Target = Mutex<HashMap<String, u16>>;
     fn deref(&self) -> &Self::Target {
         &self.ready
     }
 }
 
-impl VlessPorts {
+impl SingboxPorts {
     pub fn mark_failed(&self, id: &str) {
         lock(&self.failed).insert(id.to_string());
     }

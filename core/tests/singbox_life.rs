@@ -183,7 +183,7 @@ fn failed_start_is_reported_to_the_relay() {
     for bin in [None, Some(d.path().join("нет такого файла.exe"))] {
         let r = Relay::new(0, Arc::new(|_| {}));
         let sb = SingBox::with_dir(bin, d.path().join("sb"));
-        sb.sync(std::slice::from_ref(&e), &r.vless_ports);
+        sb.sync(std::slice::from_ref(&e), &r.singbox_ports);
         let t = std::time::Instant::now();
         let error = tokio::runtime::Runtime::new().unwrap().block_on(r.tunnel("x.test:1")).err().unwrap();
         assert_eq!(error, "VLESS ещё не запущен (sing-box не стартовал)");

@@ -141,7 +141,7 @@ pub type Lines = Arc<Mutex<Vec<String>>>;
 pub struct Running {
     pub port: u16,
     pub stats: Arc<Counters>,
-    pub vless_ports: Ports,
+    pub singbox_ports: Ports,
     pub logs: Lines,
 }
 
@@ -160,12 +160,12 @@ pub fn relay_with(on_quit: Option<std::sync::mpsc::Sender<()>>) -> Running {
                 let q = Mutex::new(q);
                 r.on_quit = Some(Arc::new(move || q.lock().unwrap().send(()).unwrap()));
             }
-            tx.send((port, r.stats.clone(), r.vless_ports.clone())).unwrap();
+            tx.send((port, r.stats.clone(), r.singbox_ports.clone())).unwrap();
             r.serve(ln).await;
         });
     });
-    let (port, stats, vless_ports) = rx.recv().unwrap();
-    Running { port, stats, vless_ports, logs }
+    let (port, stats, singbox_ports) = rx.recv().unwrap();
+    Running { port, stats, singbox_ports, logs }
 }
 
 pub fn relay() -> Running {

@@ -281,7 +281,7 @@ fn vless_singbox() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     // Два реальных туннеля через один sing-box до и после замены релея.
     let replacement = Relay::new(0, Arc::new(|_| {}));
-    for current in [&ports, &replacement.vless_ports] {
+    for current in [&ports, &replacement.singbox_ports] {
         assert!(sb.sync(std::slice::from_ref(&entry), current).is_empty());
         assert_eq!(current.lock().unwrap().get(&entry.id), Some(&local));
         let body = rt.block_on(async {

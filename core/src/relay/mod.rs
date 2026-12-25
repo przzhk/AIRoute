@@ -59,7 +59,7 @@ pub struct Relay {
     pub on_quit: Option<Arc<dyn Fn() + Send + Sync>>,
     pub stats: Arc<crate::stats::Counters>,
     /// Локальные порты sing-box для прокси vless: id -> порт.
-    pub vless_ports: Ports,
+    pub singbox_ports: Ports,
     /// Пускать ли соединения с сервисами ИИ. Без связи заслонка всегда открыта.
     pub gate: Arc<Gate>,
 }
@@ -73,7 +73,7 @@ impl Relay {
             log,
             on_quit: None,
             stats: Default::default(),
-            vless_ports: Default::default(),
+            singbox_ports: Default::default(),
             gate: Default::default(),
         }
     }
@@ -91,9 +91,9 @@ impl Relay {
         // Переходит связь, спросив страну через сам запасной.
         let started = Instant::now();
         if e.proxy.kind() == Kind::Vless {
-            self.vless_started(&e.id).await;
+            self.singbox_started(&e.id).await;
         }
-        match upstream::open(&e.proxy, &self.vless_ports, &e.id, target, PRIMARY_WAIT.saturating_sub(started.elapsed())).await {
+        match upstream::open(&e.proxy, &self.singbox_ports, &e.id, target, PRIMARY_WAIT.saturating_sub(started.elapsed())).await {
             Ok(s) => Ok((s, e.clone())),
             Err(err) => {
                 self.gate.report(Report::Failure);
@@ -103,9 +103,9 @@ impl Relay {
     }
 
     /// Ждёт, пока sing-box этого прокси запустится или откажет. Запуск — не сбой.
-    async fn vless_started(&self, id: &str) {
+    async fn singbox_started(&self, id: &str) {
         let started = Instant::now();
-        while self.vless_ports.starting(id) && started.elapsed() < PRIMARY_WAIT {
+        while self.singbox_ports.starting(id) && started.elapsed() < PRIMARY_WAIT {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }

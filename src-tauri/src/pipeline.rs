@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager};
 
 pub(crate) fn sync_singbox(app: &AppHandle, c: &Config) -> Vec<String> {
     let st = app.state::<AppState>();
-    match st.vless_ports() {
+    match st.singbox_ports() {
         Some(ports) => st.singbox.sync(&c.proxies, &ports),
         None => vec![],
     }

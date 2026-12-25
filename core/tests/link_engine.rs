@@ -253,7 +253,7 @@ fn start(proxies: &[&Proxy], timing: Timing) -> World {
     let relay = listener.local_addr().unwrap().port();
     let mut server = Relay::new(relay, Arc::new(|_| {}));
     server.gate = link.gate();
-    server.vless_ports = window.ports.clone();
+    server.singbox_ports = window.ports.clone();
     runtime.spawn(server.serve(listener));
     link.refresh();
     runtime.spawn(link.clone().run());

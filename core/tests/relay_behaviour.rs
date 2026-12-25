@@ -341,7 +341,7 @@ fn vless_goes_through_the_local_socks_port_without_a_password() {
     let link = "vless://bf000d23-0752-40b4-affe-68f7707a9661@vpn.example.com:443?security=tls#v";
     save(vec![entry("v", link)]);
     let r = relay();
-    r.vless_ports.lock().unwrap().insert("v".into(), socks);
+    r.singbox_ports.lock().unwrap().insert("v".into(), socks);
     let (mut c, head) = r.connect("x.test:1");
     assert_eq!(head, OK_200);
     c.write_all(b"through").unwrap();

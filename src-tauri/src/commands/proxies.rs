@@ -123,7 +123,7 @@ pub(crate) async fn move_proxy(app: AppHandle, id: String, up: bool) -> Result<A
 pub(crate) async fn ping_proxy(app: AppHandle, id: String) -> Result<u64, String> {
     let c = load()?;
     let e = c.proxies.iter().find(|e| e.id == id).ok_or("прокси не найден")?.clone();
-    let ports = app.state::<AppState>().vless_ports().ok_or("релей не запущен")?;
+    let ports = app.state::<AppState>().singbox_ports().ok_or("релей не запущен")?;
     let t = std::time::Instant::now();
     let _s = airoute_core::relay::open_tunnel(&e.proxy, &ports, &e.id, "api.anthropic.com:443", Duration::from_secs(10)).await?;
     Ok(t.elapsed().as_millis() as u64)
