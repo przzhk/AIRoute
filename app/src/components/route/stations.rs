@@ -139,6 +139,7 @@ mod tests {
             failover: true,
             relay_port: 17890,
             relay_error: String::new(),
+            apply_errors: vec![],
             on: true,
             on_since: 0,
             antigravity: false,

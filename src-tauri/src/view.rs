@@ -43,6 +43,7 @@ fn build_state(c: &Config, f: StateFacts, on_since: impl FnOnce(bool) -> i64) ->
         failover: c.failover,
         relay_port: c.relay_port,
         relay_error: relay_error(&f.relay, c.system_pac, f.pac),
+        apply_errors: vec![],
         on,
         revision: f.revision,
         antigravity: c.antigravity,
@@ -170,7 +171,8 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> State {
         tools: tools_view(c),
         last_update_check: updater::last_check(),
     };
-    build_state(c, facts, track_on)
+    let apply_errors = lock(&st.apply_errors).clone();
+    State { apply_errors, ..build_state(c, facts, track_on) }
 }
 
 /// Отдать свежее состояние окну и трею. Только под apply_guard.
@@ -255,6 +257,7 @@ mod tests {
             "failover": true,
             "relayPort": 18765,
             "relayError": "",
+            "applyErrors": [],
             "on": true,
             "revision": 7,
             "antigravity": false,
