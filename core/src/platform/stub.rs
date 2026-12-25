@@ -14,6 +14,19 @@ fn with_env<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
 pub fn pac_active(port: u16) -> bool {
     *PAC.lock().unwrap() == format!("http://127.0.0.1:{port}/proxy.pac")
 }
+pub fn pac_announced(port: u16) -> bool {
+    pac_active(port)
+}
+pub fn pac_leftover(_port: u16) -> bool {
+    false
+}
+pub fn pac_displaced() -> bool {
+    false
+}
+pub fn pac_pick_up(_port: u16) -> Result<bool, String> {
+    Ok(false)
+}
+pub fn watch_proxy_settings(_on_change: impl Fn() + Send + 'static) {}
 pub fn try_protect(s: &str) -> Result<String, String> {
     Ok(s.to_string())
 }

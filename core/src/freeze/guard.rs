@@ -172,7 +172,7 @@ fn test_home() -> Option<std::path::PathBuf> {
 fn points_here(port: u16) -> bool {
     match test_home() {
         Some(home) => home.join("announced").exists(),
-        None => platform::pac_active(port),
+        None => platform::pac_announced(port),
     }
 }
 

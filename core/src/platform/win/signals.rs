@@ -77,6 +77,7 @@ fn changed() {
         }
         *last = now;
     }
+    super::watch::network_changed();
     tell(Signal::Network { up });
 }
 
