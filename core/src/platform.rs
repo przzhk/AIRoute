@@ -48,7 +48,8 @@ pub const APPS: &[KnownApp] = &[
     // С июля 2026 ChatGPT и Codex — одно приложение «ChatGPT» (пакет OpenAI.Codex, процесс ChatGPT.exe).
     // Старая отдельная версия называется «ChatGPT Classic» (пакет OpenAI.ChatGPT-Desktop).
     KnownApp { id: "chatgpt", name: "ChatGPT", exes: &["ChatGPT.exe", "ChatGPT Classic.exe", "Codex.exe"], cli_namesake: true, stub: "", start_names: &["ChatGPT"], appx: &["OpenAI.Codex", "OpenAI.ChatGPT"] },
-    KnownApp { id: "antigravity", name: "Antigravity", exes: &["Antigravity.exe"], cli_namesake: false, stub: r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe", start_names: &["Antigravity"], appx: &["Antigravity"] },
+    // редактор Antigravity IDE ставится в свою папку со своим exe, переключатель у них общий
+    KnownApp { id: "antigravity", name: "Antigravity", exes: &["Antigravity.exe", "Antigravity IDE.exe"], cli_namesake: false, stub: r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe", start_names: &["Antigravity"], appx: &["Antigravity"] },
     // Cursor с 30.11.2026 называется Grok Build. На диске всё по-старому (Cursor.exe, папка, запись об установке),
     // новое имя только в «Пуске». Пакета в Store у него нет.
     KnownApp { id: "cursor", name: "Grok Build", exes: &["Cursor.exe"], cli_namesake: false, stub: r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe", start_names: &["Grok Build", "Cursor"], appx: &[] },
