@@ -4,6 +4,7 @@ use crate::commands::diag::{stats_snapshot, STATS_WANTED};
 use crate::diag::log_line;
 use crate::link_host::link;
 use crate::pac_guard;
+use crate::pipeline::watch_system_proxy;
 use crate::relay_host::relay_lost;
 use crate::state::{load, lock, notify, AppState, RelayState};
 use crate::updater::{find_update, release_of};
@@ -21,6 +22,7 @@ use tokio::sync::Notify;
 pub(crate) fn start_background(app: &AppHandle) {
     let owner = app.clone();
     std::thread::spawn(move || watchdog(owner));
+    watch_system_proxy(app.clone());
     tauri::async_runtime::spawn(stats_loop(app.clone()));
     tauri::async_runtime::spawn(update_loop(app.clone()));
     tauri::async_runtime::spawn(autocheck_loop(app.clone()));
@@ -39,6 +41,7 @@ fn watchdog(app: AppHandle) {
             relay_lost(&app, port, "Локальный релей остановился".into());
         } else if relay_alive(port) {
             pac_guard::keep(port);
+            crate::commands::tools::check_programs(&app);
             let pac = platform::pac_active(port);
             if last_pac.replace(pac) != Some(pac) {
                 push_state(&app);

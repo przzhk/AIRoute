@@ -1,7 +1,8 @@
 //! Приводит систему в соответствие с настройками.
 //!
 //! Включает интеграции, только когда включён главный выключатель и локальный релей готов принимать соединения.
-//! Если релей не готов, все интеграции снимаются: система не должна указывать на неработающий порт.
+//! Если релей не готов, все интеграции снимаются: система не должна указывать на неработающий порт. Исключение —
+//! включённая защита: пока релей перезапускается, вызывающий передаёт ready = true, и подключение остаётся.
 //! Что ставить и что возвращать, решает учёт в owned.rs, поэтому чужие настройки не трогаются.
 
 use crate::config::Config;
@@ -63,7 +64,13 @@ impl System for Windows {
 pub fn apply_all(c: &Config, relay_ready: bool) -> Vec<String> {
     // одна рассылка об изменении переменных на всё применение
     let _batch = platform::env_batch();
-    let msgs = apply_with(&mut Windows, c, relay_ready);
+    // до шага PAC: после него по учёту уже не видно, что тот был потерян
+    let leftovers = match platform::pac_leftover(c.relay_port) {
+        true => i::adopt_leftovers(c.relay_port),
+        false => Ok(()),
+    };
+    let mut msgs = apply_with(&mut Windows, c, relay_ready);
+    msgs.extend(leftovers.err().map(|e| format!("Остатки прежних настроек: {e}")));
     crate::tools::stale::note(c.relay_port);
     msgs
 }
@@ -93,6 +100,7 @@ fn apply_with(system: &mut impl System, c: &Config, relay_ready: bool) -> Vec<St
 }
 
 /// Снимает системные правки на время, пока программа закрыта (настройки при этом помнятся).
+/// Пустой ответ — вернулось всё; иначе в нём названо, что вернуть не удалось и почему.
 pub fn suspend(c: &Config) -> Vec<String> {
     let msgs = apply_all(&effective(c, false), false);
     // после этого программа выходит, а программы должны узнать о возвращённых значениях

@@ -146,6 +146,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
         failover: true,
         relay_port: 17890,
         relay_error: if has("relay") { "Порт 17890 занят другой программой." } else { "" }.into(),
+        apply_errors: vec![],
         on: false,
         on_since: 0,
         antigravity: false,

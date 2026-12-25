@@ -100,11 +100,7 @@ fn listen(app: &AppHandle, preferred: u16) -> Result<u16, String> {
     if st.relay_state() != RelayState::Starting {
         return Err("Запуск отменён".into());
     }
-    Config::update(|c| {
-        c.relay_port = port;
-        Ok(())
-    })
-    .map_err(|e| format!("не удалось сохранить порт релея: {e}"))?;
+    save_port(app, port, preferred).map_err(|e| format!("не удалось сохранить порт релея: {e}"))?;
     let relay = new_relay(app, port);
     *lock(&st.relay) = Some(relay.clone());
     let notice = Ended(app.clone(), port);
@@ -113,6 +109,29 @@ fn listen(app: &AppHandle, preferred: u16) -> Result<u16, String> {
         relay.serve(listener).await;
     }));
     Ok(port)
+}
+
+/// Запоминает порт релея. Файл настроек, испорченный уже на ходу, чинится здесь же, как при запуске: иначе релей
+/// не поднимется, пока программу не перезапустят.
+fn save_port(app: &AppHandle, port: u16, preferred: u16) -> Result<(), String> {
+    let save = || {
+        Config::update(|c| {
+            c.relay_port = port;
+            Ok(())
+        })
+    };
+    let Err(e) = save() else { return Ok(()) };
+    if let Ok(Some(said)) = Config::recover() {
+        log_line(&said);
+        notify(app, "AIRoute: настройки восстановлены", &said);
+        return save().map(drop);
+    }
+    // порт тот же, что уже записан: релею незачем стоять из-за файла, который сейчас не пишется
+    if port == preferred {
+        log_line(&format!("порт релея не перезаписан: {e}"));
+        return Ok(());
+    }
+    Err(e)
 }
 
 /// Замечает конец слушателя сразу, а не на следующем обходе. Остановленный нарочно релей `relay_lost` пропускает:

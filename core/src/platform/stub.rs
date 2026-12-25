@@ -17,6 +17,19 @@ pub fn pac_active(port: u16) -> bool {
 pub fn keep_run_once(_needed: bool) -> Result<(), String> {
     Ok(())
 }
+pub fn pac_announced(port: u16) -> bool {
+    pac_active(port)
+}
+pub fn pac_leftover(_port: u16) -> bool {
+    false
+}
+pub fn pac_displaced() -> bool {
+    false
+}
+pub fn pac_pick_up(_port: u16) -> Result<bool, String> {
+    Ok(false)
+}
+pub fn watch_proxy_settings(_on_change: impl Fn() + Send + 'static) {}
 pub fn try_protect(s: &str) -> Result<String, String> {
     Ok(s.to_string())
 }

@@ -27,7 +27,8 @@ fn home() -> std::sync::MutexGuard<'static, ()> {
         };
     });
     let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = std::fs::remove_file(config_path());
+    // сам config.json, его копия и отложенные испорченные файлы прошлого теста
+    let _ = std::fs::remove_dir_all(config_path().parent().unwrap());
     g
 }
 
@@ -364,17 +365,112 @@ fn sanitized_profiles_sharing_endpoint_keep_identity_and_selection() {
     assert_eq!(same.proxies, c.proxies);
 }
 
+fn write_config(bytes: &[u8]) {
+    std::fs::create_dir_all(config_path().parent().unwrap()).unwrap();
+    std::fs::write(config_path(), bytes).unwrap();
+}
+
+/// Отложенные испорченные файлы настроек.
+fn set_aside() -> Vec<Vec<u8>> {
+    let dir = std::fs::read_dir(config_path().parent().unwrap()).unwrap();
+    dir.map(|f| f.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("config.broken-"))
+        .map(|p| std::fs::read(p).unwrap())
+        .collect()
+}
+
 #[cfg(windows)]
 #[test]
-fn failed_dpapi_read_cannot_erase_saved_password() {
+fn an_undecryptable_secret_marks_only_its_proxy() {
     let _g = home();
     let mut cfg = sample();
     cfg.proxies[0].proxy.pass = "dpapi:invalid!".into();
+    cfg.proxies[2].proxy.user = "dpapi:invalid!".into();
     let bytes = serde_json::to_vec(&cfg).unwrap();
-    std::fs::create_dir_all(config_path().parent().unwrap()).unwrap();
-    std::fs::write(config_path(), &bytes).unwrap();
-    assert!(Config::update(|c| { c.failover = false; Ok(()) }).is_err());
-    assert_eq!(std::fs::read(config_path()).unwrap(), bytes);
+    write_config(&bytes);
+    let c = Config::load().unwrap();
+    assert_eq!(c.proxies.iter().map(|e| e.proxy.incomplete()).collect::<Vec<_>>(), [true, false, true]);
+    assert_eq!(c.proxies[1].proxy.pass, "SOCKS-PW-UNIQUE");
+    // при запуске об этом говорят, а прежний файл с зашифрованным остаётся
+    let said = Config::recover().unwrap().expect("человеку есть что сказать");
+    assert!(said.contains("config.broken-"), "{said}");
+    Config::update(|c| { c.failover = false; Ok(()) }).unwrap();
+    assert_eq!(set_aside(), [bytes]);
+}
+
+#[test]
+fn a_broken_config_is_set_aside_and_the_last_good_copy_takes_its_place() {
+    let _g = home();
+    sample().save().unwrap();
+    let good = Config::load().unwrap();
+    write_config(b"{broken");
+    assert!(Config::load().is_err());
+    let said = Config::recover().unwrap().expect("человеку есть что сказать");
+    assert!(said.contains("из последней удачной копии"), "{said}");
+    assert_eq!(Config::load().unwrap(), good);
+    assert_eq!(set_aside(), [b"{broken".to_vec()]);
+    assert_eq!(Config::recover(), Ok(None), "повторный запуск уже в порядке");
+}
+
+#[test]
+fn a_broken_config_without_a_good_copy_starts_anew() {
+    let _g = home();
+    write_config(b"{broken");
+    let said = Config::recover().unwrap().expect("человеку есть что сказать");
+    assert!(said.contains("начаты заново"), "{said}");
+    Config::update(|c| { c.failover = false; Ok(()) }).unwrap();
+    assert!(!Config::load().unwrap().failover);
+    assert_eq!(set_aside(), [b"{broken".to_vec()]);
+}
+
+#[test]
+fn a_byte_order_mark_is_not_damage() {
+    let _g = home();
+    write_config("\u{feff}{\"failover\": false}".as_bytes());
+    assert_eq!(Config::recover(), Ok(None));
+    assert!(!Config::load().unwrap().failover);
+}
+
+/// Файл, который не читается (здесь на его месте папка), — не порча: его не трогают.
+#[test]
+fn an_unreadable_config_is_left_alone() {
+    let _g = home();
+    std::fs::create_dir_all(config_path()).unwrap();
+    assert!(Config::recover().unwrap_err().contains("не удалось прочитать"));
+    assert!(config_path().is_dir() && set_aside().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn secrets_of_link_proxies_are_not_stored_in_clear() {
+    let _g = home();
+    let mut c = sample();
+    c.proxies.push(entry("dddddddddddd", "hysteria2://HY2-AUTH-SECRET@10.0.0.4:443?sni=x.com#de"));
+    c.save().unwrap();
+    let text = std::fs::read_to_string(config_path()).unwrap();
+    for secret in [UUID, "HY2-AUTH-SECRET", "S3CRET-HTTP-PW-1", "SOCKS-PW-UNIQUE"] {
+        assert!(!text.contains(secret), "{secret} лежит открыто: {text}");
+    }
+    // логин обычного прокси — не секрет
+    assert!(text.contains("\"bob\""));
+    assert_eq!(Config::load().unwrap().proxies, c.proxies);
+    // прежние файлы с открытым UUID читаются и переписываются при следующем сохранении
+    write_config(&serde_json::to_vec(&c).unwrap());
+    assert_eq!(Config::load().unwrap().proxies, c.proxies);
+    Config::update(|c| { c.failover = false; Ok(()) }).unwrap();
+    assert!(!std::fs::read_to_string(config_path()).unwrap().contains(UUID));
+}
+
+#[cfg(windows)]
+#[test]
+fn importing_a_copy_of_config_json_keeps_the_passwords() {
+    let _g = home();
+    let mut c = sample();
+    c.proxycheck_key = "PROXYCHECK-KEY".into();
+    c.save().unwrap();
+    let imported = Config::parse_import(&std::fs::read(config_path()).unwrap()).unwrap();
+    assert_eq!(imported.proxies, c.proxies);
+    assert_eq!(imported.proxycheck_key, "PROXYCHECK-KEY");
 }
 
 #[test]

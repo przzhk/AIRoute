@@ -140,10 +140,12 @@ fn wants_window(args: &[String]) -> bool {
 /// Порядок запуска: релей, окно, трей, фоновые задачи. Строки «этап N» в startup.log показывают, где он остановился.
 fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     startup_log("этап 1: плагины созданы, читаю настройки");
-    let c = load().unwrap_or_else(|e| {
+    // испорченный файл заменяется здесь; если он просто не читается, выходим, не тронув ни его, ни настройки Windows
+    let (repaired, c) = Config::recover().and_then(|said| load().map(|c| (said, c))).unwrap_or_else(|e| {
         startup_log(&format!("настройки не читаются: {e}"));
-        error_box("AIRoute", &format!("{e}\n\nПрограмма откроется с настройками по умолчанию."));
-        Config::default()
+        error_box("AIRoute", &format!("{e}\n\nAIRoute ничего не меняла и сейчас закроется. Запустите её ещё раз чуть позже."));
+        // не app.exit: обычный выход вернул бы настройки Windows, а сервисы ИИ пошли бы напрямую
+        std::process::exit(1)
     });
     let singbox = &app.state::<AppState>().singbox;
     singbox.set_log(Arc::new(log_message));
@@ -152,6 +154,11 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     airoute_core::tools::stale::start(&c);
     // релей и системные настройки — в отдельном потоке и до окна: WebView2 создаётся секунду-две, а программам прокси нужен сразу
     relay_host::start_in_background(app.clone(), c.relay_port);
+    if let Some(said) = repaired {
+        startup_log(&said);
+        // окно сообщения не должно задерживать ни релей, ни трей
+        std::thread::spawn(move || error_box("AIRoute", &said));
+    }
     window::watch_events(app);
     // значок в трее — до окна: он появляется сразу, а WebView2 создаётся ощутимое время
     startup_log("этап 3: трей");

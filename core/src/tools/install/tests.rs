@@ -186,6 +186,7 @@ pub(crate) fn setup(root: &Path, proxy: &str) -> Setup {
         roaming: root.join("roaming"),
         program_files: root.join("pf"),
         codex_home: root.join("home").join(".codex"),
+        claude_home: root.join("home").join(".claude"),
         codex_install: None,
         path: vec![],
     };

@@ -128,7 +128,7 @@ fn terminal(t: &tools::Places, tool: Tool) -> (Masks, Masks) {
                 exe.add(packages, r"Anthropic.ClaudeCode_*\claude.exe");
                 exe.add(packages, r"Anthropic.ClaudeCode_*\claude.exe.old*");
             }
-            let old = t.home.join(".claude").join("local");
+            let old = t.claude_home.join("local");
             exe.add(&old, r"**\claude.exe");
             script.add(&old, r"**\@anthropic-ai\claude-code\cli.js");
             for (root, deep) in npm_roots(t, "claude") {
@@ -198,6 +198,7 @@ mod tests {
             roaming: root.join("roaming"),
             program_files: root.join("pf"),
             codex_home: root.join("home").join(".codex"),
+            claude_home: root.join("home").join(".claude"),
             codex_install: None,
             path: vec![root.join("prefix")],
         };

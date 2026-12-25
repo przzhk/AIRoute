@@ -210,7 +210,7 @@ fn present(p: &Places, chatgpt: bool) -> Present {
     [
         tools::find(Tool::ClaudeCode, p).is_some(),
         tools::find(Tool::CodexCli, p).is_some(),
-        p.home.join(".claude").is_dir(),
+        p.claude_home.is_dir(),
         p.codex_home.is_dir(),
         // приложению нужен .env ещё до первого запуска, а папки .codex тогда нет
         chatgpt,
@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn a_desktop_program_installed_meanwhile_is_noticed_without_focus() {
         let d = tempfile::tempdir().unwrap();
-        let p = Places { home: d.path().join("home"), roaming: d.path().join("roaming"), codex_home: d.path().join("codex"), ..Places::default() };
+        let p = Places { home: d.path().join("home"), roaming: d.path().join("roaming"), codex_home: d.path().join("codex"), claude_home: d.path().join("claude"), ..Places::default() };
         let seen = Mutex::new(None);
         assert!(changed(&seen, present(&p, false)));
         assert!(!changed(&seen, present(&p, false)));

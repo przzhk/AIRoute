@@ -26,6 +26,8 @@ pub struct Places {
     pub roaming: PathBuf,
     pub program_files: PathBuf,
     pub codex_home: PathBuf,
+    /// Папка настроек Claude Code: CLAUDE_CONFIG_DIR или ~/.claude.
+    pub claude_home: PathBuf,
     /// CODEX_INSTALL_DIR: другая папка для codex.exe у установщика OpenAI.
     pub codex_install: Option<PathBuf>,
     /// PATH из реестра и этого процесса: у значка в трее свой PATH устаревает сразу после установки.
@@ -42,6 +44,7 @@ impl Places {
             roaming: var("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming")),
             program_files: var("ProgramFiles").unwrap_or_else(|| PathBuf::from(r"C:\Program Files")),
             codex_home: crate::integrations::codex_home(),
+            claude_home: crate::integrations::claude_home(),
             codex_install: var("CODEX_INSTALL_DIR"),
             path: path_dirs(&lists),
             home,
@@ -108,7 +111,7 @@ fn candidates(tool: Tool, p: &Places) -> Vec<PathBuf> {
                 list.extend(subfolders(&root.join("Packages"), "Anthropic.ClaudeCode_").into_iter().map(|d| d.join("claude.exe")));
             }
             // прежняя установка npm в саму папку настроек
-            let old = p.home.join(".claude").join("local");
+            let old = p.claude_home.join("local");
             list.extend([old.join("claude.exe"), old.join("claude.cmd")]);
             ("claude", list)
         }
@@ -182,6 +185,7 @@ mod tests {
             roaming: root.join("roaming"),
             program_files: root.join("pf"),
             codex_home: root.join("home").join(".codex"),
+            claude_home: root.join("home").join(".claude"),
             codex_install: None,
             path: vec![root.join("onpath")],
         }

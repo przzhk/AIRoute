@@ -69,7 +69,10 @@ unsafe extern "system" fn on_power(_: *const c_void, kind: u32, _: *const c_void
 }
 
 fn changed() {
-    changed_in(&LAST, network, |up| tell(Signal::Network { up }));
+    changed_in(&LAST, network, |up| {
+        super::watch::network_changed();
+        tell(Signal::Network { up });
+    });
 }
 
 /// Извещения о маршрутах и адресах приходят своими потоками. Слепок, сравнение и сообщение идут под одним замком:
