@@ -10,6 +10,7 @@ mod link_events;
 mod native;
 mod pings;
 mod reputation;
+mod server;
 mod stale;
 mod toasts;
 mod update;
@@ -23,6 +24,7 @@ pub use link_events::LinkEvents;
 pub use native::Native;
 pub use pings::{Ping, Pings};
 pub use reputation::Reputations;
+pub use server::{Fields, Removal, Screen, ServerSetup, Work};
 pub use stale::Stale;
 pub use toasts::{ToastItem, ToastKind, Toasts};
 pub use update::Updates;
@@ -54,13 +56,14 @@ pub struct Store {
     pub pings: Pings,
     pub reputation: Reputations,
     pub stale: Stale,
+    pub server: ServerSetup,
 }
 
 impl Store {
     pub fn new() -> Store {
-        let toasts = Toasts::new();
+        let (app, toasts, pings) = (AppState::new(), Toasts::new(), Pings::new());
         let store = Store {
-            app: AppState::new(),
+            app,
             toasts,
             clock: Clock::new(),
             latency: RwSignal::new(vec![]),
@@ -70,9 +73,10 @@ impl Store {
             update: Updates::new(),
             native: Native::new(),
             countries: Countries::new(),
-            pings: Pings::new(),
+            pings,
             reputation: Reputations::new(toasts),
             stale: Stale::new(),
+            server: ServerSetup::new(app, toasts, pings),
         };
         store.app.watch();
         store.countries.watch(store.app);

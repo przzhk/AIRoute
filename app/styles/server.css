@@ -1,0 +1,55 @@
+/* Настройка своего сервера: вход, план и ход по той же линии, что у маршрута. */
+.srv{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.srv .pf-note{min-height:0}
+.srv .callout{align-items:flex-start;margin:0;overflow-wrap:anywhere}
+.srv .callout>.ico{margin-top:1px}
+.srv-actions .grow{flex:1}
+/* выбор способа в мастере — по своей ширине, а ряду кнопок пустой страницы хватает места на все четыре */
+.setup-slide form>.tabs{align-self:flex-start}
+.empty form>.btns{width:max-content}
+
+/* вход */
+.srv-login{grid-template-columns:minmax(0,184px) minmax(0,1fr)}
+.srv-secret{padding-right:6px}
+.srv-secret>.ib{width:32px;height:32px}
+.srv-secret>.clip{flex:1;min-width:0}
+.srv-what{line-height:20px;overflow-wrap:anywhere}
+.srv-more summary{display:inline-flex;align-items:center;gap:6px;min-height:32px;border-radius:8px;font-size:13px;font-weight:600;color:var(--text-2);list-style:none;cursor:pointer}
+.srv-more summary::-webkit-details-marker{display:none}
+.srv-more summary .ico{width:16px;height:16px}
+.srv-more[open] summary .ico{rotate:180deg}
+.srv-aside{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;padding-top:8px}
+.srv-aside .lbl{width:112px}
+.srv-aside .btn{height:44px}
+.srv-make{align-items:center}
+
+/* план */
+.srv-where{display:flex;align-items:center;gap:16px;min-width:0}
+.srv-where>div{min-width:0;overflow-wrap:anywhere}
+.srv-where strong{display:block;font-size:16px;line-height:22px;font-weight:600}
+.srv-where span{color:var(--text-2)}
+.srv-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 20px;line-height:20px}
+.srv-facts dt{color:var(--text-2)}
+.srv-facts dd{overflow-wrap:anywhere}
+.srv-notes{display:grid;gap:8px;list-style:none}
+.srv-notes li{display:flex;gap:10px;line-height:20px;overflow-wrap:anywhere}
+.srv-notes .ico{margin-top:2px;color:var(--warn-text)}
+.srv-print{font-size:12px;line-height:18px;color:var(--text-2);overflow-wrap:anywhere}
+.srv-print .mono{font-size:12px;user-select:text}
+
+/* ход: пройденный участок линии заливается */
+.trail{display:grid;list-style:none}
+.trail li{position:relative;display:grid;grid-template-columns:24px minmax(0,1fr);align-content:start;gap:0 14px;padding-bottom:18px;line-height:24px;color:var(--text-2)}
+.trail li:last-child{padding-bottom:0}
+.trail li>i{position:relative;z-index:1;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--raised)}
+.trail li:not(:last-child)::after{content:"";position:absolute;left:8px;top:22px;bottom:-2px;width:8px;background:var(--raised)}
+.trail li.done>i{background:var(--lime);color:var(--on-lime);box-shadow:0 0 0 1.5px var(--route-case)}
+.trail li.done::after{background:var(--lime);box-shadow:0 0 0 1.5px var(--route-case);animation:climb var(--t-route) var(--ease)}
+.trail li.cur{color:var(--text);font-weight:600}
+.trail li.cur>i{background:var(--on-lime);box-shadow:0 0 0 3px var(--lime),0 0 0 4.5px var(--route-case)}
+.trail .prog{grid-column:2;margin-top:8px}
+@keyframes climb{from{clip-path:inset(0 0 100% 0)}}
+
+/* идущая настройка на странице «Прокси» и на пустой главной */
+.srv-mark{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:50%;background:var(--raised)}
+.empty .srv-pending{width:min(560px,100%)}

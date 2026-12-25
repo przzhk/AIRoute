@@ -2,7 +2,8 @@
 
 use super::tauri::{args, call};
 use airoute_contract::{
-    AppId, AppOffer, Applied, CheckItem, Installable, LatencyPoint, LinkEvent, OptionName, ParsedProxy, RepPage, Reputation, RouteOf, State, Stats, UpdateInfo,
+    AppId, AppOffer, Applied, CheckItem, Installable, LatencyPoint, LinkEvent, OptionName, ParsedProxy, RepPage, Reputation, RouteOf,
+    ServerDone, ServerLogin, ServerReply, State, Stats, UpdateInfo,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -196,4 +197,34 @@ pub async fn events() -> Answer<Vec<LinkEvent>> {
 
 pub async fn route_of(address: String) -> Answer<RouteOf> {
     call("route_of", args([("address", address.into())])).await
+}
+
+/// Настройка своего сервера: войти и осмотреть. `trusted` — отпечаток, принятый после смены.
+pub async fn server_connect(login: ServerLogin, trusted: Option<String>) -> Answer<ServerReply> {
+    call("server_connect", args([("login", id(login)), ("trusted", id(trusted))])).await
+}
+
+pub async fn server_new_password(password: String) -> Answer<ServerReply> {
+    call("server_new_password", args([("password", password.into())])).await
+}
+
+pub async fn server_install() -> Answer<ServerDone> {
+    call("server_install", NONE).await
+}
+
+pub async fn server_check() -> Answer<ServerDone> {
+    call("server_check", NONE).await
+}
+
+pub async fn server_remove(server: String, login: ServerLogin, trusted: Option<String>) -> Answer<ServerReply> {
+    call("server_remove", args([("id", server.into()), ("login", id(login)), ("trusted", id(trusted))])).await
+}
+
+/// Стереть только запись о сервере.
+pub async fn server_forget(server: String) -> Answer<Applied> {
+    call("server_forget", args([("id", server.into())])).await
+}
+
+pub async fn server_cancel() -> Answer<Done> {
+    call("server_cancel", NONE).await
 }

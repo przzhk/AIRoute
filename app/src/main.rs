@@ -5,6 +5,7 @@ mod components;
 mod demo;
 mod ipc;
 mod kit;
+mod server;
 mod setup;
 mod store;
 mod views;

@@ -6,7 +6,7 @@ use leptos::html::Input;
 use leptos::prelude::*;
 
 /// Поле, в которое ввод переходит сразу, как оно появилось.
-fn focused() -> NodeRef<Input> {
+pub fn focused() -> NodeRef<Input> {
     let node = NodeRef::<Input>::new();
     Effect::new(move |_| {
         // после кадра: лист, в котором стоит поле, сначала берёт фокус себе
