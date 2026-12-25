@@ -68,6 +68,7 @@ fn build_state(c: &Config, f: StateFacts, on_since: impl FnOnce(bool) -> i64) ->
         link: f.link,
         guard: GuardView { protect: c.protect, freeze: c.freeze, released: f.released, frozen: f.frozen },
         tools: f.tools,
+        servers: vec![],
     }
 }
 

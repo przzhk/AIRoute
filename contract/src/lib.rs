@@ -4,11 +4,13 @@
 mod events;
 mod options;
 mod replies;
+mod server;
 mod state;
 
 pub use events::{EventKind, InstallProgress, LinkEvent, Release, Stage, UpdateProgress};
 pub use options::OptionName;
 pub use replies::{Applied, CheckItem, ConnLog, Decision, HostStat, LatencyPoint, ParsedProxy, RouteOf, Stats, Status, UpdateInfo};
+pub use server::{ServerAuth, ServerDone, ServerLogin, ServerPlan, ServerReply, ServerStep, ServerView};
 pub use state::{
     AppId, AppView, FrozenView, Group, GuardView, LinkPhase, LinkView, ProxyView, State, Theme, Tool, ToolView, ToolsView, MAX_CHECK_MIN,
 };

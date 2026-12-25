@@ -179,6 +179,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
             frozen: Vec::new(),
         },
         tools: ToolsView { claude_code: tool(Tool::ClaudeCode), codex_cli: tool(Tool::CodexCli) },
+        servers: vec![],
         last_update_check: Some(now - 42 * 60_000),
     };
     Scenario { state: with_phase(&base, if empty { LinkPhase::Off } else { phase }, now), installed, running }

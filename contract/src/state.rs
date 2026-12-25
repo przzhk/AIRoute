@@ -1,6 +1,6 @@
 //! Состояние программы: им живёт всё окно.
 
-use crate::OptionName;
+use crate::{OptionName, ServerView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -45,6 +45,7 @@ pub struct State {
     pub link: LinkView,
     pub guard: GuardView,
     pub tools: ToolsView,
+    pub servers: Vec<ServerView>,
     /// Когда в последний раз искали обновления, мс с 1970.
     pub last_update_check: Option<i64>,
 }
@@ -276,6 +277,7 @@ pub(crate) mod tests {
             link: LinkView { phase: LinkPhase::Reconnecting, since: 5, reason: "нет ответа".into(), next_try_at: Some(9), on_backup: false },
             guard: GuardView { protect: true, freeze: true, released: false, frozen: vec![FrozenView { id: AppId::Claude, name: "Claude".into(), processes: 3 }] },
             tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, codex_cli: ToolView::default() },
+            servers: vec![],
             last_update_check: None,
         }
     }
@@ -316,6 +318,7 @@ pub(crate) mod tests {
         v["guard"] = json!({"protect": true, "freeze": true, "released": false, "frozen": [{"id": "claude", "name": "Claude", "processes": 3}]});
         v["tools"] = json!({"claudeCode": {"installed": true, "connected": true, "running": false},
                 "codexCli": {"installed": false, "connected": false, "running": false}});
+        v["servers"] = json!([]);
         v
     }
 

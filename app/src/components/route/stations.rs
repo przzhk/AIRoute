@@ -167,6 +167,7 @@ mod tests {
             link: LinkView { phase: LinkPhase::Online, ..LinkView::default() },
             guard: GuardView { protect: true, freeze: true, released: false, frozen: vec![] },
             tools: ToolsView::default(),
+            servers: vec![],
             last_update_check: None,
         }
     }
