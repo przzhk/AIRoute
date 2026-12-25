@@ -55,9 +55,9 @@ impl Run {
         self.feed(Input::Geo { epoch, full: true, verdict, exits: vec![] })
     }
 
-    /// Второй ответ «можно» через пять секунд: после обрыва программы ждут именно его.
+    /// Второй ответ «можно» через полторы секунды: после обрыва программы ждут именно его.
     fn confirm(&mut self, country: &str) -> Vec<Do> {
-        self.now += 5_000;
+        self.now += 1_500;
         self.geo(Verdict::Allowed(country.into()))
     }
 
@@ -74,7 +74,8 @@ impl Run {
             let mut out = self.feed(Input::Tick { activity: Activity::Running, heard: None });
             if out.iter().any(|d| matches!(d, Do::Glance { .. })) {
                 out.retain(|d| !matches!(d, Do::Glance { .. }));
-                assert!(self.glance(exit("DE", "192.0.2.1")).is_empty());
+                let country = if self.m.phase() == LinkPhase::Blocked { "RU" } else { "DE" };
+                assert!(self.glance(exit(country, "192.0.2.1")).is_empty());
             }
             if !out.is_empty() {
                 return out;
@@ -282,7 +283,7 @@ fn a_blocked_country_shuts_and_freezes_until_the_exit_changes() {
     r.alive(Ok(()));
     let out = r.geo(Verdict::Allowed("DE".into()));
     assert!(out.is_empty(), "{out:?}");
-    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.wait()), (LinkPhase::Blocked, GateState::Shut, true, 5_000));
+    assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen(), r.wait()), (LinkPhase::Blocked, GateState::Shut, true, 1_500));
     assert!(r.next().iter().any(|d| matches!(d, Do::Geo { full: false, .. })));
     r.alive(Ok(()));
     let out = r.geo(Verdict::Allowed("DE".into()));
@@ -398,7 +399,7 @@ fn silence_after_a_loss_opens_and_thaws_nothing() {
     r.lose();
     r.next();
     r.alive(Ok(()));
-    for wait in [5_000, 5_000, 30_000] {
+    for wait in [1_500, 1_500, 1_500, 1_500, 1_500, 30_000] {
         r.geo(Verdict::Silent);
         assert_eq!((r.m.phase(), r.m.gate(), r.m.frozen()), (LinkPhase::Checking, GateState::Hold, true));
         assert!(r.m.view().reason.contains("не называют страну"), "{}", r.m.view().reason);
@@ -432,7 +433,7 @@ fn a_rotating_exit_needs_five_answers_and_is_told_once() {
     assert!(answer(&mut r, "192.0.2.3").is_empty());
     r.geo(Verdict::Blocked("RU".into()));
     for sample in 1..=5 {
-        r.now += 5_000;
+        r.now += 1_500;
         assert_eq!(r.m.phase(), LinkPhase::Blocked, "ответ {sample}");
         answer(&mut r, "192.0.2.4");
     }
@@ -909,6 +910,36 @@ fn a_new_exit_address_at_a_glance_asks_the_services() {
     let out = r.glance(exit("DE", "192.0.2.2"));
     assert!(matches!(out[..], [Do::Unprove, Do::Geo { full: true, .. }]), "{out:?}");
     assert_eq!(r.m.gate(), GateState::Open, "страна прежняя: ждут только новые соединения, и своего ответа");
+}
+
+/// Программы заморожены, пока страна не подойдёт: её появление видно по взгляду, а не к сроку вопроса.
+#[test]
+fn a_fitting_exit_at_a_glance_asks_the_services_at_once() {
+    let mut r = Run::online(setup());
+    r.geo(Verdict::Blocked("RU".into()));
+    let began = r.now;
+    let look = |r: &mut Run, seen: Seen| {
+        loop {
+            r.now = r.m.deadline().expect("есть срок");
+            let out = r.feed(Input::Tick { activity: Activity::Running, heard: None });
+            if out.iter().any(|d| matches!(d, Do::Glance { .. })) {
+                break;
+            }
+            r.alive(Ok(()));
+            r.geo(Verdict::Blocked("RU".into()));
+        }
+        r.glance(seen);
+        r.m.deadline() == Some(r.now)
+    };
+    assert!(!look(&mut r, exit("RU", "198.51.100.9")));
+    assert!(look(&mut r, exit("DE", "192.0.2.1")), "выход сменился: спросить сейчас");
+    assert!(r.now - began <= 4_000, "{}", r.now - began);
+    // службы не согласны: о том же выходе их больше не торопят
+    r.next();
+    r.alive(Ok(()));
+    r.geo(Verdict::Blocked("RU".into()));
+    assert!(!look(&mut r, exit("DE", "192.0.2.1")));
+    assert!(look(&mut r, exit("DE", "192.0.2.2")));
 }
 
 /// Вопрос, заданный до смены выхода, о новом ничего не говорит.

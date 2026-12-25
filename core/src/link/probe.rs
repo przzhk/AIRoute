@@ -360,7 +360,7 @@ pub async fn alive(way: &Way, targets: &Targets, kept: Option<&Kept>, hunting: b
 
 /// Пробы одна за другой, не дожидаясь прежних; первая удачная заканчивает всё.
 async fn race<F: Future<Output = Result<Reply, Refusal>>>(probe: impl Fn(usize) -> F, patience: Patience, doubt: impl FnOnce(), heard: impl Fn(Instant) -> bool) -> Result<Reply, Refusal> {
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let deadline = started + patience.limit;
     let (mut doubt, mut why, mut refused) = (Some(doubt), None, 0);
     let mut asking = vec![Box::pin(probe(0))];
@@ -368,9 +368,9 @@ async fn race<F: Future<Output = Result<Reply, Refusal>>>(probe: impl Fn(usize) 
     loop {
         let answer = tokio::select! {
             answer = first(&mut asking), if !asking.is_empty() => Some(answer),
-            () = tokio::time::sleep_until(next.min(deadline).into()) => None,
+            () = tokio::time::sleep_until(next.min(deadline)) => None,
         };
-        let now = Instant::now();
+        let now = tokio::time::Instant::now();
         match answer {
             Some(Ok(reply)) => return Ok(reply),
             Some(Err(e)) => {
@@ -387,7 +387,7 @@ async fn race<F: Future<Output = Result<Reply, Refusal>>>(probe: impl Fn(usize) 
             }
             None if now >= deadline => break,
             // программы прямо сейчас что-то получают: задумалась проба, а не прокси
-            None if refused == 0 && heard(started) => next = now + patience.late,
+            None if refused == 0 && heard(started.into_std()) => next = now + patience.late,
             None => {
                 asking.push(Box::pin(probe(asked)));
                 asked += 1;
@@ -400,7 +400,7 @@ async fn race<F: Future<Output = Result<Reply, Refusal>>>(probe: impl Fn(usize) 
             }
         }
     }
-    if refused == 0 && heard(started) {
+    if refused == 0 && heard(started.into_std()) {
         return Ok(Reply::Heard);
     }
     Err(why.unwrap_or_else(|| "Прокси не ответил вовремя".into()))
@@ -629,7 +629,7 @@ mod tests {
 
     /// Пробы с заданными ответами: через сколько мс и что. Возвращает итог, сколько раз засомневались и сколько мс это заняло.
     async fn run(answers: &[(u64, Result<u64, bool>)], patience: Patience, heard: bool) -> (Result<u64, String>, u32, u64) {
-        let (doubts, started) = (std::cell::Cell::new(0), Instant::now());
+        let (doubts, started) = (std::cell::Cell::new(0), tokio::time::Instant::now());
         let probe = |i: usize| {
             let (ms, answer) = answers[i.min(answers.len() - 1)];
             async move {
@@ -647,7 +647,7 @@ mod tests {
         Patience { late: ms(late), late_open: ms(late), again: ms(again), limit: ms(limit), forgive: ms(forgive) }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_second_probe_saves_a_silent_or_refused_first_one() {
         const NEVER: u64 = 60_000;
         let p = patience(50, 100, 1_000, 0);
@@ -669,7 +669,7 @@ mod tests {
         assert!(id.is_err() && (300..450).contains(&took), "общее молчание — до срока: {took}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_hunt_keeps_trying_until_the_proxy_is_back() {
         // порт закрыт, прокси поднимается к пятой попытке
         let refused = (0, Err(false));
@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(count.get(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn data_of_real_connections_answers_for_a_slow_probe() {
         let (id, doubts, _) = run(&[(60_000, Ok(1))], patience(50, 50, 200, 0), true).await;
         assert_eq!((id, doubts), (Ok(0), 0));

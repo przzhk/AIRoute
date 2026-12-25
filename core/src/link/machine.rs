@@ -23,6 +23,8 @@ pub struct Timing {
     pub glance: i64,
     pub glance_running: i64,
     pub glance_idle: i64,
+    /// То же в запрещённой стране (программы заморожены и ждут): первую минуту, до десяти минут и дальше.
+    pub glance_blocked: [i64; 3],
     /// Проверка страны там, где взгляд невозможен: пока к сервисам ИИ ходят, и пока программы лишь запущены. Без них по
     /// расписанию не спрашивают: только по событиям.
     pub geo_active: i64,
@@ -57,10 +59,11 @@ impl Default for Timing {
             glance: 5_000,
             glance_running: 30_000,
             glance_idle: 120_000,
+            glance_blocked: [2_000, 5_000, 30_000],
             geo_active: 20_000,
             geo_quiet: 300_000,
             geo_unknown: 30_000,
-            confirm: 5_000,
+            confirm: 1_500,
             settle: 500,
             home: 30_000,
             home_rarely: 300_000,
@@ -201,6 +204,8 @@ const SAME_WAKE: i64 = 10_000;
 const HUNT_NONSTOP: i64 = 1_500;
 /// Пробы мёртвого прокси идут часто, а поиск запасного — это опрос через каждый из них: не чаще.
 const BACKUPS_AGAIN: i64 = 5_000;
+/// Сколько раз подряд быстро переспрашивать промолчавшие службы.
+const CONFIRM_SOON: u32 = 6;
 /// Сколько ответов «можно» нужно после запрещённой страны.
 const CONFIRMATIONS: u32 = 2;
 /// У прокси с меняющимся выходом каждый ответ — лишь выборка.
@@ -278,8 +283,8 @@ pub struct Machine {
     geo_stale: bool,
     glance_busy: bool,
     next_glance: i64,
-    /// Адрес выхода, увиденный прошлым взглядом.
-    glanced: String,
+    /// Страна и адрес выхода, увиденные прошлым взглядом.
+    glanced: (String, String),
     next_home: i64,
     home_streak: u32,
     home_first: i64,
@@ -404,7 +409,13 @@ impl Machine {
                 waiting(self.home_busy || self.setup.home.is_none(), Some(self.next_home)),
             ],
             Starting | Checking => [waiting(self.live_busy, self.next_live), waiting(self.geo_busy, self.geo_at), None, None],
-            Reconnecting | Offline | Blocked => [waiting(self.live_busy || self.geo_busy, self.next_try_at), None, None, None],
+            Reconnecting | Offline => [waiting(self.live_busy, self.next_try_at), None, None, None],
+            Blocked => [
+                waiting(self.live_busy || self.geo_busy, self.next_try_at),
+                waiting(self.glance_busy || self.geo_busy || self.blind(), Some(self.next_glance)),
+                None,
+                None,
+            ],
             Off => [None; 4],
         };
         times.into_iter().flatten().min()
@@ -434,9 +445,11 @@ impl Machine {
             Input::Doubt { epoch } if epoch == self.epoch => self.doubt = self.phase == LinkPhase::Online,
             Input::Glance { epoch, seen } if epoch == self.epoch => {
                 self.glance_busy = false;
-                self.next_glance = now + self.glance_pace();
-                if self.phase == LinkPhase::Online {
-                    self.glanced(now, seen, &mut out);
+                self.next_glance = now + self.glance_pace(now);
+                match self.phase {
+                    LinkPhase::Online => self.glanced(now, seen, &mut out),
+                    LinkPhase::Blocked => self.glanced_blocked(now, seen),
+                    _ => {}
                 }
             }
             Input::Geo { epoch, full, verdict, exits } if epoch == self.epoch => {
@@ -530,7 +543,7 @@ impl Machine {
                 // программы появились: не ждать конца редкой паузы
                 let soon = now + self.pace();
                 self.next_live = self.next_live.map(|at| at.min(soon));
-                self.next_glance = self.next_glance.min(now + self.glance_pace());
+                self.next_glance = self.next_glance.min(now + self.glance_pace(now));
                 self.due(now, &mut out);
             }
         }
@@ -568,7 +581,7 @@ impl Machine {
         self.silent = false;
         self.doubt = false;
         self.alarm = None;
-        self.glanced.clear();
+        self.glanced = Default::default();
         self.settling = false;
         self.samples = 0;
         self.unanswered = 0;
@@ -595,7 +608,15 @@ impl Machine {
         }
     }
 
-    fn glance_pace(&self) -> i64 {
+    fn glance_pace(&self, now: i64) -> i64 {
+        if self.phase == LinkPhase::Blocked {
+            let [soon, later, seldom] = self.timing.glance_blocked;
+            return match now - self.since {
+                ..60_000 => soon,
+                60_000..600_000 => later,
+                _ => seldom,
+            };
+        }
         match self.activity {
             Activity::Traffic => self.timing.glance,
             Activity::Running => self.timing.glance_running,
@@ -827,7 +848,7 @@ impl Machine {
             return;
         }
         self.unseen = 0;
-        let before = std::mem::replace(&mut self.glanced, ip.clone());
+        let (_, before) = std::mem::replace(&mut self.glanced, (country.clone(), ip.clone()));
         let moved = !before.is_empty() && before != ip && before.contains(':') == ip.contains(':');
         if is_blocked(&country) {
             self.alarm = Some(country);
@@ -840,12 +861,23 @@ impl Machine {
         self.geo(true, out);
     }
 
+    /// Выход стал другим и, похоже, годится: спросить службы сейчас, а не к сроку. О том же выходе — один раз.
+    fn glanced_blocked(&mut self, now: i64, seen: Seen) {
+        let Seen::Exit { country, ip } = seen else { return };
+        let fits = !is_blocked(&country);
+        let exit = (country, ip);
+        if fits && self.glanced != exit {
+            self.next_try_at = self.next_try_at.map(|at| at.min(now));
+        }
+        self.glanced = exit;
+    }
+
     fn geo_result(&mut self, now: i64, full: bool, verdict: Verdict, out: &mut Vec<Do>) {
         if self.phase == LinkPhase::Off {
             return;
         }
         self.last_geo = now;
-        self.next_glance = self.next_glance.max(now + self.glance_pace());
+        self.next_glance = self.next_glance.max(now + self.glance_pace(now));
         match verdict {
             Verdict::Allowed(country) => {
                 // службам верить больше, чем взгляду, а раз они расходятся, дальше спрашивать только их
@@ -925,7 +957,7 @@ impl Machine {
         if self.danger != Danger::None && self.phase != LinkPhase::Online {
             self.unanswered += 1;
             self.reason = "Прокси отвечает, но службы не называют страну выхода".into();
-            self.geo_at = Some(now + if self.unanswered < 3 { self.timing.confirm } else { self.timing.geo_unknown });
+            self.geo_at = Some(now + if self.unanswered < CONFIRM_SOON { self.timing.confirm } else { self.timing.geo_unknown });
             if self.unanswered > 1 {
                 self.try_backups(now, out);
             }
@@ -967,7 +999,7 @@ impl Machine {
         (self.woke, self.released, self.doubt) = (false, false, false);
         self.next_live = Some(now + self.pace());
         self.next_home = now;
-        self.next_glance = now + self.glance_pace();
+        self.next_glance = now + self.glance_pace(now);
         // поиск запасного больше не нужен
         self.searching = None;
         if std::mem::take(&mut self.broken) {
@@ -995,6 +1027,10 @@ impl Machine {
         self.attempt += 1;
         let reason = format!("Прокси выходит в стране {country}: Claude, ChatGPT и Google там не работают");
         self.enter(now, LinkPhase::Blocked, reason.clone());
+        if fresh {
+            self.glanced = Default::default();
+            self.next_glance = now + self.glance_pace(now);
+        }
         let step = (self.attempt as usize).clamp(1, self.timing.blocked.len()) - 1;
         self.next_try_at = Some(now + self.timing.blocked[step]);
         if fresh {
@@ -1121,6 +1157,10 @@ impl Machine {
                 }
             }
             Blocked => {
+                if now >= self.next_glance && !self.glance_busy && !self.blind() && !self.geo_busy {
+                    self.glance_busy = true;
+                    out.push(Do::Glance { epoch: self.epoch });
+                }
                 if due(self.next_try_at) && !self.geo_busy {
                     self.live(now, out);
                     self.geo(false, out);
