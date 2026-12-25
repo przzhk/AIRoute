@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,12 +43,23 @@ pub struct GuardClient {
     exe: PathBuf,
     /// С чем запускать программу заново после сбоя.
     restart: Vec<String>,
+    /// Порт релея: сторожу он нужен, когда настройки после сбоя не читаются. 0 — ещё не знаем.
+    port: AtomicU16,
     line: Mutex<Option<Line>>,
 }
 
 impl GuardClient {
     pub fn new(exe: PathBuf, restart: Vec<String>) -> GuardClient {
-        GuardClient { exe, restart, line: Mutex::new(None) }
+        GuardClient { exe, restart, port: AtomicU16::new(0), line: Mutex::new(None) }
+    }
+
+    /// Сторож узнаёт порт при запуске и со следующей просьбой `keep`.
+    pub fn set_port(&self, port: u16) {
+        self.port.store(port, Ordering::SeqCst);
+    }
+
+    fn ping(&self) -> Request {
+        Request::Ping { port: self.port.load(Ordering::SeqCst) }
     }
 
     fn connect(&self) -> Result<Line, String> {
@@ -82,7 +94,8 @@ impl GuardClient {
         });
         // запускающая копия выходит сразу
         let _ = launcher.wait();
-        requests.send(serde_json::to_string(&Request::Hello { restart: self.restart.clone() }).unwrap_or_default()).map_err(|e| e.to_string())?;
+        let greeting = Request::Hello { restart: self.restart.clone(), port: self.port.load(Ordering::SeqCst) };
+        requests.send(serde_json::to_string(&greeting).unwrap_or_default()).map_err(|e| e.to_string())?;
         let hello: Reply = replies.recv_timeout(START).ok().and_then(|l| serde_json::from_str(&l).ok()).ok_or("сторож не ответил")?;
         let process = Watched::open(hello.pid).ok_or("сторож не ответил")?;
         Ok(Line { requests, replies, process, pid: hello.pid })
@@ -116,7 +129,7 @@ impl GuardClient {
 
     /// Запускает сторожа, если он ещё не работает.
     pub fn keep(&self) -> Result<(), String> {
-        self.request(&Request::Ping, true).map(drop)
+        self.request(&self.ping(), true).map(drop)
     }
 
     pub fn freeze(&self, rules: Rules) -> Result<Reply, String> {
@@ -129,7 +142,7 @@ impl GuardClient {
     }
 
     pub fn frozen(&self) -> Vec<FrozenView> {
-        self.request(&Request::Ping, false).ok().flatten().map_or_else(Vec::new, |r| r.views())
+        self.request(&self.ping(), false).ok().flatten().map_or_else(Vec::new, |r| r.views())
     }
 
     /// Номер процесса работающего сторожа.

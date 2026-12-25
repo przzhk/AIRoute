@@ -167,7 +167,15 @@ fn silence_of_the_program_thaws() {
     assert!(!d.runs());
     std::thread::sleep(Duration::from_secs(8));
     assert!(!d.runs(), "8 секунд молчания — ещё держит");
-    eventually("сердцебиения нет — отпустил", Duration::from_secs(6), || d.runs());
+    // сторож релея тем временем спрашивает о своём каждые несколько секунд: это не сердцебиение связи
+    let mut asked = Instant::now();
+    eventually("сердцебиения нет — отпустил", Duration::from_secs(6), || {
+        if asked.elapsed() >= Duration::from_secs(1) {
+            guard.keep().unwrap();
+            asked = Instant::now();
+        }
+        d.runs()
+    });
     let after = started.elapsed();
     assert!(after > Duration::from_secs(9) && after < Duration::from_secs(13), "{after:?}");
     assert_eq!(freezer.freeze().len(), 1, "с новой просьбой замораживает снова");
@@ -241,6 +249,8 @@ fn app_body() {
     let images = vec![format!(r"{}\app\**", PathBuf::from(targets).display())];
     let rules = Rules { products: vec![Product { id: "claude".into(), name: "Claude".into(), images, ..Product::default() }], keep: vec![] };
     let freezer = WindowsFreezer::new(guard.clone(), move || rules.clone(), |_| {});
+    // настоящая программа называет сторожу порт релея
+    guard.set_port(std::fs::read_to_string(home.join("port")).unwrap().parse().unwrap());
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         let frozen = freezer.freeze();
@@ -397,6 +407,29 @@ fn while_windows_points_at_it_the_guard_serves_the_pac_and_refuses() {
     assert!(!host.home.join("restarted").exists(), "сняли нарочно: не запускаем");
     std::fs::remove_file(host.home.join("announced")).unwrap();
     assert!(host.guard_left(), "PAC больше не наш: сторож ушёл");
+}
+
+/// Обновление с защитой: программа прощается, не возвращая настроек, и порт сразу занимает сторож.
+#[test]
+fn a_program_that_says_goodbye_while_windows_points_at_it_is_stood_in_for() {
+    let mut host = Host::start(true);
+    std::fs::write(host.home.join("quit"), "").unwrap();
+    assert!(host.child.wait().unwrap().success());
+    eventually("сторож отдаёт PAC", Duration::from_secs(5), || guard_serves(host.port));
+    assert!(host.target.runs());
+    assert!(host.get("CONNECT claude.ai:443 HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 502 "));
+    assert!(!host.home.join("restarted").exists(), "попрощалась сама: не запускаем");
+    assert!(request_quit(host.port, "secret"), "новая копия забирает порт");
+    assert!(host.guard_left());
+}
+
+/// Настройки после сбоя могут не читаться: порт сторож знает со слов программы.
+#[test]
+fn a_damaged_config_does_not_leave_the_pac_unserved() {
+    let mut host = Host::start(true);
+    std::fs::write(host.home.join("AIRoute").join("config.json"), "{повреждён").unwrap();
+    host.end(1);
+    eventually("сторож отдаёт PAC", Duration::from_secs(5), || guard_serves(host.port));
 }
 
 #[test]
