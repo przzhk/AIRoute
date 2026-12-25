@@ -1,27 +1,14 @@
-//! Claude Code, Antigravity и .env Codex: прописываем им адрес релея. Здесь же уборка обёртки codex.cmd от версий до 2.5.
+//! Claude Code, Antigravity и .env Codex: прописываем им адрес релея. Здесь же уборка обёртки codex.cmd от версий до 2.5
+//! и остатков после потерянного учёта.
 
 use crate::config::{app_dir, home_dir, relay_url, NO_PROXY_LIST};
 use crate::dotenv::DotenvStore;
-use crate::owned::{Ledger, Store};
+use crate::owned::{write_foreign, Ledger, Store};
 use crate::platform;
 use crate::tools::{self, Tool};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-/// Один снимок файла до первой правки AIRoute (на случай ручного отката). Повторно не перезаписывается.
-fn backup_once(path: &Path, dir: &Path, prefix: &str) -> Result<(), String> {
-    let name = format!("{prefix}{}.before-airoute", path.file_name().unwrap_or_default().to_string_lossy());
-    let dst = dir.join(name);
-    if dst.exists() {
-        return Ok(());
-    }
-    match std::fs::read(path) {
-        Ok(b) => crate::owned::write_atomic(&dst, &b),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("не удалось прочитать {}: {e}", path.display())),
-    }
-}
 
 /// Убирает комментарии и висячие запятые (settings.json у VS Code и Antigravity — JSONC).
 pub fn strip_jsonc(src: &str) -> String {
@@ -120,10 +107,9 @@ fn pretty(m: &Map<String, Value>) -> Result<String, String> {
     Ok(serde_json::to_string_pretty(m).map_err(|e| e.to_string())? + "\n")
 }
 
-/// Текст с изменённым полем верхнего уровня и прежними комментариями и оформлением. m — каким должен стать объект.
-fn edited(path: &Path, text: &str, key: &str, v: Option<&str>, m: &Map<String, Value>) -> Result<String, String> {
-    let new = crate::jsonc::set_field(text, key, v).filter(|new| parse_obj(path, new, true).as_ref() == Ok(m));
-    new.ok_or_else(|| format!("не удалось изменить {key} в {} — поправьте файл вручную", path.display()))
+/// Остались одни скобки: ни полей, ни комментариев.
+fn nothing_left(body: &str) -> bool {
+    body.trim_start_matches('\u{feff}').split_whitespace().collect::<String>() == "{}"
 }
 
 /// Одно поле в JSON-файле настроек (на верхнем уровне или внутри объекта `parent`).
@@ -136,16 +122,44 @@ pub struct JsonFieldStore {
     pub backup_dir: PathBuf,
 }
 
-/// Остались одни скобки: ни полей, ни комментариев.
-fn nothing_left(body: &str) -> bool {
-    body.trim_start_matches('\u{feff}').split_whitespace().collect::<String>() == "{}"
+/// Пустой объект без переносов внутри; метка UTF-8 и конец строки остаются.
+fn collapsed(body: &str) -> String {
+    match (body.find('{'), body.rfind('}')) {
+        (Some(open), Some(close)) => format!("{}{{}}{}", &body[..open], &body[close + 1..]),
+        _ => body.to_string(),
+    }
 }
 
 impl JsonFieldStore {
-    /// Был ли файл таким пустым и до AIRoute: тогда его и вернуть таким.
-    fn was_empty_object(&self, prefix: &str) -> bool {
-        let name = format!("{prefix}{}.before-airoute", self.path.file_name().unwrap_or_default().to_string_lossy());
-        std::fs::read_to_string(self.backup_dir.join(name)).is_ok_and(|text| nothing_left(&text))
+    /// Метка «файл был пустым объектом и до AIRoute»: тогда его и вернуть таким, а не удалить. Копий чужих
+    /// настроек не держим (в них бывают ключи API), а копии прежних версий убираем.
+    fn empty_marker(&self) -> Result<PathBuf, String> {
+        // Claude Code — без приставки: его копии прежних версий лежат так
+        let prefix = match self.ns.as_str() {
+            "claude" => String::new(),
+            ns if ns.starts_with("claude@") => "moved-".into(),
+            ns => format!("{ns}-"),
+        };
+        let name = format!("{prefix}{}", self.path.file_name().unwrap_or_default().to_string_lossy());
+        let marker = self.backup_dir.join(format!("{name}.was-empty"));
+        let copy = self.backup_dir.join(format!("{name}.before-airoute"));
+        if let Ok(text) = std::fs::read(&copy) {
+            if nothing_left(&String::from_utf8_lossy(&text)) {
+                crate::owned::write_atomic(&marker, b"")?;
+            }
+            std::fs::remove_file(&copy).map_err(|e| format!("не удалось удалить {}: {e}", copy.display()))?;
+        }
+        Ok(marker)
+    }
+
+    /// Текст с изменённым полем и прежними комментариями и оформлением. m — каким должен стать объект.
+    fn edited(&self, text: &str, key: &str, v: Option<&str>, m: &Map<String, Value>) -> Result<String, String> {
+        let new = match &self.parent {
+            Some(p) => crate::jsonc::set_nested(text, p, key, v),
+            None => crate::jsonc::set_field(text, key, v),
+        };
+        let new = new.filter(|new| parse_obj(&self.path, new, self.jsonc).as_ref() == Ok(m));
+        new.ok_or_else(|| format!("не удалось изменить {key} в {} — поправьте файл вручную", self.path.display()))
     }
 }
 
@@ -196,22 +210,37 @@ impl Store for JsonFieldStore {
                 };
             }
         }
-        // Имя копии Claude Code не меняется: она уже лежит у пользователей. У остальных — с приставкой,
-        // иначе settings.json двух программ делят одно имя и вторая копия не делается.
-        let prefix = if self.ns == "claude" { String::new() } else { format!("{}-", self.ns) };
-        backup_once(&self.path, &self.backup_dir, &prefix)?;
-        let body = if self.jsonc && self.parent.is_none() && !is_blank(&text) { edited(&self.path, &text, key, v, &m)? } else { pretty(&m)? };
-        if v.is_none() && nothing_left(&body) && !self.was_empty_object(&prefix) && !self.path.is_symlink() {
+        let marker = self.empty_marker()?;
+        if v.is_some() {
+            if !self.path.exists() {
+                let _ = std::fs::remove_file(&marker);
+            } else if nothing_left(&text) {
+                crate::owned::write_atomic(&marker, b"")?;
+            }
+        }
+        let mut body = if is_blank(&text) { pretty(&m)? } else { self.edited(&text, key, v, &m)? };
+        let emptied = v.is_none() && nothing_left(&body);
+        if emptied {
+            // пустой объект человека возвращается одной парой скобок, а не с оставшимся от нас переносом
+            body = collapsed(&body);
+        }
+        if emptied && !marker.exists() && !self.path.is_symlink() {
             // файл завели мы, и кроме наших строк в нём ничего не было
             return match std::fs::remove_file(&self.path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
                 _ => Ok(()),
             };
         }
-        if holds(&self.path, body.as_bytes()) {
-            return Ok(());
+        if !holds(&self.path, body.as_bytes()) {
+            if let Some(dir) = self.path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("не удалось создать {}: {e}", dir.display()))?;
+            }
+            write_foreign(&self.path, body.as_bytes())?;
         }
-        crate::owned::write_atomic(&self.path, body.as_bytes())
+        if emptied {
+            let _ = std::fs::remove_file(&marker);
+        }
+        Ok(())
     }
     fn owns(&self, _key: &str, cur: Option<&str>, applied: &str) -> bool {
         let Some(cur) = cur else { return false };
@@ -240,32 +269,69 @@ fn sync_fields(s: &dyn Store, l: &Ledger, on: bool, fields: &[(&str, String)]) -
 
 // ---------- Claude Code ----------
 
-pub fn claude_settings_path() -> PathBuf {
-    home_dir().join(".claude").join("settings.json")
+/// Папка настроек программы: из переменной окружения (своей или пользователя), иначе `usual` в домашней папке.
+fn tool_home(variable: &str, usual: &str) -> PathBuf {
+    let own = std::env::var(variable).ok().filter(|v| !v.trim().is_empty());
+    let set = own.or_else(|| platform::get_user_env_opt(variable).ok().flatten().filter(|v| !v.trim().is_empty()));
+    home_from(set.as_deref().map(platform::expand_vars), &home_dir(), usual)
 }
 
-pub fn claude_store() -> JsonFieldStore {
+fn home_from(set: Option<String>, home: &Path, usual: &str) -> PathBuf {
+    set.map(PathBuf::from).unwrap_or_else(|| home.join(usual))
+}
+
+fn claude_home() -> PathBuf {
+    tool_home("CLAUDE_CONFIG_DIR", ".claude")
+}
+
+pub fn claude_settings_path() -> PathBuf {
+    claude_home().join("settings.json")
+}
+
+/// Учёт у каждой папки свой: запись о прежней нельзя принять за запись о новой. `usual` — ~/.claude.
+fn claude_store_in(folder: &Path, usual: &Path, backup_dir: &Path) -> JsonFieldStore {
+    let same = Path::new(&dir_key(&folder.to_string_lossy())) == Path::new(&dir_key(&usual.to_string_lossy()));
     JsonFieldStore {
-        ns: "claude".into(),
-        path: claude_settings_path(),
+        ns: if same { "claude".into() } else { format!("claude@{}", folder.display()) },
+        path: folder.join("settings.json"),
         jsonc: false,
         parent: Some("env".into()),
-        backup_dir: app_dir().join("backups"),
+        backup_dir: backup_dir.to_path_buf(),
     }
 }
 
+pub fn claude_store() -> JsonFieldStore {
+    claude_store_in(&claude_home(), &home_dir().join(".claude"), &app_dir().join("backups"))
+}
+
 pub fn set_claude_code(on: bool, port: u16) -> Result<(), String> {
-    let folder = home_dir().join(".claude");
-    connect_claude(&claude_store(), &Ledger::standard(), &folder, || tools::installed(Tool::ClaudeCode), on, port)
+    let (usual, backups) = (home_dir().join(".claude"), app_dir().join("backups"));
+    let installed = || tools::installed(Tool::ClaudeCode);
+    connect_claude(&claude_home(), &usual, &backups, &Ledger::standard(), installed, on, port)
+}
+
+/// Возвращает прежние значения во всех папках, откуда Claude Code переехал.
+fn release_moved_claude(current: &str, usual: &Path, backups: &Path, l: &Ledger, port: u16) -> Result<(), String> {
+    let mut old: Vec<String> = l.entries()?.iter().filter_map(|k| k.rsplit_once(':').map(|(ns, _)| ns.to_string()))
+        .filter(|ns| (ns == "claude" || ns.starts_with("claude@")) && ns != current).collect();
+    old.dedup();
+    let errors: Vec<String> = old.into_iter().filter_map(|ns| {
+        let folder = ns.strip_prefix("claude@").map_or_else(|| usual.to_path_buf(), PathBuf::from);
+        let store = JsonFieldStore { ns, ..claude_store_in(&folder, usual, backups) };
+        sync_claude(&store, l, false, port).err()
+    }).collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
 /// Подключать есть куда, когда стоит сама программа или есть её папка (ею пользуются и вкладка Code в Claude,
 /// и VS Code). Иначе в домашней папке ничего не заводим: появится программа — подключим при следующем применении.
-fn connect_claude(s: &dyn Store, l: &Ledger, folder: &Path, installed: impl FnOnce() -> bool, on: bool, port: u16) -> Result<(), String> {
+fn connect_claude(folder: &Path, usual: &Path, backups: &Path, l: &Ledger, installed: impl FnOnce() -> bool, on: bool, port: u16) -> Result<(), String> {
+    let store = claude_store_in(folder, usual, backups);
+    let moved = release_moved_claude(&store.ns, usual, backups, l, port);
     if on && !folder.is_dir() && !installed() {
-        return Ok(());
+        return moved;
     }
-    sync_claude(s, l, on, port)
+    moved.and(sync_claude(&store, l, on, port))
 }
 
 /// Стоит ли в настройках Claude Code адрес релея.
@@ -342,13 +408,7 @@ pub fn sync_env(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(), St
 
 /// Папка настроек Codex: CODEX_HOME из окружения пользователя или ~/.codex.
 pub fn codex_home() -> PathBuf {
-    let own = std::env::var("CODEX_HOME").ok().filter(|v| !v.trim().is_empty());
-    let set = own.or_else(|| platform::get_user_env_opt("CODEX_HOME").ok().flatten().filter(|v| !v.trim().is_empty()));
-    codex_home_from(set.as_deref().map(platform::expand_vars), &home_dir())
-}
-
-fn codex_home_from(set: Option<String>, home: &Path) -> PathBuf {
-    set.map(PathBuf::from).unwrap_or_else(|| home.join(".codex"))
+    tool_home("CODEX_HOME", ".codex")
 }
 
 pub fn codex_env_store() -> DotenvStore {
@@ -415,6 +475,42 @@ pub fn stop_codex_daemon() {
     if let Ok(mut child) = command.spawn() {
         std::thread::spawn(move || child.wait());
     }
+}
+
+// ---------- остатки после потерянного учёта ----------
+
+/// Учёт пропал, а Windows всё ещё указывает на наш PAC: значит, наши адреса в переменных и настройках программ —
+/// тоже остатки. Берём их на учёт как появившиеся на пустом месте, иначе выключение вернуло бы их же.
+pub fn adopt_leftovers(port: u16) -> Result<(), String> {
+    let l = Ledger::standard();
+    let url = relay_url(port);
+    let plain = [("HTTPS_PROXY", url.clone()), ("HTTP_PROXY", url.clone()), ("NO_PROXY", NO_PROXY_LIST.to_string())];
+    let claude = [("HTTPS_PROXY", js(&url)), ("HTTP_PROXY", js(&url)), ("NO_PROXY", js(NO_PROXY_LIST))];
+    let editor = [("http.proxy", js(&url)), ("http.proxySupport", js("override"))];
+    let [first, second] = antigravity_stores();
+    let results = [
+        adopt_ours(&platform::EnvStore, &l, &url, &plain),
+        adopt_ours(&codex_env_store(), &l, &url, &plain),
+        adopt_ours(&claude_store(), &l, &url, &claude),
+        adopt_ours(&first, &l, &url, &editor),
+        adopt_ours(&second, &l, &url, &editor),
+    ];
+    let errors: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+}
+
+/// Берёт на учёт поля с нашими значениями, если среди них есть сам адрес релея: без него совпадение случайно.
+fn adopt_ours(s: &dyn Store, l: &Ledger, url: &str, fields: &[(&str, String)]) -> Result<(), String> {
+    let mut ours = Vec::new();
+    for (key, want) in fields {
+        if s.get(key)?.as_ref() == Some(want) {
+            ours.push((key, want));
+        }
+    }
+    if !ours.iter().any(|(_, want)| want.contains(url)) {
+        return Ok(());
+    }
+    ours.into_iter().try_for_each(|(key, want)| l.adopt(s, key, None, want))
 }
 
 // ---------- обёртка codex.cmd от версий до 2.5 ----------
@@ -565,19 +661,20 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let l = book(home.path());
         let claude = home.path().join(".claude");
-        let store = JsonFieldStore { ns: "claude".into(), path: claude.join("settings.json"), jsonc: false, parent: Some("env".into()), backup_dir: home.path().join("backups") };
-        connect_claude(&store, &l, &claude, || false, true, 18765).unwrap();
+        let backups = home.path().join("backups");
+        let claude_code = |installed, on| connect_claude(&claude, &claude, &backups, &l, move || installed, on, 18765).unwrap();
+        claude_code(false, true);
         let codex = home.path().join(".codex");
         assert!(!connect_codex(&codex, &codex, &l, || false, true, 18765).unwrap());
         assert!(!claude.exists() && !codex.exists());
         // появилась программа — подключается при следующем применении
-        connect_claude(&store, &l, &claude, || true, true, 18765).unwrap();
+        claude_code(true, true);
         assert!(connect_codex(&codex, &codex, &l, || true, true, 18765).unwrap());
         assert!(std::fs::read_to_string(claude.join("settings.json")).unwrap().contains("18765"));
         assert!(std::fs::read_to_string(codex.join(".env")).unwrap().contains("HTTPS_PROXY=http://127.0.0.1:18765"));
         // без изменений служба Codex не нуждается в перезапуске, при выключении — нуждается
         assert!(!connect_codex(&codex, &codex, &l, || true, true, 18765).unwrap());
-        connect_claude(&store, &l, &claude, || true, false, 18765).unwrap();
+        claude_code(true, false);
         assert!(connect_codex(&codex, &codex, &l, || true, false, 18765).unwrap());
         assert!(!codex.join(".env").exists());
         assert!(!claude.join("settings.json").exists(), "файл завели мы");
@@ -585,7 +682,7 @@ mod tests {
 
     #[test]
     fn an_empty_or_filled_file_of_the_person_stays() {
-        for (text, after) in [("{}\n", "{}\n"), ("{\"model\": \"opus\"}", "{\n  \"model\": \"opus\"\n}\n")] {
+        for (text, after) in [("{}\n", "{}\n"), ("{\"model\": \"opus\"}", "{\"model\": \"opus\"}")] {
             let home = tempfile::tempdir().unwrap();
             let l = book(home.path());
             let path = home.path().join("settings.json");
@@ -616,8 +713,61 @@ mod tests {
     }
 
     #[test]
-    fn codex_home_follows_the_variable() {
-        assert_eq!(codex_home_from(None, Path::new("/h")), Path::new("/h").join(".codex"));
-        assert_eq!(codex_home_from(Some("/elsewhere".into()), Path::new("/h")), PathBuf::from("/elsewhere"));
+    fn a_moved_claude_folder_leaves_nothing_in_the_earlier_ones() {
+        let home = tempfile::tempdir().unwrap();
+        let l = book(home.path());
+        let backups = home.path().join("backups");
+        let [usual, first, second] = ["usual", "first", "second"].map(|n| home.path().join(n));
+        let text = "{\n  \"model\": \"opus\"\n}\n";
+        for dir in [&usual, &first, &second] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("settings.json"), text).unwrap();
+        }
+        let read = |dir: &Path| std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        let connect = |folder: &Path, on| connect_claude(folder, &usual, &backups, &l, || false, on, 18765).unwrap();
+        connect(&usual, true);
+        connect(&first, true);
+        assert_eq!(read(&usual), text);
+        assert!(read(&first).contains("18765"));
+        // повторное применение не должно принять запись о новой папке за запись о прежней
+        connect(&first, true);
+        connect(&second, true);
+        assert_eq!((read(&usual), read(&first)), (text.into(), text.into()));
+        assert!(read(&second).contains("18765"));
+        connect(&second, false);
+        assert_eq!(read(&second), text);
+        assert!(l.entries().unwrap().is_empty());
+        // переменную убрали, пока прокси был включён
+        connect(&first, true);
+        connect(&usual, false);
+        assert_eq!(read(&first), text);
+    }
+
+    #[test]
+    fn leftovers_of_a_lost_ledger_are_not_kept_as_the_original() {
+        let home = tempfile::tempdir().unwrap();
+        let l = book(home.path());
+        let url = relay_url(18765);
+        let fields = [("HTTPS_PROXY", url.clone()), ("HTTP_PROXY", url.clone()), ("NO_PROXY", NO_PROXY_LIST.to_string())];
+        let env = crate::owned::mem::MemStore::new("env");
+        for (k, v) in &fields {
+            env.put(k, Some(v));
+        }
+        env.put("HTTP_PROXY", Some("http://corp:3128"));
+        adopt_ours(&env, &l, &url, &fields).unwrap();
+        sync_env(&env, &l, true, 18765).unwrap();
+        sync_env(&env, &l, false, 18765).unwrap();
+        assert_eq!((env.val("HTTPS_PROXY"), env.val("NO_PROXY")), (None, None), "наше не стало исходным");
+        assert_eq!(env.val("HTTP_PROXY").as_deref(), Some("http://corp:3128"), "чужое на месте");
+        // одного списка исключений без адреса релея мало: он мог быть и своим
+        env.put("NO_PROXY", Some(NO_PROXY_LIST));
+        adopt_ours(&env, &l, &url, &fields).unwrap();
+        assert!(l.entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_tool_home_follows_its_variable() {
+        assert_eq!(home_from(None, Path::new("/h"), ".codex"), Path::new("/h").join(".codex"));
+        assert_eq!(home_from(Some("/elsewhere".into()), Path::new("/h"), ".claude"), PathBuf::from("/elsewhere"));
     }
 }

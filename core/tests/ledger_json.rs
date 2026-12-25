@@ -36,7 +36,7 @@ fn emptied_env_object_is_removed_and_bom_is_accepted() {
     sync_claude(&s, &l, true, 18765).unwrap();
     assert!(std::fs::read_to_string(&p).unwrap().contains("\"HTTPS_PROXY\": \"http://127.0.0.1:18765\""));
     sync_claude(&s, &l, false, 18765).unwrap();
-    assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\n  \"model\": \"opus\"\n}\n");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "\u{feff}{\"model\":\"opus\"}");
 }
 
 #[test]
@@ -56,20 +56,99 @@ fn strip_jsonc_keeps_strings_and_survives_unterminated_comment() {
     assert_eq!(strip_jsonc("{\"a\":1} /* no end"), "{\"a\":1} ");
 }
 
-/// Было: у Claude Code и Antigravity одно имя резервной копии, и вторая копия не делалась.
+/// Копий чужих настроек (в них бывают ключи API) не остаётся: ни новых, ни от прежних версий.
 #[test]
-fn backups_of_both_programs() {
+fn no_copies_of_other_programs_settings() {
     let d = tempfile::tempdir().unwrap();
     let l = ledger(d.path());
     let (claude, cp) = store(d.path(), "claude");
     let (ag, ap) = store(d.path(), "antigravity");
-    std::fs::write(&cp, r#"{"who":"claude"}"#).unwrap();
-    std::fs::write(&ap, "{\"who\":\"antigravity\", // мой комментарий\n}").unwrap();
+    let backups = d.path().join("backups");
+    std::fs::create_dir(&backups).unwrap();
+    // прежняя версия оставила копию пустого файла и копию с ключом
+    std::fs::write(backups.join("settings.json.before-airoute"), "{}\n").unwrap();
+    std::fs::write(backups.join("antigravity-settings.json.before-airoute"), r#"{"key":"SECRET"}"#).unwrap();
+    std::fs::write(&cp, "{}\n").unwrap();
+    std::fs::write(&ap, r#"{"key":"SECRET"}"#).unwrap();
     sync_claude(&claude, &l, true, 18765).unwrap();
     sync_antigravity(&ag, &l, true, 18765).unwrap();
-    let read = |name: &str| std::fs::read_to_string(d.path().join("backups").join(name)).unwrap();
-    assert_eq!(read("settings.json.before-airoute"), r#"{"who":"claude"}"#);
-    assert_eq!(read("antigravity-settings.json.before-airoute"), "{\"who\":\"antigravity\", // мой комментарий\n}");
+    let kept = || {
+        std::fs::read_dir(&backups).unwrap().map(|f| {
+            let f = f.unwrap();
+            assert_eq!(f.metadata().unwrap().len(), 0, "{:?}", f.file_name());
+            f.file_name().to_string_lossy().into_owned()
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(kept(), ["settings.json.was-empty"]);
+    sync_claude(&claude, &l, false, 18765).unwrap();
+    sync_antigravity(&ag, &l, false, 18765).unwrap();
+    // пустой файл человека остаётся, и метка больше не нужна
+    assert_eq!(std::fs::read_to_string(&cp).unwrap(), "{}\n");
+    assert_eq!(std::fs::read_to_string(&ap).unwrap(), r#"{"key":"SECRET"}"#);
+    assert!(kept().is_empty());
+}
+
+/// Было: settings.json Claude Code переписывался целиком, без метки UTF-8, CRLF и отступов человека.
+#[test]
+fn claude_settings_come_back_byte_for_byte() {
+    for text in [
+        "\u{feff}{\r\n\t\"model\": \"opus\",\r\n\t\"env\": {\r\n\t\t\"FOO\": \"1\"\r\n\t}\r\n}\r\n",
+        "{\r\n    \"model\": \"opus\"\r\n}",
+        "{\"model\":\"opus\",\"env\":{\"HTTPS_PROXY\":\"http://corp:3128\",\"FOO\":\"1\"}}",
+        "{\n  \"model\": \"opus\"\n}\n",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let l = ledger(d.path());
+        let (s, p) = store(d.path(), "claude");
+        std::fs::write(&p, text).unwrap();
+        sync_claude(&s, &l, true, 18765).unwrap();
+        let on = std::fs::read_to_string(&p).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(on.trim_start_matches('\u{feff}')).unwrap();
+        assert_eq!(parsed["env"]["HTTPS_PROXY"], "http://127.0.0.1:18765", "{on:?}");
+        assert_eq!(parsed["env"]["NO_PROXY"], "localhost,127.0.0.1,::1", "{on:?}");
+        assert_eq!(on.starts_with('\u{feff}'), text.starts_with('\u{feff}'), "{on:?}");
+        assert_eq!(on.matches('\n').count() == on.matches("\r\n").count(), text.contains("\r\n") || !text.contains('\n'), "{on:?}");
+        sync_claude(&s, &l, false, 18765).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+    }
+}
+
+/// Было: переименование поверх файла теряло его атрибуты и права, а ссылку подменяло обычным файлом.
+#[cfg(windows)]
+#[test]
+fn the_file_of_another_program_keeps_its_attributes() {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::io::Write;
+    const HIDDEN: u32 = 0x2;
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "claude");
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).attributes(HIDDEN).open(&p).unwrap();
+    f.write_all(b"{\"model\": \"opus\"}").unwrap();
+    drop(f);
+    sync_claude(&s, &l, true, 18765).unwrap();
+    assert_ne!(std::fs::metadata(&p).unwrap().file_attributes() & HIDDEN, 0);
+}
+
+/// Ссылку на файл (dotfiles) не подменяем обычным файлом. Без права создавать ссылки проверять нечего.
+#[cfg(windows)]
+#[test]
+fn a_linked_settings_file_stays_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let l = ledger(d.path());
+    let (s, p) = store(d.path(), "claude");
+    let target = d.path().join("dotfiles.json");
+    std::fs::write(&target, "{\"model\": \"opus\"}").unwrap();
+    if std::os::windows::fs::symlink_file(&target, &p).is_err() {
+        eprintln!("ПРОПУЩЕНО: нет права создавать символические ссылки");
+        return;
+    }
+    sync_claude(&s, &l, true, 18765).unwrap();
+    assert!(p.is_symlink());
+    assert!(std::fs::read_to_string(&target).unwrap().contains("18765"));
+    sync_claude(&s, &l, false, 18765).unwrap();
+    assert!(p.is_symlink());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"model\": \"opus\"}");
 }
 
 /// Было: при удалении своего поля порядок остальных ключей пользователя менялся (swap_remove).
@@ -88,7 +167,7 @@ fn key_order_after_restore() {
     std::fs::write(&p, v.to_string()).unwrap();
     sync_claude(&s, &l, false, 18765).unwrap();
     let after = std::fs::read_to_string(&p).unwrap();
-    assert_eq!(after, "{\n  \"z\": 1,\n  \"y\": 2,\n  \"env\": {\n    \"A\": \"1\",\n    \"B\": \"2\"\n  },\n  \"x\": 3\n}\n");
+    assert_eq!(after, "{\"z\":1,\"y\":2,\"env\":{\"A\":\"1\",\"B\":\"2\"},\"x\":3}");
 }
 
 /// Включает и выключает Antigravity на файле с таким содержимым: что в нём, пока AIRoute включён, и что после.
