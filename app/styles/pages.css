@@ -107,3 +107,22 @@ th.wide{width:52%}
   .set{padding-left:16px;padding-right:16px}
   .set .tabs button{padding:0 9px}
 }
+
+/* репутация адреса: тихая строка на карточке и лист с подробностями */
+.rep-line{display:inline-flex;align-items:center;gap:6px;max-width:100%;margin-top:2px;font-size:13px;color:var(--text-2)}
+.rep-line.warn{color:var(--warn-text)}
+.rep{display:grid;gap:24px;user-select:text;overflow-wrap:anywhere}
+.rep-part{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:8px}
+.rep-part>ul,.rep-key{justify-self:stretch}
+.rep .link{display:inline-flex;align-items:center;gap:6px}
+.rep .fine{font-size:13px;line-height:18px}
+.rep-addr{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.rep-addr code{min-width:0;font-size:15px}
+.rep-sum{font-size:18px;line-height:26px;font-weight:700;outline-offset:4px}
+.rep-go{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.rep-who li{padding:3px 0}
+.rep-rows li{display:grid;grid-template-columns:16px 144px minmax(0,1fr);gap:10px;padding:10px 0;border-top:1px solid var(--border)}
+.rep-rows .ico{margin-top:2px}
+.rep-rows li>div{display:grid;justify-items:start;gap:4px}
+.rep-rows .unknown p:first-child{color:var(--text-2)}
+.rep-key{display:flex;align-items:center;gap:8px}

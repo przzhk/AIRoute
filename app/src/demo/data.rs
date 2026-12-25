@@ -114,10 +114,11 @@ pub fn stats(now: i64) -> Stats {
     }
 }
 
-/// `result` — параметр checks: "warn" или "fail".
+/// `result` — параметр checks: "warn", "fail" или "unknown".
 pub fn checks(result: Option<&str>) -> Vec<CheckItem> {
     let fail = result == Some("fail");
     let warn = result == Some("warn");
+    let unknown = result == Some("unknown");
     let item = |id: &str, name: &str, status, text: &str, ms| CheckItem { id: id.into(), name: name.into(), status, text: text.into(), ms };
     vec![
         item(
@@ -131,8 +132,12 @@ pub fn checks(result: Option<&str>) -> Vec<CheckItem> {
         item(
             "claude",
             "Claude",
-            if warn { Status::Warn } else { Status::Ok },
-            if warn { "Отвечает медленно" } else { "Открывается" },
+            match () {
+                () if warn => Status::Warn,
+                () if unknown => Status::Unknown,
+                () => Status::Ok,
+            },
+            if warn { "Отвечает медленно" } else if unknown { "без браузера не проверить" } else { "Открывается" },
             Some(if warn { 940 } else { 130 }),
         ),
         item("openai", "ChatGPT", Status::Ok, "Открывается", Some(164)),

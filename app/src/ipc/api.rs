@@ -1,7 +1,9 @@
 //! Команды программы.
 
 use super::tauri::{args, call};
-use airoute_contract::{AppId, Applied, CheckItem, LatencyPoint, LinkEvent, OptionName, ParsedProxy, RouteOf, State, Stats, Tool, UpdateInfo};
+use airoute_contract::{
+    AppId, Applied, CheckItem, LatencyPoint, LinkEvent, OptionName, ParsedProxy, RepPage, Reputation, RouteOf, State, Stats, Tool, UpdateInfo,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 use wasm_bindgen::JsValue;
@@ -66,6 +68,24 @@ pub async fn set_extra_domains(text: String) -> Answer<Applied> {
 
 pub async fn run_checks() -> Answer<Vec<CheckItem>> {
     call("run_checks", NONE).await
+}
+
+/// Уже известное об адресе выхода: без запросов в сеть.
+pub async fn reputation() -> Answer<Reputation> {
+    call("get_reputation", NONE).await
+}
+
+pub async fn check_reputation() -> Answer<Reputation> {
+    call("check_reputation", NONE).await
+}
+
+/// Пустой ключ убирает сохранённый.
+pub async fn set_reputation_key(key: String) -> Answer<Reputation> {
+    call("set_reputation_key", args([("key", key.into())])).await
+}
+
+pub async fn open_reputation_page(page: RepPage) -> Answer<Done> {
+    call("open_reputation_page", args([("page", id(page))])).await
 }
 
 /// Скорость через прокси, Мбит/с.

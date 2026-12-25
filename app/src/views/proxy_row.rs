@@ -1,5 +1,6 @@
 //! Прокси в списке: рабочий карточкой, запасной строкой. Действия у них общие и лежат в меню.
 
+use super::reputation::ReputationLine;
 use crate::components::button::{Button, Size, Variant};
 use crate::components::flag::Flag;
 use crate::components::ico::{Ico, Icon};
@@ -160,7 +161,11 @@ fn Incomplete(entry: Entry) -> impl IntoView {
 }
 
 #[component]
-pub fn NowCard(id: String) -> impl IntoView {
+pub fn NowCard(
+    id: String,
+    /// Открыт ли лист репутации: сам он живёт вне карточки.
+    reputation: RwSignal<bool>,
+) -> impl IntoView {
     let entry = use_entry(id);
     let st = St::get();
     let phase = st.pick(|s| s.link.phase);
@@ -196,6 +201,7 @@ pub fn NowCard(id: String) -> impl IntoView {
                 <Show when=move || place.with(|p| !p.is_empty())><p class:bad=bad>{move || place.get()}</p></Show>
                 <p class="mono muted" title=move || address.get()>{move || address.get()}</p>
                 <Incomplete entry=entry />
+                <ReputationLine open=reputation />
             </div>
             <span class="num-big">
                 {move || match (ping.get(), ms.get()) {

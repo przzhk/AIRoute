@@ -2,6 +2,7 @@
 
 use super::add_proxy::{take_ask_to_add, AddProxySheet, FirstProxy};
 use super::proxy_row::{NowCard, SpareRow};
+use super::reputation::ReputationSheet;
 use crate::components::button::{Button, Variant};
 use crate::components::ico::{Ico, Icon};
 use crate::components::info::Info;
@@ -30,6 +31,7 @@ pub fn Proxies(open_setup: Callback<()>) -> impl IntoView {
     let st = St::get();
     let store = Store::get();
     let adding = RwSignal::new(take_ask_to_add());
+    let reputation = RwSignal::new(false);
     let some = st.pick(|s| !s.proxies.is_empty());
     let active = st.pick(|s| s.proxies.iter().find(|p| p.active).map(|p| p.id.clone()));
     let spares = st.pick(|s| s.proxies.iter().filter(|p| !p.active).map(|p| p.id.clone()).collect::<Vec<_>>());
@@ -49,7 +51,7 @@ pub fn Proxies(open_setup: Callback<()>) -> impl IntoView {
                     <Button variant=Variant::Primary on:click=move |_| adding.set(true)><Ico icon=Icon::PLUS />"Добавить"</Button>
                     <Button busy=waiting on:click=ping_all><Ico icon=Icon::REFRESH />"Проверить все"</Button>
                 </div>
-                {move || active.get().map(|id| view! { <NowCard id=id /> })}
+                {move || active.get().map(|id| view! { <NowCard id=id reputation=reputation /> })}
                 <Show when=move || any_spare.get()
                     fallback=|| view! { <p class="muted">"Добавьте второй прокси: AIRoute перейдёт на него, если этот перестанет отвечать"</p> }>
                     <section class="spare" data-auto=move || failover.get().to_string() aria-label="Запасные">
@@ -67,6 +69,7 @@ pub fn Proxies(open_setup: Callback<()>) -> impl IntoView {
                     </section>
                 </Show>
                 <AddProxySheet open=adding />
+                <ReputationSheet open=reputation />
             </main>
         </Show>
     }

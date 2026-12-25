@@ -1,7 +1,7 @@
 //! Команды программы: ответы, задержки и тексты ошибок.
 
 use super::js::{get, object, set, to_js};
-use super::{bus, data, now, param, rules, state, wait};
+use super::{bus, data, now, param, reputation, rules, state, wait};
 use airoute_contract::{
     AppId, AppView, InstallProgress, LatencyPoint, LinkPhase, OptionName, Release, Stage, State, Stats, Tool, ToolView, UpdateInfo,
     UpdateProgress,
@@ -263,6 +263,12 @@ pub async fn invoke(cmd: &str, args: JsValue) -> Answer {
             wait(900).await;
             to_js(&data::checks(param("checks").as_deref()))
         }
+        "get_reputation" => to_js(&reputation::get()),
+        "check_reputation" => {
+            wait(1500).await;
+            to_js(&reputation::check())
+        }
+        "set_reputation_key" => to_js(&reputation::set_key(&text("key"))),
         "run_speed" => {
             wait(1500).await;
             48.3.into()
