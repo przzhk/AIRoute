@@ -283,6 +283,7 @@ mod tests {
         expected["link"] = json!({"phase": "reconnecting", "since": 5, "reason": "нет ответа", "nextTryAt": 9, "onBackup": false});
         expected["guard"] = json!({"protect": true, "freeze": true, "released": false,
                 "frozen": [{"id": "claude", "name": "Claude", "processes": 3}]});
+        expected["servers"] = json!([]);
         expected["tools"] = json!({"claudeCode": {"installed": true, "connected": true, "running": false},
                 "codexCli": {"installed": false, "connected": false, "running": false}});
         assert_eq!(state_of(&c, facts()), expected);
