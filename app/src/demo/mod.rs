@@ -5,6 +5,7 @@
 //! released=1 · freeze=0 · protect=0 · backup=1 · relay=1 · checks=warn|fail|unknown · live=1 · #mini
 //! rep=clean|warn|partial|failed · key=1 · ip6=1 (выход по IPv6) · fail=1 (установка не удаётся) · standard=1 (нет прав администратора) · many=1 (60 адресов в группе) · proxies=12 · notraffic=1 ·
 //! nosize=1 (сервер не назвал размер обновления) · updatefail=check|install
+//! Настройка своего сервера: demo/server.rs
 
 mod bus;
 mod commands;
@@ -15,6 +16,7 @@ mod js;
 mod reputation;
 mod rules;
 pub mod scenario;
+mod server;
 mod state;
 
 use airoute_contract::LinkPhase;

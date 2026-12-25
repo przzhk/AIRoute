@@ -1,7 +1,7 @@
 //! Команды программы: ответы, задержки и тексты ошибок.
 
 use super::js::{get, object, set, to_js};
-use super::{bus, data, now, param, reputation, rules, state, wait};
+use super::{bus, data, now, param, reputation, rules, server, state, wait};
 use airoute_contract::{
     AppId, AppOffer, AppView, InstallProgress, Installable, LatencyPoint, LinkPhase, OptionName, Release, Stage, State, Stats, Tool, ToolView,
     UpdateInfo, UpdateProgress, Way,
@@ -299,9 +299,12 @@ pub async fn invoke(cmd: &str, args: JsValue) -> Answer {
         }
         "ping_proxy" => {
             wait(300).await;
-            // у каждого прокси своя задержка; четвёртый не отвечает
-            match text("id").trim_start_matches('p').parse::<u32>().unwrap_or(1) {
-                4 => return Err("Прокси не ответил вовремя".into()),
+            // у каждого прокси своя задержка; четвёртый не отвечает, если это не только что настроенный сервер
+            let id = text("id");
+            match id.trim_start_matches('p').parse::<u32>().unwrap_or(1) {
+                4 if !state::read()?.servers.iter().any(|server| server.proxies.contains(&id)) => {
+                    return Err("Прокси не ответил вовремя".into())
+                }
                 n => (84 + (n - 1) * 34).into(),
             }
         }
@@ -328,6 +331,8 @@ pub async fn invoke(cmd: &str, args: JsValue) -> Answer {
         "launch_app" => launch_app(arg("id")).await?,
         "export_settings" => "Настройки сохранены".into(),
         "import_settings" => applied(&object([]), &["Настройки загружены".into()]),
+        "plugin:dialog|open" if param("keyfile").is_some() => r"C:\Users\me\.ssh\id_ed25519".into(),
+        c if c.starts_with("server_") => server::invoke(c, &args).await?,
         _ => done,
     })
 }
