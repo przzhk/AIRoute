@@ -40,7 +40,7 @@ pub fn run() {
         .manage(AppState::new(relay_host::find_singbox()))
         // Claude Code или Codex могли поставить без AIRoute, пока окно было в стороне
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::Focused(true) => commands::tools::on_focus(window.app_handle()),
+            tauri::WindowEvent::Focused(true) => commands::tools::check_installed(window.app_handle()),
             // вход на свой сервер вместе с паролем не переживает закрытое окно
             tauri::WindowEvent::CloseRequested { .. } if window.label() == "main" => commands::server::on_window_closed(),
             _ => {}

@@ -146,6 +146,15 @@ fn in_store(names: &[String], app: &KnownApp) -> bool {
     app.appx.iter().any(|part| names.iter().any(|n| name_contains(n, part)))
 }
 
+/// Стоит ли программа из Store — по списку пакетов пользователя в реестре. Это одно чтение ключа без обхода самих
+/// пакетов, поэтому годится для опроса раз в несколько секунд.
+pub fn package_registered(id: &str) -> bool {
+    const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(PACKAGES) else { return false };
+    let names: Vec<String> = key.enum_keys().flatten().collect();
+    APPS.iter().any(|a| a.id == id && in_store(&names, a))
+}
+
 /// PATH всего компьютера: установщики «для всех» пишут туда.
 pub fn machine_path() -> String {
     let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");

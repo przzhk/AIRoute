@@ -12,7 +12,7 @@ mod setup;
 mod signals;
 mod util;
 
-pub use discover::{installed_apps, machine_path, process_images};
+pub use discover::{installed_apps, machine_path, package_registered, process_images};
 pub use dpapi::{try_protect, unprotect};
 pub(crate) use env::{env_batch, flush_env_notify};
 pub use freeze::{

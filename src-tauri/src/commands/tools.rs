@@ -202,16 +202,19 @@ fn stale_notice(said: &AtomicBool, on: bool, stale: &[AppId]) -> Option<String> 
     Some(format!("Открыты раньше, чем AIRoute их подключил: {names}. До перезапуска они идут напрямую."))
 }
 
-/// Что из программ и их папок сейчас есть на компьютере.
-type Present = [bool; 4];
+/// Что из программ и их папок сейчас есть на компьютере. Только проверки файлов и реестра: смотрим раз в 5 секунд.
+type Present = [bool; 7];
 
-fn present() -> Present {
-    let p = Places::system();
+fn present(p: &Places, chatgpt: bool) -> Present {
     [
-        tools::find(Tool::ClaudeCode, &p).is_some(),
-        tools::find(Tool::CodexCli, &p).is_some(),
+        tools::find(Tool::ClaudeCode, p).is_some(),
+        tools::find(Tool::CodexCli, p).is_some(),
         p.home.join(".claude").is_dir(),
         p.codex_home.is_dir(),
+        // приложению нужен .env ещё до первого запуска, а папки .codex тогда нет
+        chatgpt,
+        p.roaming.join("Antigravity").is_dir(),
+        p.roaming.join("Antigravity IDE").is_dir(),
     ]
 }
 
@@ -222,13 +225,14 @@ fn changed(seen: &Mutex<Option<Present>>, now: Present) -> bool {
     lock(seen).replace(now) != Some(now)
 }
 
-/// Окно получило фокус: если Claude Code или Codex поставили сами, пока AIRoute работал, подключаем их.
-pub(crate) fn on_focus(app: &AppHandle) {
+/// Окно получило фокус или прошли очередные 5 секунд: если программу поставили мимо AIRoute, пока он работал,
+/// подключаем её.
+pub(crate) fn check_installed(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         // пока релей не готов, применение сняло бы все подключения; при его запуске оно и так выполняется
         let ready = load().is_ok_and(|c| app.state::<AppState>().relay_ready(c.relay_port));
-        if ready && changed(&SEEN, present()) {
+        if ready && changed(&SEEN, present(&Places::system(), platform::package_registered("chatgpt"))) {
             let owner = app.clone();
             app.state::<AppState>().settings.post(move || reconcile(&owner));
         }
@@ -324,11 +328,25 @@ mod tests {
         assert!(stale_notice(&said, true, &both).is_some());
     }
 
+    /// Было: приложение ChatGPT и редактор Antigravity IDE, поставленные мимо AIRoute, он не замечал.
+    #[test]
+    fn a_desktop_program_installed_meanwhile_is_noticed_without_focus() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Places { home: d.path().join("home"), roaming: d.path().join("roaming"), codex_home: d.path().join("codex"), ..Places::default() };
+        let seen = Mutex::new(None);
+        assert!(changed(&seen, present(&p, false)));
+        assert!(!changed(&seen, present(&p, false)));
+        assert!(changed(&seen, present(&p, true)), "поставили ChatGPT");
+        std::fs::create_dir_all(p.roaming.join("Antigravity IDE")).unwrap();
+        assert!(changed(&seen, present(&p, true)), "появились настройки редактора");
+        assert!(!changed(&seen, present(&p, true)));
+    }
+
     #[test]
     fn a_new_tool_is_noticed_once() {
         let seen = Mutex::new(None);
-        let nothing = [false; 4];
-        let installed = [true, false, false, false];
+        let nothing = [false; 7];
+        let installed = [true, false, false, false, false, false, false];
         assert!(changed(&seen, nothing));
         assert!(!changed(&seen, nothing));
         assert!(changed(&seen, installed));
