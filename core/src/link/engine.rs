@@ -457,8 +457,8 @@ impl Link {
     /// Пустое соединение с активным прокси: пока всё спокойно, оно только ждёт, и его конец виден сразу, а не к сроку
     /// пробы. Ничего не чинит и не решает: конец — повод для обычной проверки. Молчание так не заметить.
     async fn watch(self, mut watched: watch::Receiver<Watched>) {
-        // кто был прошлым, сколько его соединений подряд прожили недолго и когда можно открыть следующее
-        let (mut of, mut short, mut after) = ((String::new(), 0), 0, Instant::now());
+        // при каком номере было прошлое, сколько соединений подряд прожили недолго и когда можно открыть следующее
+        let (mut of, mut short, mut after) = (0, 0, Instant::now());
         let pauses = self.core.timing.watch_again.map(|ms| Duration::from_millis(ms as u64));
         loop {
             let target = watched.borrow_and_update().clone();
@@ -468,8 +468,9 @@ impl Link {
                 }
                 continue;
             };
-            if of.0 != host || of.1 != port {
-                (of, short, after) = ((host.clone(), port), 0, Instant::now());
+            // номер сменился — был обрыв, другая сеть, сон или другой прокси: прежние концы не его привычка
+            if of != epoch {
+                (of, short, after) = (epoch, 0, Instant::now());
             }
             let mut opened = None;
             let held = async {

@@ -600,6 +600,13 @@ fn a_refusal_in_silence_is_seen_by_the_watch_connection() {
     proxy.set(Mode::Refused);
     w.wait(LinkPhase::Reconnecting, SECS(1));
     eventually("заморозка", || w.freezer.freezes.load(Ordering::SeqCst) > 0);
+    // это был обрыв, а не привычка прокси закрывать пустые соединения: после возврата оно открывается сразу
+    proxy.set(Mode::Up("DE"));
+    w.link.retry();
+    w.wait(LinkPhase::Online, SECS(10));
+    eventually("пустое соединение снова", || proxy.silent_open() == 1);
+    proxy.set(Mode::Refused);
+    w.wait(LinkPhase::Reconnecting, SECS(1));
 }
 
 #[test]
