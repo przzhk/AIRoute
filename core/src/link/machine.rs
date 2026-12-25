@@ -37,6 +37,8 @@ pub struct Timing {
     /// `watch_long` начинает счёт заново.
     pub watch_again: [i64; 3],
     pub watch_long: i64,
+    /// Раз во столько открытое соединение проверки живости заменяется новым: заодно видно, пускает ли прокси новые.
+    pub renew: i64,
 }
 
 impl Default for Timing {
@@ -56,6 +58,7 @@ impl Default for Timing {
             blocked: [10_000, 20_000, 40_000, 60_000, 180_000],
             watch_again: [5_000, 15_000, 60_000],
             watch_long: 60_000,
+            renew: 90_000,
         }
     }
 }
@@ -203,6 +206,8 @@ pub struct Machine {
     dear: bool,
     /// Пустое соединение закрылось, пока шла проба: её ответ мог быть раньше.
     closed: bool,
+    /// Подозрение пришло, пока шла проба: её «жив» мог быть раньше отказа.
+    suspected: bool,
     geo_busy: bool,
     backups_busy: bool,
     backups_at: i64,
@@ -380,12 +385,18 @@ impl Machine {
             // ответы прежнего прокси или прежней сети
             Input::Alive { .. } | Input::Doubt { .. } | Input::Geo { .. } | Input::Home { .. } | Input::Closed { .. } => {}
             Input::Suspicion => {
-                if self.phase == LinkPhase::Online && self.able() && now - self.last_suspicion >= 1_000 {
-                    self.last_suspicion = now;
-                    self.live(&mut out);
-                    // заодно и страна, но не на каждый сбой одного сайта
-                    if now - self.last_geo >= 10_000 {
-                        self.geo(false, &mut out);
+                if self.phase == LinkPhase::Online && self.able() {
+                    self.suspected |= self.live_busy;
+                    if now - self.last_suspicion >= 1_000 {
+                        // при идущей пробе секунду отсчитает та, что пойдёт следом
+                        if !self.live_busy {
+                            self.last_suspicion = now;
+                        }
+                        self.live(&mut out);
+                        // заодно и страна, но не на каждый сбой одного сайта
+                        if now - self.last_geo >= 10_000 {
+                            self.geo(false, &mut out);
+                        }
                     }
                 }
             }
@@ -460,6 +471,7 @@ impl Machine {
         self.epoch += 1;
         self.live_busy = false;
         self.closed = false;
+        self.suspected = false;
         self.geo_busy = false;
         self.backups_busy = false;
         self.home_busy = false;
@@ -571,12 +583,18 @@ impl Machine {
         use LinkPhase::*;
         self.doubt = false;
         let closed = std::mem::take(&mut self.closed);
+        let suspected = std::mem::take(&mut self.suspected);
         match result {
             Ok(()) => {
                 self.alive = true;
                 self.probed_at = now;
                 match self.phase {
                     Online if closed => self.live(out),
+                    // ещё одна, но пробы по подозрениям — не чаще раза в секунду
+                    Online if suspected => {
+                        self.last_suspicion = now.max(self.last_suspicion.saturating_add(1_000));
+                        self.next_live = Some(self.last_suspicion);
+                    }
                     Online => self.next_live = Some(now + self.pace()),
                     Reconnecting | Offline => {
                         self.enter(now, Checking, "Прокси отвечает, проверяю страну");

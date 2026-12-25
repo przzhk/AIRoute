@@ -49,6 +49,8 @@ struct Seen {
     plain: AtomicUsize,
     /// Службы не называют адрес выхода.
     no_ip: AtomicBool,
+    /// Чем отказывать новым туннелям (407, 502), не трогая открытых; 0 — не отказывать.
+    refuse_new: AtomicUsize,
 }
 
 struct Proxy {
@@ -159,6 +161,10 @@ async fn connection(mut socket: tokio::net::TcpStream, mode: tokio::sync::watch:
         seen.asked.lock().unwrap().push(target.clone());
         let now = *mode.borrow();
         let plain = target.ends_with(".example:80").then(|| seen.plain.load(Ordering::SeqCst));
+        let refuse = seen.refuse_new.load(Ordering::SeqCst);
+        if refuse > 0 {
+            return socket.write_all(format!("HTTP/1.1 {refuse} No\r\n\r\n").as_bytes()).await.ok();
+        }
         match now {
             Mode::Silent => std::future::pending().await,
             Mode::Errors => socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await.ok(),
@@ -579,6 +585,66 @@ fn a_failure_of_one_site_does_not_switch_proxies() {
     assert!(w.kinds().is_empty(), "{:?}", w.kinds());
     assert!(!backup.saw(BROKEN_SITE));
     assert!(w.connect("api.anthropic.com:443").1.contains("200"));
+}
+
+/// Ни расписание стран, ни повторная проверка живости в тесте не успевают.
+fn no_country_schedule() -> Timing {
+    Timing { geo_active: 600_000, geo_quiet: 600_000, ..quick() }
+}
+
+#[test]
+fn a_proxy_that_refuses_new_connections_is_lost_though_the_kept_one_answers() {
+    let _home = home();
+    for code in [407, 502] {
+        let (main, backup) = (Proxy::start(Mode::Up("DE")), Proxy::start(Mode::Up("NL")));
+        let w = start(&[&main, &backup], no_country_schedule());
+        w.wait(LinkPhase::Online, SECS(10));
+        eventually("удар по открытому соединению", || main.seen.beats.load(Ordering::SeqCst) > 2);
+        main.seen.refuse_new.store(code, Ordering::SeqCst);
+        // пока новых никто не просит, открытое соединение отвечает
+        thread::sleep(SECS(1));
+        assert_eq!((Config::load().unwrap().active.as_str(), w.phase()), ("p0", LinkPhase::Online));
+        assert!(w.connect("api.anthropic.com:443").1.contains(&code.to_string()));
+        eventually("переход на запасной", || Config::load().unwrap().active == "p1");
+        w.wait(LinkPhase::Online, SECS(10));
+        assert!(w.kinds().contains(&"Lost".to_string()), "{:?}", w.kinds());
+        w.link.stop();
+    }
+}
+
+#[test]
+fn new_connections_are_tried_now_and_then_even_if_nobody_asks() {
+    let _home = home();
+    let (main, backup) = (Proxy::start(Mode::Up("DE")), Proxy::start(Mode::Up("NL")));
+    let w = start(&[&main, &backup], Timing { renew: 500, ..no_country_schedule() });
+    w.wait(LinkPhase::Online, SECS(10));
+    let before = main.seen.accepted.load(Ordering::SeqCst);
+    thread::sleep(SECS(3));
+    let renewed = main.seen.accepted.load(Ordering::SeqCst) - before;
+    // новое — раз в полсекунды, а не на каждый из пятнадцати ударов
+    assert!((2..=8).contains(&renewed), "{renewed}");
+    assert_eq!((w.phase(), w.kinds().len()), (LinkPhase::Online, 0));
+    main.seen.refuse_new.store(407, Ordering::SeqCst);
+    eventually("переход на запасной", || Config::load().unwrap().active == "p1");
+}
+
+#[test]
+fn a_storm_of_suspicions_opens_no_more_than_a_connection_a_second() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], no_country_schedule());
+    w.wait(LinkPhase::Online, SECS(10));
+    thread::sleep(SECS(1));
+    let before = proxy.seen.accepted.load(Ordering::SeqCst);
+    let t = Instant::now();
+    while t.elapsed() < SECS(3) {
+        w.link.suspect();
+        thread::sleep(Duration::from_millis(10));
+    }
+    let opened = proxy.seen.accepted.load(Ordering::SeqCst) - before;
+    // пробы и один вопрос о стране (раз в десять секунд)
+    assert!(opened <= 4 + 2 * 2, "{opened}");
+    assert_eq!(w.phase(), LinkPhase::Online);
 }
 
 fn programs_closed() -> Window {

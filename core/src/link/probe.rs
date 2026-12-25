@@ -97,11 +97,14 @@ impl Way {
 #[derive(Default)]
 pub struct Kept(std::sync::Mutex<Memory>);
 
+/// Открытое соединение и когда оно открыто.
+type Open = (Box<dyn Stream>, Instant);
+
 #[derive(Default)]
 struct Memory {
     /// Растёт, когда прежнее соединение больше не годится: проба, начатая раньше, своё не оставит.
     generation: u64,
-    stream: Option<Box<dyn Stream>>,
+    stream: Option<Open>,
     /// О каком прокси то, что ниже: отвечал ли он по порту 80 и сколько раз подряд не ответил там, где туннель открылся.
     proxy: Option<Proxy>,
     answered: bool,
@@ -119,16 +122,38 @@ impl Kept {
         memory.stream = None;
     }
 
-    fn take(&self) -> (u64, Option<Box<dyn Stream>>) {
+    fn take(&self) -> (u64, Option<Open>) {
         let mut memory = lock(&self.0);
         (memory.generation, memory.stream.take())
     }
 
-    fn put(&self, generation: u64, stream: Box<dyn Stream>) {
+    fn put(&self, generation: u64, stream: Box<dyn Stream>, born: Instant) {
         let mut memory = lock(&self.0);
         if memory.generation == generation {
-            memory.stream = Some(stream);
+            memory.stream = Some((stream, born));
         }
+    }
+
+    fn open(&self) -> bool {
+        lock(&self.0).stream.is_some()
+    }
+
+    /// Открытое соединение отвечает и тогда, когда новые прокси уже не пускает (407, 502): раз в `age`
+    /// открываем взамен новое. false — новое не открылось.
+    pub async fn renew(&self, way: &Way, (host, port, _): &(String, u16, String), age: Duration, timeout: Duration) -> bool {
+        let generation = {
+            let mut memory = lock(&self.0);
+            let generation = memory.generation;
+            match &mut memory.stream {
+                // срок отсчитывается заново сразу: вторая такая же попытка рядом не нужна
+                Some((_, born)) if born.elapsed() >= age => *born = Instant::now(),
+                _ => return true,
+            }
+            generation
+        };
+        let Ok(stream) = way.tunnel(host, *port, timeout).await else { return false };
+        self.put(generation, stream, Instant::now());
+        true
     }
 
     /// Прокси не пускает на порт 80: пробы идут туннелями.
@@ -162,6 +187,8 @@ impl Kept {
 pub async fn alive(way: &Way, targets: &Targets, kept: Option<&Kept>, timeout: Duration, hedge: Duration, doubt: impl FnOnce()) -> Result<u64, String> {
     let singbox = way.entry.proxy.via_singbox();
     let kept = kept.filter(|k| singbox || !k.refuses(&way.entry.proxy));
+    // задержки меряются по открытому соединению (один круг), а новому нужно три
+    let hedge = if kept.is_some_and(|k| !singbox && !k.open()) { hedge + hedge / 2 } else { hedge };
     let deadline = Instant::now() + timeout;
     let beat = OnceLock::new();
     let beat = &beat;
@@ -231,19 +258,20 @@ async fn pulse(way: &Way, (host, port, path): &(String, u16, String), kept: Opti
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {AGENT}\r\n\r\n");
     let asked = async {
         let (generation, open) = kept.map_or((0, None), Kept::take);
-        if let Some(mut stream) = open {
+        if let Some((mut stream, born)) = open {
             if head_of(&mut stream, &request).await.is_ok() {
                 if let Some(kept) = kept {
-                    kept.put(generation, stream);
+                    kept.put(generation, stream, born);
                 }
                 return Ok(());
             }
         }
+        let born = Instant::now();
         let mut stream = way.tunnel(host, *port, timeout).await?;
         let head = head_of(&mut stream, &request).await?;
         // ответ с телом оставил бы его в соединении
         if let Some(kept) = kept.filter(|_| head.starts_with("HTTP/1.1 204")) {
-            kept.put(generation, stream);
+            kept.put(generation, stream, born);
         }
         Ok(())
     };

@@ -518,6 +518,10 @@ fn a_failed_real_connection_is_checked_at_once_but_not_in_a_storm() {
     assert!(r.feed(Input::Suspicion).is_empty(), "не чаще раза в секунду");
     r.now += 500;
     r.geo(Verdict::Allowed("DE".into()));
+    // по подозрению, пришедшему во время первой пробы, — ещё одна
+    assert!(matches!(r.next()[..], [Do::Live { .. }]));
+    r.alive(Ok(()));
+    r.now += 1_000;
     assert!(matches!(r.feed(Input::Suspicion)[..], [Do::Live { .. }]), "о стране — не чаще раза в десять секунд");
 }
 
@@ -614,6 +618,43 @@ fn a_closed_watch_connection_asks_one_live_check() {
     r.alive(Err("нет связи"));
     assert_eq!((r.m.phase(), r.m.watching()), (LinkPhase::Reconnecting, None));
     assert!(r.feed(Input::Closed { epoch }).is_empty(), "это соединение до обрыва");
+}
+
+#[test]
+fn an_answer_of_a_probe_started_before_a_suspicion_does_not_clear_it() {
+    let mut r = Run::online(setup());
+    r.next();
+    r.now += 100;
+    assert!(!r.feed(Input::Suspicion).iter().any(|d| matches!(d, Do::Live { .. })), "проверка уже идёт");
+    r.now += 100;
+    // «жив» мог прийти раньше отказа: сразу спрашиваем ещё раз
+    assert!(r.alive(Ok(())).is_empty());
+    assert_eq!(r.m.deadline(), Some(r.now));
+    assert!(matches!(r.next()[..], [Do::Live { .. }]));
+    r.alive(Err("прокси отказал"));
+    assert_eq!(r.m.phase(), LinkPhase::Reconnecting);
+}
+
+#[test]
+fn a_storm_of_suspicions_asks_once_a_second() {
+    let mut r = Run::online(setup());
+    let (start, mut asked, mut flying) = (r.now, vec![], None);
+    while r.now - start < 10_000 {
+        let mut out = r.feed(Input::Suspicion);
+        if flying.is_some_and(|at| r.now - at >= 300) {
+            flying = None;
+            out.extend(r.alive(Ok(())));
+        }
+        if r.m.deadline().is_some_and(|at| at <= r.now) {
+            out.extend(r.feed(Input::Tick { activity: Activity::Running, heard: None }));
+        }
+        if out.iter().any(|d| matches!(d, Do::Live { .. })) {
+            asked.push(r.now - start);
+            flying = Some(r.now);
+        }
+        r.now += 50;
+    }
+    assert!(asked.len() >= 8 && asked.windows(2).all(|w| w[1] - w[0] >= 1_000), "{asked:?}");
 }
 
 #[test]

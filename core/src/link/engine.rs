@@ -270,6 +270,8 @@ impl Link {
     /// Прокси перестал жить вне очереди (например, завершился sing-box).
     pub fn suspect(&self) {
         self.core.gate.unprove();
+        // открытое соединение отказа новым не увидит: проба пойдёт по новому
+        self.core.kept.forget();
         self.feed(Input::Suspicion);
     }
 
@@ -536,7 +538,12 @@ impl Link {
                 // через sing-box и без порта 80 проба и раньше была такой же по цене
                 let proxy = &active.proxy;
                 let dear = proxy.via_singbox() || self.core.kept.refuses(proxy);
+                let answered = result.is_ok();
                 self.feed(Input::Alive { epoch, result: result.map(drop), dear });
+                let age = Duration::from_millis(self.core.timing.renew as u64);
+                if answered && !self.core.kept.renew(&way(active), &self.core.targets.plain[0], age, self.timeout()).await {
+                    self.suspect();
+                }
             }
             Do::Geo { epoch, full } => {
                 let turn = self.core.turn.fetch_add(1, Ordering::Relaxed);
