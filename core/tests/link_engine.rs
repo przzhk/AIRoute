@@ -230,6 +230,7 @@ fn targets() -> Targets {
         plain: [("plain-a.example".into(), 80, "/".into()), ("plain-b.example".into(), 80, "/".into())],
         ai: vec![source("ai.test"), source("ai2.test")],
         others: vec![source("one.test"), source("two.test")],
+        glance: source("glance.test"),
     }
 }
 
@@ -238,6 +239,8 @@ struct Freezer {
     held: Mutex<bool>,
     freezes: AtomicUsize,
     thaws: AtomicUsize,
+    /// Сколько мс занимает заморозка.
+    slow: AtomicUsize,
 }
 
 impl Freezer {
@@ -249,6 +252,7 @@ impl Freezer {
 
 impl Freeze for Freezer {
     fn freeze(&self) -> Vec<FrozenView> {
+        thread::sleep(Duration::from_millis(self.slow.load(Ordering::SeqCst) as u64));
         *self.held.lock().unwrap() = true;
         self.freezes.fetch_add(1, Ordering::SeqCst);
         self.frozen()
@@ -358,7 +362,7 @@ impl World {
 }
 
 fn quick() -> Timing {
-    Timing { live: 200, live_running: 200, live_idle: 200, geo_active: 500, geo_quiet: 500, confirm: 200, settle: 50, home: 200, home_rarely: 200, home_steady: 500, blocked: [200; 5], ..Timing::default() }
+    Timing { live: 200, live_running: 200, live_idle: 200, glance: 500, glance_running: 500, glance_idle: 500, geo_active: 500, geo_quiet: 500, confirm: 200, settle: 50, home: 200, home_rarely: 200, home_steady: 500, blocked: [200; 5], ..Timing::default() }
 }
 
 const SECS: fn(u64) -> Duration = Duration::from_secs;
@@ -406,8 +410,7 @@ fn a_broken_proxy_shuts_tunnels_refuses_freezes_and_recovers() {
 fn no_new_connection_leaves_through_a_country_that_has_just_changed() {
     let _home = home();
     let proxy = Proxy::start(Mode::Up("DE"));
-    let never = 600_000;
-    let w = start(&[&proxy], Timing { live: never, live_running: never, live_idle: never, geo_active: never, geo_quiet: never, ..quick() });
+    let w = start(&[&proxy], seldom());
     w.wait(LinkPhase::Online, SECS(10));
     assert!(w.connect("claude.ai:443").1.contains("200"));
     thread::sleep(Duration::from_millis(1_200));
@@ -427,8 +430,7 @@ fn no_new_connection_leaves_through_a_country_that_has_just_changed() {
 fn a_dead_proxy_is_seen_by_its_broken_connections_at_once() {
     let _home = home();
     let proxy = Proxy::start(Mode::Up("DE"));
-    let never = 600_000;
-    let w = start(&[&proxy], Timing { live: never, live_running: never, live_idle: never, geo_active: never, geo_quiet: never, ..quick() });
+    let w = start(&[&proxy], seldom());
     w.wait(LinkPhase::Online, SECS(10));
     let (mut tunnel, _) = w.connect("api.anthropic.com:443");
     tunnel.write_all(b"ping").unwrap();
@@ -554,8 +556,7 @@ fn real_traffic_replaces_the_liveness_probe() {
 fn a_failed_real_connect_is_checked_at_once() {
     let _home = home();
     let proxy = Proxy::start(Mode::Up("DE"));
-    let never = 600_000;
-    let w = start_with(&[&proxy], Timing { live: never, live_running: never, live_idle: never, geo_active: never, geo_quiet: never, ..quick() }, programs_closed());
+    let w = start_with(&[&proxy], seldom(), programs_closed());
     w.wait(LinkPhase::Online, SECS(10));
     thread::sleep(SECS(1));
     proxy.set(Mode::Refused);
@@ -587,9 +588,10 @@ fn a_failure_of_one_site_does_not_switch_proxies() {
     assert!(w.connect("api.anthropic.com:443").1.contains("200"));
 }
 
-/// Ни расписание стран, ни повторная проверка живости в тесте не успевают.
+/// По расписанию в тесте идут только проверки живости.
 fn no_country_schedule() -> Timing {
-    Timing { geo_active: 600_000, geo_quiet: 600_000, ..quick() }
+    let never = 600_000;
+    Timing { glance: never, glance_running: never, glance_idle: never, geo_active: never, geo_quiet: never, ..quick() }
 }
 
 #[test]
@@ -616,7 +618,7 @@ fn a_proxy_that_refuses_new_connections_is_lost_though_the_kept_one_answers() {
 fn new_connections_are_tried_now_and_then_even_if_nobody_asks() {
     let _home = home();
     let (main, backup) = (Proxy::start(Mode::Up("DE")), Proxy::start(Mode::Up("NL")));
-    let w = start(&[&main, &backup], Timing { renew: 500, ..no_country_schedule() });
+    let w = start(&[&main, &backup], Timing { glance_running: 500, ..no_country_schedule() });
     w.wait(LinkPhase::Online, SECS(10));
     let before = main.seen.accepted.load(Ordering::SeqCst);
     thread::sleep(SECS(3));
@@ -653,7 +655,7 @@ fn programs_closed() -> Window {
 
 /// Проверки по расписанию так редки, что в тесте их нет.
 fn seldom() -> Timing {
-    Timing { live: 600_000, live_running: 600_000, live_idle: 600_000, geo_active: 600_000, geo_quiet: 600_000, ..quick() }
+    Timing { live: 600_000, live_running: 600_000, live_idle: 600_000, ..no_country_schedule() }
 }
 
 #[test]
@@ -755,6 +757,107 @@ fn the_heartbeat_keeps_one_connection_and_sees_a_silent_proxy() {
     let took = w.wait(LinkPhase::Reconnecting, SECS(10));
     // срок ответа 3 с на обе пробы вместе, а не на каждую
     assert!(took < Duration::from_millis(3_900), "{took:?}");
+}
+
+/// Прокси вернулся: его находят сами попытки, ни срока, ни кнопки ждать не нужно.
+#[test]
+fn a_proxy_that_is_back_is_found_at_once() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], Timing::default());
+    w.wait(LinkPhase::Online, SECS(10));
+    for broken in [Mode::Refused, Mode::Silent] {
+        eventually("пустое соединение", || proxy.silent_open() >= 1);
+        proxy.set(broken);
+        w.wait(LinkPhase::Reconnecting, SECS(12));
+        thread::sleep(SECS(1));
+        proxy.set(Mode::Up("DE"));
+        let took = w.wait(LinkPhase::Online, SECS(10));
+        assert!(took < Duration::from_millis(900), "{broken:?}: {took:?}");
+        eventually("разморозка", || w.freezer.frozen().is_empty());
+    }
+}
+
+/// Страна сменилась, а новых соединений никто не открывает: видно по взгляду на выход, до расписания.
+#[test]
+fn a_changed_country_is_seen_at_a_glance() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], Timing { glance_running: 300, ..seldom() });
+    w.wait(LinkPhase::Online, SECS(10));
+    let asked = proxy.times("ai.test:80") + proxy.times("ai2.test:80");
+    thread::sleep(SECS(2));
+    assert!(proxy.times("glance.test:80") >= 4);
+    assert_eq!(proxy.times("ai.test:80") + proxy.times("ai2.test:80"), asked, "пока ничего не меняется, службы не спрашивают");
+    proxy.set(Mode::Up("RU"));
+    let took = w.wait(LinkPhase::Blocked, SECS(5));
+    assert!(took < SECS(1), "{took:?}");
+    eventually("заморозка", || w.freezer.freezes.load(Ordering::SeqCst) > 0);
+}
+
+/// Обновление не установилось: проба, которую застала остановка, пропала, но связь проверяет дальше.
+#[test]
+fn a_link_started_again_goes_on_checking() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], quick());
+    w.wait(LinkPhase::Online, SECS(10));
+    proxy.set(Mode::Silent);
+    // проба ушла и ждёт ответа
+    thread::sleep(SECS(1));
+    w.link.stop();
+    thread::sleep(SECS(4));
+    w.link.start_again();
+    w.wait(LinkPhase::Reconnecting, SECS(5));
+    proxy.set(Mode::Up("DE"));
+    w.wait(LinkPhase::Online, SECS(5));
+}
+
+/// Сторож замораживает долго: заслонка закрыта сразу, а возвращение прокси заморозки не ждёт.
+#[test]
+fn a_slow_freeze_holds_nobody() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], quick());
+    w.wait(LinkPhase::Online, SECS(10));
+    w.freezer.slow.store(2_000, Ordering::SeqCst);
+    let t = Instant::now();
+    proxy.set(Mode::Refused);
+    w.wait(LinkPhase::Reconnecting, SECS(1));
+    assert_eq!(w.link.gate().state(), GateState::Shut);
+    proxy.set(Mode::Up("DE"));
+    w.wait(LinkPhase::Online, SECS(1));
+    assert!(t.elapsed() < Duration::from_millis(1_500), "{:?}", t.elapsed());
+    // заморозка закончилась уже после возврата: программы всё равно отпущены
+    eventually("заморозка и разморозка", || w.freezer.thaws.load(Ordering::SeqCst) == 1);
+    assert!(w.freezer.frozen().is_empty() && w.window.view.lock().unwrap().frozen.is_empty());
+}
+
+/// Засыпающая Windows ждёт того, кого извещает: к возврату программы уже заморожены.
+#[test]
+fn before_sleep_programs_are_frozen_first() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], quick());
+    w.wait(LinkPhase::Online, SECS(10));
+    w.freezer.slow.store(300, Ordering::SeqCst);
+    w.link.suspend();
+    assert!(!w.freezer.frozen().is_empty());
+    assert_eq!(w.link.gate().state(), GateState::Shut);
+}
+
+/// Один запасной молчит: переход его не ждёт, а из ответивших выбирается первый по списку.
+#[test]
+fn a_silent_backup_does_not_delay_the_switch() {
+    let _home = home();
+    let (main, silent) = (Proxy::start(Mode::Up("DE")), Proxy::start(Mode::Silent));
+    let (second, third) = (Proxy::start(Mode::Up("NL")), Proxy::start(Mode::Up("FR")));
+    let w = start(&[&main, &silent, &second, &third], quick());
+    w.wait(LinkPhase::Online, SECS(10));
+    let t = Instant::now();
+    main.set(Mode::Refused);
+    eventually("переход на запасной", || Config::load().unwrap().active == "p2");
+    assert!(t.elapsed() < Duration::from_millis(1_500), "{:?}", t.elapsed());
 }
 
 /// Прокси без порта 80: проверка переходит на туннели и больше не придерживает соединения на каждом шаге.

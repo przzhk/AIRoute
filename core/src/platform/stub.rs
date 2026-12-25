@@ -101,6 +101,10 @@ pub fn elevates_as_self() -> bool {
 pub fn run_elevated(_program: &std::path::Path, _args: &[String], _dir: &std::path::Path) -> std::io::Result<u32> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
+pub fn awake_ms() -> u64 {
+    static BORN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BORN.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
 pub fn machine_path() -> String {
     String::new()
 }

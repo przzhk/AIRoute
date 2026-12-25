@@ -1,8 +1,10 @@
 //! Заслонка релея: пускать ли соединения с сервисами ИИ в прокси. Решает связь (core::link), релей только спрашивает.
 //! Пока заслонка открыта, соединению это стоит одного атомарного чтения.
 
+use crate::config::ProxyEntry;
 use crate::hosts::{GROUPS, PRESETS};
 use crate::route::{Route, Rules};
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,11 +14,22 @@ use tokio::sync::watch;
 pub const HOLD: Duration = Duration::from_secs(5);
 /// Насколько свежим должен быть ответ о стране, чтобы пустить новое соединение, мс. Открытое соединение страну выхода
 /// сменить не может, поэтому утечь могут только новые: каждое либо застаёт свежий ответ, либо ждёт своего.
-const FRESH: u64 = 500;
+const FRESH: u64 = 250;
 /// Сколько соединение ждёт ответа о стране.
 const PROOF_WAIT: Duration = Duration::from_secs(8);
 /// Прокси закрыл два соединения почти сразу или последнее из открытых: похоже на конец прокси, а не сайта, мс.
 const TOGETHER: u64 = 300;
+/// Сбои соединений обесценивают прежние ответы о стране не чаще, мс: иначе под градом сбоев ни один ответ не успел бы
+/// пригодиться.
+const DOUBT_AGAIN: u64 = 2_000;
+
+/// Отличает прокси от прокси: правка адреса или пароля — уже другой.
+pub(crate) fn identity(e: &ProxyEntry) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let p = &e.proxy;
+    (&e.id, &p.scheme, &p.host, p.port, &p.user, &p.pass).hash(&mut hasher);
+    hasher.finish()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GateState {
@@ -44,8 +57,8 @@ impl GateState {
 pub enum Report {
     /// Соединение через прокси не открылось или оборвалось: пора проверить связь, не дожидаясь очереди.
     Failure,
-    /// Новое соединение ждёт свежего ответа о стране.
-    Unproven,
+    /// Новое соединение через этот прокси (`identity`) ждёт свежего ответа о стране.
+    Unproven(u64),
     /// К сервисам ИИ снова пошли после долгой тишины.
     Traffic,
     /// Прокси открыл настоящее соединение за столько миллисекунд: это и есть задержка, пробовать отдельно незачем.
@@ -70,6 +83,8 @@ struct Proof {
     since: u64,
     /// Вопросы, заданные раньше, уже ничего не доказывают: с тех пор что-то оборвалось или сменился прокси.
     floor: u64,
+    /// О каком прокси речь (`identity`).
+    of: u64,
 }
 
 pub struct Gate {
@@ -166,12 +181,13 @@ impl Gate {
         }
     }
 
-    /// Прокси подтвердил разрешённую страну; `since` — когда был задан вопрос.
-    pub(crate) fn prove(&self, since: u64) {
+    /// Прокси подтвердил разрешённую страну; `since` — когда был задан вопрос, `good` — на сколько дольше обычного верить
+    /// ответу, мс.
+    pub(crate) fn prove(&self, since: u64, good: u64) {
         // будит ждущих и тогда, когда ответ им не подошёл: им нужен новый вопрос
         self.proof.send_modify(|p| {
             if since >= p.floor {
-                p.since = p.since.max(since);
+                p.since = p.since.max(since + good);
             }
         });
     }
@@ -179,23 +195,36 @@ impl Gate {
     /// Прежние ответы о стране больше ничего не значат.
     pub(crate) fn unprove(&self) {
         let now = self.now();
-        self.proof.send_modify(|p| *p = Proof { since: 0, floor: now });
+        self.proof.send_modify(|p| (p.since, p.floor) = (0, now));
     }
 
-    /// true — страна выхода только что подтверждена. Иначе просит связь спросить и ждёт ответа.
-    pub(super) async fn proven(&self) -> bool {
+    /// То же по сбою одного соединения.
+    pub(crate) fn doubt(&self) {
+        let now = self.now();
+        self.proof.send_if_modified(|p| {
+            let again = p.floor == 0 || now - p.floor >= DOUBT_AGAIN;
+            if again {
+                (p.since, p.floor) = (0, now);
+            }
+            again
+        });
+    }
+
+    /// true — страна выхода прокси `of` только что подтверждена. Иначе просит связь спросить и ждёт ответа.
+    pub(super) async fn proven(&self, of: u64) -> bool {
         let need = self.now().saturating_sub(FRESH).max(1);
         let mut proof = self.proof.subscribe();
         let mut position = self.position.subscribe();
         let answered = async {
             loop {
-                if !self.strict.load(Ordering::Acquire) || proof.borrow_and_update().since >= need {
+                let known = *proof.borrow_and_update();
+                if !self.strict.load(Ordering::Acquire) || known.of == of && known.since >= need {
                     return true;
                 }
                 if position.borrow_and_update().state == GateState::Shut {
                     return false;
                 }
-                self.report(Report::Unproven);
+                self.report(Report::Unproven(of));
                 let alive = tokio::select! {
                     changed = proof.changed() => changed.is_ok(),
                     changed = position.changed() => changed.is_ok(),
@@ -232,11 +261,12 @@ impl Gate {
         self.route.load(Ordering::Relaxed)
     }
 
-    /// Выбран другой прокси.
-    pub fn new_route(&self) {
+    /// Выбран другой прокси (`identity`).
+    pub(crate) fn new_route(&self, of: u64) {
         self.route.fetch_add(1, Ordering::Relaxed);
         self.heard.store(0, Ordering::Relaxed);
-        self.unprove();
+        let now = self.now();
+        self.proof.send_modify(|p| *p = Proof { since: 0, floor: now, of });
     }
 
     /// Прокси прислал данные по соединению, открытому при номере `route`: он жив.
@@ -245,6 +275,11 @@ impl Gate {
         if route == self.route() {
             self.heard.store(self.born.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
         }
+    }
+
+    /// Присылал ли прокси что-нибудь после этого момента.
+    pub(crate) fn heard_since(&self, at: Instant) -> bool {
+        self.heard.load(Ordering::Relaxed) > at.saturating_duration_since(self.born).as_millis() as u64 + 1
     }
 
     /// Сколько прошло с последних данных от прокси.
@@ -340,6 +375,61 @@ mod tests {
         gate.set(GateState::Shut);
         gate.set(GateState::Open);
         assert!(tokio::time::timeout(Duration::from_secs(1), gate.closed(mark)).await.is_ok());
+    }
+
+    /// Пустит ли заслонка соединение через прокси `of` прямо сейчас, без нового ответа.
+    async fn proven_now(gate: &Gate, of: u64) -> bool {
+        tokio::time::timeout(Duration::from_millis(20), gate.proven(of)).await.unwrap_or(false)
+    }
+
+    #[tokio::test]
+    async fn only_a_fresh_answer_about_the_same_proxy_counts() {
+        let gate = Gate::default();
+        gate.strict(true);
+        gate.new_route(1);
+        assert!(!proven_now(&gate, 1).await);
+        gate.prove(gate.now(), 0);
+        assert!(proven_now(&gate, 1).await);
+        assert!(!proven_now(&gate, 2).await, "страну спросили у другого прокси");
+        gate.new_route(2);
+        assert!(!proven_now(&gate, 2).await, "ответ прежнего прокси");
+        gate.prove(gate.now(), 0);
+        tokio::time::sleep(Duration::from_millis(FRESH + 50)).await;
+        assert!(!proven_now(&gate, 2).await, "ответ устарел");
+    }
+
+    /// Службы промолчали, и прежней стране верят ещё полминуты; но вопрос был задан до сна или обрыва.
+    #[tokio::test]
+    async fn an_answer_asked_before_a_break_proves_nothing_however_long_it_is_good() {
+        let gate = Gate::default();
+        gate.strict(true);
+        gate.new_route(1);
+        let asked = gate.now();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        gate.unprove();
+        gate.prove(asked, 30_000);
+        assert!(!proven_now(&gate, 1).await);
+        gate.prove(gate.now(), 30_000);
+        tokio::time::sleep(Duration::from_millis(FRESH + 50)).await;
+        assert!(proven_now(&gate, 1).await);
+    }
+
+    /// Сбои соединений идут градом: ответы между ними всё равно пригождаются.
+    #[tokio::test]
+    async fn a_storm_of_failures_does_not_spoil_every_answer() {
+        let gate = Gate::default();
+        gate.strict(true);
+        gate.new_route(1);
+        tokio::time::sleep(Duration::from_millis(DOUBT_AGAIN + 10)).await;
+        gate.doubt();
+        assert!(!proven_now(&gate, 1).await);
+        for _ in 0..5 {
+            let asked = gate.now();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            gate.doubt();
+            gate.prove(asked, 0);
+            assert!(proven_now(&gate, 1).await);
+        }
     }
 
     #[test]

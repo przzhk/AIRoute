@@ -8,10 +8,11 @@ mod server;
 mod streams;
 mod upstream;
 
+pub(crate) use gate::identity;
 pub use gate::{Gate, GateState, Report, TRAFFIC};
 pub use guard::stand_in;
 pub use local::{guard_serves, relay_alive, request_quit};
-pub(crate) use upstream::{probe_connect, probe_tunnel, tls};
+pub(crate) use upstream::{probe_connect, probe_tunnel, tls, TunnelError};
 pub use upstream::{open_tunnel, Stream};
 
 use crate::config::{config_path, Config, ProxyEntry};
@@ -22,7 +23,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::net::TcpListener;
-use upstream::TunnelError;
 
 pub type Callback = LogFn;
 
@@ -84,8 +84,14 @@ impl Relay {
 
     /// То же, но с видом ошибки: от него зависит код ответа клиенту.
     async fn dial(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), TunnelError> {
-        let cfg = self.config();
-        let Some(e) = cfg.active_proxy() else { return Err("Прокси ещё не сохранён".into()) };
+        self.dial_by(&self.active()?, target).await
+    }
+
+    fn active(&self) -> Result<ProxyEntry, TunnelError> {
+        self.config().active_proxy().cloned().ok_or_else(|| "Прокси ещё не сохранён".into())
+    }
+
+    async fn dial_by(&self, e: &ProxyEntry, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), TunnelError> {
         // на запасной релей не переходит: его страна не проверена, а сбой одного сайта — не сбой прокси.
         // Переходит связь, спросив страну через сам запасной.
         let started = Instant::now();

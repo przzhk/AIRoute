@@ -22,9 +22,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /// Почему не открылся туннель. От вида зависит код ответа клиенту.
 #[derive(Debug)]
-pub(super) enum TunnelError {
+pub(crate) enum TunnelError {
     /// Прокси не принял или требует логин и пароль: клиенту — 407.
     Auth(&'static str),
+    /// Прокси ответил, но этот туннель открывать не стал.
+    Denied(String),
     Other(String),
 }
 
@@ -34,8 +36,13 @@ impl TunnelError {
     pub(super) fn status(&self) -> u16 {
         match self {
             TunnelError::Auth(_) => 407,
-            TunnelError::Other(_) => 502,
+            TunnelError::Denied(_) | TunnelError::Other(_) => 502,
         }
+    }
+
+    /// Прокси сам ответил отказом, а не пропал.
+    pub(crate) fn answered(&self) -> bool {
+        !matches!(self, TunnelError::Other(_))
     }
 }
 
@@ -43,7 +50,7 @@ impl fmt::Display for TunnelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TunnelError::Auth(text) => f.write_str(text),
-            TunnelError::Other(text) => f.write_str(text),
+            TunnelError::Denied(text) | TunnelError::Other(text) => f.write_str(text),
         }
     }
 }
@@ -124,8 +131,8 @@ tokio::task_local! {
 
 /// Туннель для пробы связи. Windows после отказа (порт закрыт) пробует ещё две секунды и только потом говорит о нём;
 /// пробе этого ждать нельзя.
-pub(crate) async fn probe_tunnel(p: &Proxy, singbox_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, String> {
-    PROBE.scope((), open_tunnel(p, singbox_ports, id, target, timeout)).await
+pub(crate) async fn probe_tunnel(p: &Proxy, singbox_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, TunnelError> {
+    PROBE.scope((), open(p, singbox_ports, id, target, timeout)).await
 }
 
 /// Соединение, отказ в котором виден сразу: для пустого соединения связи с прокси.
@@ -222,7 +229,7 @@ fn check_reply(head: &[u8]) -> Result<(), TunnelError> {
     match reply.code.unwrap_or(0) {
         200..=299 => Ok(()),
         407 => Err(BAD_LOGIN),
-        code => Err(format!("Прокси отказал: {code} {}", reply.reason.unwrap_or("")).into()),
+        code => Err(TunnelError::Denied(format!("Прокси отказал: {code} {}", reply.reason.unwrap_or("")))),
     }
 }
 
@@ -303,7 +310,7 @@ async fn socks5_reply(s: &mut TcpStream) -> Result<(), TunnelError> {
             5 => "соединение отклонено",
             _ => "ошибка",
         };
-        return Err(format!("Прокси отказал: {why}").into());
+        return Err(TunnelError::Denied(format!("Прокси отказал: {why}")));
     }
     let address = match head[3] {
         1 => 4,
