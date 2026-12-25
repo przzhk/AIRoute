@@ -16,7 +16,6 @@ input,textarea{caret-color:var(--good)}
 :focus{outline:none}
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 :is(h1,h2):focus-visible{outline:none}
-#boot{z-index:-1}
 
 .ico{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 .ico.small{width:16px;height:16px;stroke-width:2}

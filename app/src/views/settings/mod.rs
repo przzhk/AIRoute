@@ -8,7 +8,7 @@ use crate::components::copy::CopyButton;
 use crate::components::pref_rows::{AutostartRow, NotifyRow, ThemeRow};
 use crate::components::row::Row;
 use crate::ipc::{api, host};
-use crate::store::{quietly, St, Store};
+use crate::store::{St, Store};
 use guard::Guard;
 use leptos::prelude::*;
 use updates::Updates;
@@ -63,8 +63,8 @@ fn Maintenance() -> impl IntoView {
     view! {
         <section class="list" aria-label="Обслуживание">
             <Row title="Диагностика">
-                <Button size=Size::Small on:click=move |_| quietly(api::open_log(), |_| {})>"Журнал"</Button>
-                <Button size=Size::Small on:click=move |_| quietly(api::open_dir(), |_| {})>"Папка"</Button>
+                <Button size=Size::Small on:click=move |_| store.press(api::open_log(), |_| {})>"Журнал"</Button>
+                <Button size=Size::Small on:click=move |_| store.press(api::open_dir(), |_| {})>"Папка"</Button>
             </Row>
             <Row title="Локальный адрес">
                 <span class="mono">{move || address.get()}</span>

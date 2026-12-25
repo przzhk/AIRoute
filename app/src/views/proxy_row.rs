@@ -14,7 +14,9 @@ use airoute_contract::{LinkPhase, ProxyView, State};
 use leptos::ev::{KeyboardEvent, SubmitEvent};
 use leptos::html::Input;
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
+use web_sys::HtmlElement;
 
 /// Прокси и куда его можно передвинуть среди запасных.
 #[derive(Clone, PartialEq)]
@@ -130,13 +132,30 @@ fn Rename(entry: Entry) -> impl IntoView {
             input.select();
         });
     });
+    // форма уходит вместе с фокусом: вернуть его кнопке «⋯» той же строки
+    let back = move || {
+        let row = node.get_untracked().and_then(|input| input.closest("li, section").ok().flatten());
+        let Some(row) = row else { return };
+        // после кадра: строка уже без формы
+        request_animation_frame(move || {
+            let dots = row.query_selector("[aria-haspopup=menu]").ok().flatten();
+            if let Some(dots) = dots.and_then(|dots| dots.dyn_into::<HtmlElement>().ok()) {
+                let _ = dots.focus();
+            }
+        });
+    };
     let save = move |e: SubmitEvent| {
         e.prevent_default();
+        back();
         entry.rename();
+    };
+    let drop_typed = move || {
+        back();
+        entry.typed.set(None);
     };
     let cancel = move |e: KeyboardEvent| {
         if e.key() == "Escape" {
-            entry.typed.set(None);
+            drop_typed();
         }
     };
     view! {
@@ -146,7 +165,7 @@ fn Rename(entry: Entry) -> impl IntoView {
                     on:input=move |e| entry.typed.set(Some(event_target_value(&e))) />
             </label>
             <Button kind="submit" variant=Variant::Primary>"Сохранить"</Button>
-            <Button variant=Variant::Ghost on:click=move |_| entry.typed.set(None)>"Отмена"</Button>
+            <Button variant=Variant::Ghost on:click=move |_| drop_typed()>"Отмена"</Button>
         </form>
     }
 }

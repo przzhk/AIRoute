@@ -33,7 +33,6 @@
 .offers .part+.part{border-top:1px solid var(--border)}
 .setup .route{--u:44px;--lvl:120px;--pw:200px;--ph:96px;--cw:88px;--flag:88px;--w:12px;grid-template-columns:var(--pw) minmax(100px,220px) var(--cw)}
 .setup .route .flat.low{display:none}
-.setup .state-line{display:flex;align-items:center;gap:10px;font-size:16px;line-height:24px}
 @container win (max-width:900px){
   .setup{grid-template-columns:264px minmax(0,1fr)}
   .climb{margin-left:20px}

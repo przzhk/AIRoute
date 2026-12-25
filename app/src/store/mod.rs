@@ -144,6 +144,16 @@ impl Store {
         self.start(api::set_option(name, value.into()));
     }
 
+    /// Действие по нажатию, об удаче которого сказать нечего: о неудаче говорим всё равно.
+    pub fn press<T: 'static>(self, request: impl Future<Output = Result<T, String>> + 'static, then: impl FnOnce(T) + 'static) {
+        spawn_local(async move {
+            match request.await {
+                Ok(value) => then(value),
+                Err(e) => self.toasts.error(e),
+            }
+        });
+    }
+
     /// Действие, которое отвечает фразой для человека: показать её или ошибку. true, если получилось.
     pub async fn announce(self, action: impl Future<Output = Result<String, String>>) -> bool {
         match action.await {

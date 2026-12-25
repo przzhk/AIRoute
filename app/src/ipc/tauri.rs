@@ -34,7 +34,12 @@ fn error_text(e: JsValue) -> String {
 }
 
 /// Подписка на событие программы, на всю жизнь окна.
-pub fn on<T: DeserializeOwned + 'static>(event: &'static str, mut receive: impl FnMut(T) + 'static) {
+pub fn on<T: DeserializeOwned + 'static>(event: &'static str, receive: impl FnMut(T) + 'static) {
+    spawn_local(listen(event, receive));
+}
+
+/// То же с ожиданием: после него события уже не пропадают.
+pub async fn listen<T: DeserializeOwned + 'static>(event: &'static str, mut receive: impl FnMut(T) + 'static) {
     let callback = Closure::<dyn FnMut(JsValue)>::new(move |message: JsValue| {
         match serde_wasm_bindgen::from_value(Reflect::get(&message, &"payload".into()).unwrap_or_default()) {
             Ok(payload) => receive(payload),
@@ -42,11 +47,9 @@ pub fn on<T: DeserializeOwned + 'static>(event: &'static str, mut receive: impl 
         }
     });
     let target = args([("kind", "Any".into())]);
-    let listen = args([("event", event.into()), ("target", target), ("handler", transform_callback(callback.as_ref().unchecked_ref()))]);
+    let request = args([("event", event.into()), ("target", target), ("handler", transform_callback(callback.as_ref().unchecked_ref()))]);
     callback.forget();
-    spawn_local(async move {
-        if let Err(e) = invoke("plugin:event|listen", listen).await {
-            leptos::logging::error!("подписка на {event}: {}", error_text(e));
-        }
-    });
+    if let Err(e) = invoke("plugin:event|listen", request).await {
+        leptos::logging::error!("подписка на {event}: {}", error_text(e));
+    }
 }
