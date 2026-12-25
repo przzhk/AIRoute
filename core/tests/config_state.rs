@@ -222,6 +222,25 @@ fn export_with_secrets_round_trip() {
     assert!(m.proxies.iter().all(|e| !["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"].contains(&e.id.as_str())), "новые id");
 }
 
+/// Ключ proxycheck.io хранится как пароли: в файле защищён, в экспорт без паролей не попадает.
+#[test]
+fn the_proxycheck_key_is_kept_like_a_password() {
+    let _g = home();
+    let mut c = sample();
+    c.proxycheck_key = "KEY-1111-2222".into();
+    c.save().unwrap();
+    let disk = std::fs::read_to_string(config_path()).unwrap();
+    assert!(disk.contains("proxycheck_key"));
+    #[cfg(windows)]
+    assert!(!disk.contains("KEY-1111-2222"), "{disk}");
+    assert_eq!(Config::load().unwrap().proxycheck_key, "KEY-1111-2222");
+    assert!(!serde_json::to_string(&c.export_json(false)).unwrap().contains("KEY-1111"));
+    assert!(serde_json::to_string(&c.export_json(true)).unwrap().contains("KEY-1111-2222"));
+    // файл без ключа его не стирает
+    let without = Config::parse_import(serde_json::to_string(&c.export_json(false)).unwrap().as_bytes()).unwrap();
+    assert_eq!(c.merge_import(without).0.proxycheck_key, "KEY-1111-2222");
+}
+
 // ---------- P2-03: импорт ----------
 
 #[test]

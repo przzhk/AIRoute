@@ -84,6 +84,9 @@ pub struct Config {
     /// Замораживать при этом сами программы.
     pub freeze: bool,
     pub theme: String,
+    /// Ключ proxycheck.io, если человек его ввёл. В файле лежит защищённым, как пароли прокси.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub proxycheck_key: String,
     pub token: String,
     /// Мастер первой настройки пройден или пропущен.
     pub setup_done: bool,
@@ -113,6 +116,7 @@ impl Default for Config {
             protect: true,
             freeze: true,
             theme: "system".into(),
+            proxycheck_key: String::new(),
             token: String::new(),
             setup_done: false,
         }
@@ -188,6 +192,8 @@ impl Config {
                     }
                     e.proxy.pass = secret;
                 }
+                // без ключа всё работает, поэтому нерасшифрованный просто забывается
+                c.proxycheck_key = crate::platform::unprotect(&c.proxycheck_key);
                 if !c.proxies.iter().any(|e| e.id == c.active) {
                     c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
                 }
@@ -255,6 +261,7 @@ impl Config {
         for e in disk.proxies.iter_mut() {
             e.proxy.pass = crate::platform::try_protect(&e.proxy.pass)?;
         }
+        disk.proxycheck_key = crate::platform::try_protect(&disk.proxycheck_key)?;
         let body = serde_json::to_vec_pretty(&disk).map_err(|e| e.to_string())?;
         crate::owned::write_atomic(&config_path(), &body)
     }
@@ -328,7 +335,7 @@ impl Config {
 }
 
 impl Config {
-    /// Файл экспорта. Без `with_secrets` в нём нет паролей, UUID и ссылок VLESS.
+    /// Файл экспорта. Без `with_secrets` в нём нет паролей, UUID, ссылок VLESS и ключа proxycheck.io.
     /// Внутренние поля (токен, порт релея) не попадают никогда.
     pub fn export_json(&self, with_secrets: bool) -> serde_json::Value {
         let mut c = self.clone();
@@ -336,6 +343,7 @@ impl Config {
             for e in c.proxies.iter_mut() {
                 e.proxy = e.proxy.without_secrets();
             }
+            c.proxycheck_key.clear();
         }
         let mut v = serde_json::to_value(&c).unwrap_or_default();
         if let Some(o) = v.as_object_mut() {
@@ -364,6 +372,9 @@ impl Config {
         let mut out = inc.clone();
         out.proxy = None;
         out.token = self.token.clone();
+        if out.proxycheck_key.is_empty() {
+            out.proxycheck_key = self.proxycheck_key.clone();
+        }
         out.home_proxy = String::new();
         out.relay_port = self.relay_port;
         out.setup_done = self.setup_done || inc.setup_done;

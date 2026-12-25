@@ -11,6 +11,7 @@ pub mod owned;
 pub mod platform;
 pub mod proxy;
 pub mod relay;
+pub mod reputation;
 pub mod route;
 pub mod singbox;
 pub mod stats;
