@@ -218,7 +218,7 @@ fn hide_instead_of_closing(w: &WebviewWindow, also_on_blur: bool) {
 
 /// Главное окно не создалось при запуске программы.
 pub(crate) fn main_failed(error: &str) {
-    creation_failed(Kind::Main, error);
+    creation_failed(Kind::Main, &error);
 }
 
 fn creation_failed(kind: Kind, error: &dyn std::fmt::Display) {
