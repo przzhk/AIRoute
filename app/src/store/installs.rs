@@ -1,9 +1,9 @@
-//! Установка Claude Code и Codex CLI. Живёт вне страниц: человек может уйти в другой раздел,
+//! Установка программ по кнопке. Живёт вне страниц: человек может уйти в другой раздел или закончить настройку,
 //! а ход и ошибка должны ждать его там, где он нажал «Установить».
 
 use super::{quietly, Store};
 use crate::ipc::{api, on};
-use airoute_contract::{InstallProgress, Stage, Tool};
+use airoute_contract::{AppId, AppOffer, InstallProgress, Installable, Stage};
 use leptos::prelude::*;
 use std::collections::HashMap;
 use wasm_bindgen_futures::spawn_local;
@@ -16,82 +16,106 @@ pub enum Job {
 
 #[derive(Clone, Copy)]
 pub struct Installs {
-    jobs: RwSignal<HashMap<Tool, Job>>,
-    listening: StoredValue<bool>,
+    jobs: RwSignal<HashMap<Installable, Job>>,
+    /// Как поставить программы с окнами на этом компьютере.
+    offers: RwSignal<Vec<AppOffer>>,
+    started: StoredValue<bool>,
 }
 
 impl Installs {
     pub(super) fn new() -> Installs {
-        Installs { jobs: RwSignal::new(HashMap::new()), listening: StoredValue::new(false) }
+        Installs { jobs: RwSignal::new(HashMap::new()), offers: RwSignal::new(Vec::new()), started: StoredValue::new(false) }
     }
 
-    /// Что сейчас с установкой инструмента; None — её нет.
-    pub fn job(self, tool: Tool) -> Memo<Option<Job>> {
-        self.listen();
-        Memo::new(move |_| self.jobs.with(|jobs| jobs.get(&tool).cloned()))
+    /// Что сейчас с установкой; None — её нет.
+    pub fn job(self, target: Installable) -> Memo<Option<Job>> {
+        self.start();
+        Memo::new(move |_| self.jobs.with(|jobs| jobs.get(&target).cloned()))
     }
 
-    fn listen(self) {
-        if self.listening.get_value() {
+    /// Идёт ли установка или ждёт повтора после ошибки. Для вычислений: читает с подпиской.
+    pub fn pending(self, target: Installable) -> bool {
+        self.jobs.with(|jobs| jobs.contains_key(&target))
+    }
+
+    pub fn offer(self, app: AppId) -> Memo<Option<AppOffer>> {
+        self.start();
+        Memo::new(move |_| self.offers.with(|offers| offers.iter().find(|o| o.id == app).copied()))
+    }
+
+    fn start(self) {
+        if self.started.get_value() {
             return;
         }
-        self.listening.set_value(true);
-        on("install", move |InstallProgress { tool, stage, percent }| {
-            self.jobs.update(|jobs| match jobs.get(&tool) {
+        self.started.set_value(true);
+        quietly(api::app_offers(), move |offers| self.offers.set(offers));
+        on("install", move |InstallProgress { target, stage, percent }| {
+            self.jobs.update(|jobs| match jobs.get(&target) {
                 Some(Job::Failed(_)) => {}
                 job => {
                     let cancelling = matches!(job, Some(Job::Running { cancelling: true, .. }));
-                    jobs.insert(tool, Job::Running { stage, percent, cancelling });
+                    jobs.insert(target, Job::Running { stage, percent, cancelling });
                 }
             });
         });
     }
 
-    fn running(self, tool: Tool) -> bool {
-        self.jobs.with_untracked(|jobs| matches!(jobs.get(&tool), Some(Job::Running { .. })))
+    fn running(self, target: Installable) -> bool {
+        self.jobs.with_untracked(|jobs| matches!(jobs.get(&target), Some(Job::Running { .. })))
     }
 
-    pub fn install(self, tool: Tool, store: Store) {
-        self.listen();
-        if self.running(tool) {
+    pub fn install(self, target: Installable, name: String, store: Store) {
+        self.start();
+        if self.running(target) {
             return;
         }
         self.jobs.update(|jobs| {
-            jobs.insert(tool, Job::Running { stage: Stage::Prepare, percent: None, cancelling: false });
+            jobs.insert(target, Job::Running { stage: Stage::Prepare, percent: None, cancelling: false });
         });
         spawn_local(async move {
-            match api::install_tool(tool).await {
+            let done = api::install_tool(target).await;
+            if done.as_ref().is_err_and(|e| e.to_lowercase().contains("отменен")) {
+                return self.forget(target);
+            }
+            // свежие сведения берём до того, как убрать линию: иначе мелькнёт «не установлен»
+            if let Ok(state) = api::state().await {
+                store.app.publish(state);
+            }
+            if let Installable::App(_) = target {
+                store.native.refresh().await;
+            }
+            match done {
                 Ok(()) => {
-                    // состояние с «установлен» берём до того, как убрать линию: иначе мелькнёт «не установлен»
-                    if let Ok(state) = api::state().await {
-                        store.app.publish(state);
-                    }
-                    self.forget(tool);
-                    store.toasts.ok(format!("{} установлен и подключён", tool.name()));
+                    self.forget(target);
+                    store.toasts.ok(format!("{name} установлен и подключён"));
                 }
-                Err(e) if e.to_lowercase().contains("отменен") => self.forget(tool),
+                // программа встала, но не подключилась: кнопка установки ей больше не нужна
+                Err(e) if matches!(target, Installable::App(app) if store.native.installed().with_untracked(|all| all.get(&app) == Some(&true))) => {
+                    self.forget(target);
+                    store.toasts.error(e);
+                }
                 Err(e) => self.jobs.update(|jobs| {
-                    jobs.insert(tool, Job::Failed(e));
+                    jobs.insert(target, Job::Failed(e));
                 }),
             }
         });
     }
 
-    pub fn cancel(self, tool: Tool) {
-        if !self.running(tool) {
+    pub fn cancel(self, target: Installable) {
+        if !self.running(target) {
             return;
         }
         self.jobs.update(|jobs| {
-            if let Some(Job::Running { cancelling, .. }) = jobs.get_mut(&tool) {
+            if let Some(Job::Running { cancelling, .. }) = jobs.get_mut(&target) {
                 *cancelling = true;
             }
         });
-        quietly(api::cancel_install(tool), |()| {});
+        quietly(api::cancel_install(target), |()| {});
     }
 
-    fn forget(self, tool: Tool) {
+    fn forget(self, target: Installable) {
         self.jobs.update(|jobs| {
-            jobs.remove(&tool);
+            jobs.remove(&target);
         });
     }
 }

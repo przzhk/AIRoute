@@ -6,6 +6,7 @@ use crate::owned::{Ledger, Store};
 use crate::platform;
 use crate::tools::{self, Tool};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Один снимок файла до первой правки AIRoute (на случай ручного отката). Повторно не перезаписывается.
@@ -361,8 +362,14 @@ pub fn codex_connected(port: u16) -> bool {
 
 /// true — файл .env изменился: уже запущенной службе Codex нужно перечитать его.
 pub fn set_codex_env(on: bool, port: u16) -> Result<bool, String> {
-    let installed = || tools::installed(Tool::CodexCli);
+    let installed = || codex_present(tools::installed(Tool::CodexCli), platform::installed_apps);
     connect_codex(&codex_home(), &home_dir().join(".codex"), &Ledger::standard(), installed, on, port)
+}
+
+/// Приложение ChatGPT запускает тот же codex.exe, а настройки прокси Windows тот не читает:
+/// без .env уже первый запуск приложения идёт к chatgpt.com напрямую.
+fn codex_present(cli: bool, apps: impl FnOnce() -> HashMap<String, bool>) -> bool {
+    cli || apps().get("chatgpt") == Some(&true)
 }
 
 /// `home` — папка, которую читает Codex сейчас, `usual` — ~/.codex.
@@ -543,6 +550,14 @@ mod tests {
 
     fn book(dir: &Path) -> Ledger {
         Ledger::at(dir.join("owned.json"))
+    }
+
+    #[test]
+    fn the_chatgpt_app_counts_as_codex() {
+        let apps = |on| move || HashMap::from([("chatgpt".to_string(), on), ("claude".to_string(), true)]);
+        assert!(codex_present(false, apps(true)));
+        assert!(codex_present(true, apps(false)));
+        assert!(!codex_present(false, apps(false)));
     }
 
     #[test]

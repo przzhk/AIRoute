@@ -6,7 +6,7 @@ use leptos::html::Input;
 use leptos::prelude::*;
 
 /// Поле, в которое ввод переходит сразу, как оно появилось.
-fn focused() -> NodeRef<Input> {
+pub fn focused() -> NodeRef<Input> {
     let node = NodeRef::<Input>::new();
     Effect::new(move |_| {
         // после кадра: лист, в котором стоит поле, сначала берёт фокус себе
@@ -71,7 +71,7 @@ fn LineField(draft: ProxyDraft, auto_focus: bool) -> impl IntoView {
     let wrong = move || draft.seen.with(|s| matches!(s, Some(Err(_))));
     view! {
         <label class="lbl">
-            "Строка прокси или ссылка vless://"
+            "Строка прокси или ссылка vless://, hysteria2://"
             <span class="field big" class:error=wrong>
                 <input class="mono" node_ref=node prop:value=move || draft.line.get() on:input=move |e| draft.line.set(event_target_value(&e))
                     aria-invalid=move || wrong().then_some("true") placeholder="203.0.113.10:8080:login:password" spellcheck="false" autocomplete="off" />
@@ -88,7 +88,7 @@ fn note(seen: Option<Seen>) -> impl IntoView {
             view! { <dl class="parsed">{parts.into_iter().map(part).collect_view()}</dl> }.into_any()
         }
         Some(Err(why)) => view! { <span class="pf-note bad"><Ico icon=Icon::ALERT />{why}</span> }.into_any(),
-        None => view! { <span class="pf-note">"HTTP, HTTPS, SOCKS5 или VLESS"</span> }.into_any(),
+        None => view! { <span class="pf-note">"HTTP, HTTPS, SOCKS5, VLESS или Hysteria2"</span> }.into_any(),
     }
 }
 

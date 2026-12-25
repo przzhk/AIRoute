@@ -1,5 +1,6 @@
 //! Прокси в списке: рабочий карточкой, запасной строкой. Действия у них общие и лежат в меню.
 
+use super::reputation::ReputationLine;
 use crate::components::button::{Button, Size, Variant};
 use crate::components::flag::Flag;
 use crate::components::ico::{Ico, Icon};
@@ -7,6 +8,7 @@ use crate::components::menu::Menu;
 use crate::components::route::{use_exit, CountryNode};
 use crate::ipc::{api, host};
 use crate::kit::format::country_name;
+use crate::server::RemoveFromServer;
 use crate::store::{Ping, St, Store};
 use airoute_contract::{LinkPhase, ProxyView, State};
 use leptos::ev::{KeyboardEvent, SubmitEvent};
@@ -111,6 +113,7 @@ fn Actions(entry: Entry) -> impl IntoView {
                 <button type="button" role="menuitem" disabled=move || down.get().is_none() on:click=move |_| step(false, down)><Ico icon=Icon::ARROW_DOWN />"Ниже"</button>
             </Show>
             <hr />
+            <RemoveFromServer id=entry.id />
             <button type="button" role="menuitem" class="bad" on:click=move |_| entry.remove()><Ico icon=Icon::TRASH />"Удалить"</button>
         </Menu>
     }
@@ -160,7 +163,11 @@ fn Incomplete(entry: Entry) -> impl IntoView {
 }
 
 #[component]
-pub fn NowCard(id: String) -> impl IntoView {
+pub fn NowCard(
+    id: String,
+    /// Открыт ли лист репутации: сам он живёт вне карточки.
+    reputation: RwSignal<bool>,
+) -> impl IntoView {
     let entry = use_entry(id);
     let st = St::get();
     let phase = st.pick(|s| s.link.phase);
@@ -196,6 +203,7 @@ pub fn NowCard(id: String) -> impl IntoView {
                 <Show when=move || place.with(|p| !p.is_empty())><p class:bad=bad>{move || place.get()}</p></Show>
                 <p class="mono muted" title=move || address.get()>{move || address.get()}</p>
                 <Incomplete entry=entry />
+                <ReputationLine open=reputation />
             </div>
             <span class="num-big">
                 {move || match (ping.get(), ms.get()) {

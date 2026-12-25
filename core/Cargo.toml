@@ -17,6 +17,15 @@ sha2 = "0.11"
 httparse = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 webpki-roots = "0.26"
+# открытый ключ из сертификата Hysteria2; обе библиотеки уже в дереве через rustls
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
+rustls-pki-types = "1"
+# SSH для настройки своего сервера. ring вместо aws-lc: тот не собирается под windows-gnu
+russh = { version = "0.67.1", default-features = false, features = [
+    "ring", "rsa", "key-ecdsa", "key-encryption", "kex-ecdh", "kex-mlkem", "kex-dh",
+    "cipher-aes-ctr", "cipher-aes-gcm",
+] }
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 png = "0.17"

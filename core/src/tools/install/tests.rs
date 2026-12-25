@@ -9,19 +9,20 @@ use std::net::TcpListener;
 use std::sync::Mutex;
 
 #[derive(Clone)]
-enum Answer {
+pub(crate) enum Answer {
     Body(Vec<u8>),
+    Redirect(&'static str),
     Status(u16),
     /// Обещает больше, чем отдаёт, и молчит.
     Stall(Vec<u8>),
 }
 
-struct Server {
-    proxy: String,
-    asked: Arc<Mutex<Vec<String>>>,
+pub(crate) struct Server {
+    pub proxy: String,
+    pub asked: Arc<Mutex<Vec<String>>>,
 }
 
-fn serve(routes: Vec<(&str, Answer)>) -> Server {
+pub(crate) fn serve(routes: Vec<(&str, Answer)>) -> Server {
     let routes: HashMap<String, Answer> = routes.into_iter().map(|(url, a)| (url.to_string(), a)).collect();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy = format!("http://{}", listener.local_addr().unwrap());
@@ -50,6 +51,9 @@ fn serve(routes: Vec<(&str, Answer)>) -> Server {
                             let _ = stream.write_all(&body);
                         }
                     }
+                    Answer::Redirect(to) => {
+                        let _ = stream.write_all(format!("HTTP/1.1 307 X\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+                    }
                     Answer::Status(status) => {
                         let _ = stream.write_all(head(status, 0).as_bytes());
                     }
@@ -66,19 +70,22 @@ fn serve(routes: Vec<(&str, Answer)>) -> Server {
 }
 
 /// Что «делает» поддельный установщик на очередном шаге: пишет строки и, может быть, заканчивает.
-type Program = Box<dyn FnMut(usize, &Run) -> (Vec<String>, Option<i32>) + Send>;
+pub(crate) type Program = Box<dyn FnMut(usize, &Run) -> (Vec<String>, Option<i32>) + Send>;
 
-struct Fake {
-    signer: Result<String, String>,
-    free: u64,
-    program: Mutex<Option<Program>>,
-    path: Mutex<Vec<PathBuf>>,
-    started: Mutex<usize>,
-    killed: Arc<AtomicBool>,
+pub(crate) struct Fake {
+    pub signer: Result<String, String>,
+    pub free: u64,
+    pub program: Mutex<Option<Program>>,
+    pub path: Mutex<Vec<PathBuf>>,
+    pub started: Mutex<usize>,
+    pub killed: Arc<AtomicBool>,
+    pub elevates: bool,
+    /// Что ответит `installed`; выставляет поддельный установщик.
+    pub present: Arc<AtomicBool>,
 }
 
 impl Fake {
-    fn new(signer: &str, program: impl FnMut(usize, &Run) -> (Vec<String>, Option<i32>) + Send + 'static) -> Fake {
+    pub(crate) fn new(signer: &str, program: impl FnMut(usize, &Run) -> (Vec<String>, Option<i32>) + Send + 'static) -> Fake {
         Fake {
             signer: Ok(signer.into()),
             free: u64::MAX,
@@ -86,6 +93,8 @@ impl Fake {
             path: Mutex::default(),
             started: Mutex::default(),
             killed: Arc::default(),
+            elevates: true,
+            present: Arc::default(),
         }
     }
 }
@@ -138,6 +147,12 @@ impl Machine for Fake {
         self.path.lock().unwrap().push(dir.to_path_buf());
         Ok(())
     }
+    fn can_elevate(&self) -> bool {
+        self.elevates
+    }
+    fn installed(&self, _app: AppId) -> bool {
+        self.present.load(Ordering::SeqCst)
+    }
 }
 
 const CLAUDE: &str = "http://vendor.test/claude";
@@ -164,7 +179,7 @@ fn with(mut routes: Vec<(&'static str, Answer)>, url_end: &str, answer: Answer) 
     routes
 }
 
-fn setup(root: &Path, proxy: &str) -> Setup {
+pub(crate) fn setup(root: &Path, proxy: &str) -> Setup {
     let places = Places {
         home: root.join("home"),
         local: root.join("local"),
@@ -179,6 +194,8 @@ fn setup(root: &Path, proxy: &str) -> Setup {
         proxy: proxy.into(),
         claude_releases: CLAUDE.into(),
         codex_releases: CODEX.into(),
+        apps: &desktop::PROGRAMS,
+        turn: Arc::default(),
         temp: root.join("temp"),
         places,
         system_root: root.join("Windows"),
@@ -196,17 +213,17 @@ fn puts(file: PathBuf) -> impl FnMut(usize, &Run) -> (Vec<String>, Option<i32>) 
     }
 }
 
-type Seen = Arc<Mutex<Vec<(Stage, Option<u8>)>>>;
+pub(crate) type Seen = Arc<Mutex<Vec<(Stage, Option<u8>)>>>;
 
-async fn run(tool: Tool, setup: &Setup, machine: &Fake) -> (Result<PathBuf, String>, Seen) {
+pub(crate) async fn run(target: impl Into<Installable>, setup: &Setup, machine: &Fake) -> (Result<Option<PathBuf>, String>, Seen) {
     let seen = Seen::default();
     let log = seen.clone();
     let progress = move |stage, percent| log.lock().unwrap().push((stage, percent));
-    let done = install(tool, setup, machine, &progress, &Cancel::default()).await;
+    let done = install(target.into(), setup, machine, &progress, &Cancel::default()).await;
     (done, seen)
 }
 
-fn nothing_left(setup: &Setup) -> bool {
+pub(crate) fn nothing_left(setup: &Setup) -> bool {
     std::fs::read_dir(&setup.temp).unwrap().next().is_none()
 }
 
@@ -227,7 +244,7 @@ async fn claude_is_downloaded_through_the_proxy_checked_installed_and_added_to_p
         puts(target.clone())(tick, run)
     });
     let (done, seen) = run(Tool::ClaudeCode, &setup, &machine).await;
-    assert_eq!(done, Ok(installed.clone()));
+    assert_eq!(done, Ok(Some(installed.clone())));
     assert_eq!(*machine.path.lock().unwrap(), [installed.parent().unwrap()]);
     let seen = seen.lock().unwrap();
     assert_eq!((seen.first(), seen.last()), (Some(&(Stage::Prepare, None)), Some(&(Stage::Install, None))));
@@ -254,7 +271,7 @@ async fn every_failure_says_what_to_do_and_leaves_nothing_behind() {
         ("подменённый файл", with(claude_routes(), "claude.exe", Answer::Body(b"other".to_vec())), ok(), "контрольная сумма"),
         ("чужая подпись", claude_routes(), Fake::new("Somebody Else", |_, _| panic!("не запускать")), "Подпись скачанного файла"),
         ("нет подписи", claude_routes(), Fake { signer: Err("нет".into()), ..ok() }, "Подпись скачанного файла"),
-        ("нет места", claude_routes(), Fake { free: 1000, ..ok() }, NO_SPACE),
+        ("нет места", claude_routes(), Fake { free: 1000, ..ok() }, "нужно около 1,5 ГБ"),
         ("запрещено политикой", claude_routes(), fail(1, "File cannot be loaded because running scripts is disabled on this system"), POLICY),
         ("антивирус", claude_routes(), fail(1, "Operation did not complete: the file contains a virus"), ANTIVIRUS),
         ("непонятная ошибка", claude_routes(), fail(1, "something odd"), "Установщик завершился с ошибкой: something odd."),
@@ -301,7 +318,7 @@ async fn cancel_stops_a_download() {
         }
     };
     let started = std::time::Instant::now();
-    let done = install(Tool::ClaudeCode, &setup, &machine, &progress, &cancel).await;
+    let done = install(Tool::ClaudeCode.into(), &setup, &machine, &progress, &cancel).await;
     assert_eq!(done, Err(CANCELLED.into()));
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(nothing_left(&setup));
@@ -324,7 +341,7 @@ async fn cancel_and_time_limit_kill_the_running_installer() {
             }
             (vec![], None)
         });
-        let done = install(Tool::ClaudeCode, &setup, &machine, &|_, _| {}, &cancel).await;
+        let done = install(Tool::ClaudeCode.into(), &setup, &machine, &|_, _| {}, &cancel).await;
         let error = done.unwrap_err();
         assert!(if limit { error.contains(TOO_LONG) } else { error == CANCELLED }, "{error}");
         assert_eq!(*machine.started.lock().unwrap(), 1);
@@ -383,7 +400,7 @@ async fn codex_runs_the_signed_script_behind_the_proxy_and_shows_the_download() 
         }
     });
     let (done, seen) = run(Tool::CodexCli, &setup, &machine).await;
-    assert_eq!(done, Ok(installed));
+    assert_eq!(done, Ok(Some(installed)));
     use Stage::{Download, Install, Prepare};
     assert_eq!(*seen.lock().unwrap(), [(Prepare, None), (Download, None), (Download, Some(0)), (Download, Some(50)), (Download, Some(100)), (Install, None)]);
     assert!(machine.path.lock().unwrap().is_empty(), "PATH прописывает сам установщик");

@@ -1,7 +1,7 @@
 //! Состояние программы, собранное из адреса страницы. Без времени и без DOM: часы передаются снаружи.
 
 use super::data;
-use airoute_contract::{AppId, AppView, FrozenView, GuardView, LinkPhase, LinkView, State, Theme, Tool, ToolView, ToolsView};
+use airoute_contract::{AppId, AppView, FrozenView, GuardView, LinkPhase, LinkView, ServerView, State, Theme, Tool, ToolView, ToolsView};
 use std::collections::BTreeMap;
 
 /// Программы: имя в адресе страницы, обычное и длинное название.
@@ -170,7 +170,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
         apps: apps.into(),
         country: String::new(),
         ip: String::new(),
-        version: "2.6.0".into(),
+        version: "2.7.0".into(),
         link: LinkView { since: now, on_backup: has("backup"), ..LinkView::default() },
         guard: GuardView {
             protect: param("protect").as_deref() != Some("0"),
@@ -179,6 +179,11 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
             frozen: Vec::new(),
         },
         tools: ToolsView { claude_code: tool(Tool::ClaudeCode), codex_cli: tool(Tool::CodexCli) },
+        // own=1: запасной p2 стоит на своём сервере
+        servers: has("own")
+            .then(|| ServerView { id: "s1".into(), host: "203.0.113.10".into(), port: 22, user: "root".into(), proxies: vec!["p2".into()] })
+            .into_iter()
+            .collect(),
         last_update_check: Some(now - 42 * 60_000),
     };
     Scenario { state: with_phase(&base, if empty { LinkPhase::Off } else { phase }, now), installed, running }

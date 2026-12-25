@@ -2,6 +2,7 @@
 
 use super::install::{Machine, Run, Running};
 use crate::{integrations, platform};
+use airoute_contract::AppId;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -21,11 +22,48 @@ impl Machine for ThisComputer {
     }
 
     fn start(&self, run: Run) -> std::io::Result<Box<dyn Running>> {
-        Ok(Box::new(Process::start(run)?))
+        Ok(if run.elevated { Box::new(Elevated::start(run)) } else { Box::new(Process::start(run)?) })
     }
 
     fn add_to_path(&self, dir: &Path) -> Result<(), String> {
         integrations::user_path_append(dir)
+    }
+
+    fn can_elevate(&self) -> bool {
+        platform::elevates_as_self()
+    }
+
+    fn installed(&self, app: AppId) -> bool {
+        platform::installed_apps().get(app.as_str()) == Some(&true)
+    }
+}
+
+/// Программа с правами администратора. Отдельный поток: вопрос Windows ждёт человека. Отказ или сбой запуска — код
+/// ошибки Windows вместо кода выхода.
+struct Elevated(Receiver<i32>);
+
+impl Elevated {
+    fn start(run: Run) -> Elevated {
+        let (to, from) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let code = platform::run_elevated(&run.program, &run.args, &run.dir).unwrap_or_else(|e| e.raw_os_error().unwrap_or(-1) as u32);
+            to.send(code as i32)
+        });
+        Elevated(from)
+    }
+}
+
+impl Running for Elevated {
+    fn lines(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn exit(&mut self) -> Option<i32> {
+        match self.0.try_recv() {
+            Ok(code) => Some(code),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(-1),
+        }
     }
 }
 
@@ -115,6 +153,7 @@ mod tests {
             env_remove: vec!["PSModulePath"],
             input: input.to_vec(),
             dir: std::env::temp_dir(),
+            elevated: false,
         }
     }
 

@@ -46,6 +46,12 @@ fn words(at: Local, now: Local) -> String {
     }
 }
 
+/// «19 декабря 2026»: для давних записей, где без года непонятно.
+pub fn fmt_date(ts: i64) -> String {
+    let at = Local::of(ts);
+    format!("{} {} {}", at.day, MONTHS[(at.month - 1) as usize % 12], at.year)
+}
+
 /// «сегодня в 00:05», «вчера в 23:59», «12 декабря в 18:00».
 pub fn fmt_when(ts: i64, now: i64) -> String {
     words(Local::of(ts), Local::of(now))

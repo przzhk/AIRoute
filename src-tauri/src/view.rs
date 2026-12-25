@@ -2,8 +2,8 @@
 
 use crate::state::{apply_guard, lock, load, next_revision, track_on, AppState, RelayState};
 use crate::{tray, updater};
-use airoute_contract::{AppView, Group, GuardView, ProxyView, State, Theme, ToolView, ToolsView};
-use airoute_core::config::{Config, ProxyEntry};
+use airoute_contract::{AppView, Group, GuardView, ProxyView, ServerView, State, Theme, ToolView, ToolsView};
+use airoute_core::config::{Config, ProxyEntry, ServerRecord};
 use airoute_core::hosts::{self, GROUPS, PRESETS};
 use airoute_core::link::{FrozenView, LinkView};
 use airoute_core::platform::{self, APPS};
@@ -68,7 +68,12 @@ fn build_state(c: &Config, f: StateFacts, on_since: impl FnOnce(bool) -> i64) ->
         link: f.link,
         guard: GuardView { protect: c.protect, freeze: c.freeze, released: f.released, frozen: f.frozen },
         tools: f.tools,
+        servers: c.servers.iter().map(|s| server_view(c, s)).collect(),
     }
+}
+
+fn server_view(c: &Config, s: &ServerRecord) -> ServerView {
+    ServerView { id: s.id.clone(), host: s.host.clone(), port: s.port, user: s.user.clone(), proxies: c.server_proxies(s) }
 }
 
 /// Незнакомое значение в настройках значит то же, что «system»: тема как в Windows.
@@ -282,6 +287,7 @@ mod tests {
         expected["link"] = json!({"phase": "reconnecting", "since": 5, "reason": "нет ответа", "nextTryAt": 9, "onBackup": false});
         expected["guard"] = json!({"protect": true, "freeze": true, "released": false,
                 "frozen": [{"id": "claude", "name": "Claude", "processes": 3}]});
+        expected["servers"] = json!([]);
         expected["tools"] = json!({"claudeCode": {"installed": true, "connected": true, "running": false},
                 "codexCli": {"installed": false, "connected": false, "running": false}});
         assert_eq!(state_of(&c, facts()), expected);

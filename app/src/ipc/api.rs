@@ -1,7 +1,10 @@
 //! Команды программы.
 
 use super::tauri::{args, call};
-use airoute_contract::{AppId, Applied, CheckItem, LatencyPoint, LinkEvent, OptionName, ParsedProxy, RouteOf, State, Stats, Tool, UpdateInfo};
+use airoute_contract::{
+    AppId, AppOffer, Applied, CheckItem, Installable, LatencyPoint, LinkEvent, OptionName, ParsedProxy, RepPage, Reputation, RouteOf,
+    ServerDone, ServerLogin, ServerReply, State, Stats, UpdateInfo,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 use wasm_bindgen::JsValue;
@@ -66,6 +69,24 @@ pub async fn set_extra_domains(text: String) -> Answer<Applied> {
 
 pub async fn run_checks() -> Answer<Vec<CheckItem>> {
     call("run_checks", NONE).await
+}
+
+/// Уже известное об адресе выхода: без запросов в сеть.
+pub async fn reputation() -> Answer<Reputation> {
+    call("get_reputation", NONE).await
+}
+
+pub async fn check_reputation() -> Answer<Reputation> {
+    call("check_reputation", NONE).await
+}
+
+/// Пустой ключ убирает сохранённый.
+pub async fn set_reputation_key(key: String) -> Answer<Reputation> {
+    call("set_reputation_key", args([("key", key.into())])).await
+}
+
+pub async fn open_reputation_page(page: RepPage) -> Answer<Done> {
+    call("open_reputation_page", args([("page", id(page))])).await
 }
 
 /// Скорость через прокси, Мбит/с.
@@ -144,12 +165,20 @@ pub async fn show_main() -> Answer<Done> {
 }
 
 /// Поставить и подключить инструмент; отклоняется фразой для человека. Ход приходит событием install.
-pub async fn install_tool(tool: Tool) -> Answer<Done> {
+pub async fn install_tool(tool: Installable) -> Answer<Done> {
     call("install_tool", args([("tool", id(tool))])).await
 }
 
-pub async fn cancel_install(tool: Tool) -> Answer<Done> {
+pub async fn cancel_install(tool: Installable) -> Answer<Done> {
     call("cancel_install", args([("tool", id(tool))])).await
+}
+
+pub async fn app_offers() -> Answer<Vec<AppOffer>> {
+    call("app_offers", NONE).await
+}
+
+pub async fn open_download_page(app: AppId) -> Answer<Done> {
+    call("open_download_page", args([("app", id(app))])).await
 }
 
 /// Попробовать прокси сейчас, не дожидаясь назначенной попытки.
@@ -168,4 +197,34 @@ pub async fn events() -> Answer<Vec<LinkEvent>> {
 
 pub async fn route_of(address: String) -> Answer<RouteOf> {
     call("route_of", args([("address", address.into())])).await
+}
+
+/// Настройка своего сервера: войти и осмотреть. `trusted` — отпечаток, принятый после смены.
+pub async fn server_connect(login: ServerLogin, trusted: Option<String>) -> Answer<ServerReply> {
+    call("server_connect", args([("login", id(login)), ("trusted", id(trusted))])).await
+}
+
+pub async fn server_new_password(password: String) -> Answer<ServerReply> {
+    call("server_new_password", args([("password", password.into())])).await
+}
+
+pub async fn server_install() -> Answer<ServerDone> {
+    call("server_install", NONE).await
+}
+
+pub async fn server_check() -> Answer<ServerDone> {
+    call("server_check", NONE).await
+}
+
+pub async fn server_remove(server: String, login: ServerLogin, trusted: Option<String>) -> Answer<ServerReply> {
+    call("server_remove", args([("id", server.into()), ("login", id(login)), ("trusted", id(trusted))])).await
+}
+
+/// Стереть только запись о сервере.
+pub async fn server_forget(server: String) -> Answer<Applied> {
+    call("server_forget", args([("id", server.into())])).await
+}
+
+pub async fn server_cancel(undo: bool) -> Answer<Done> {
+    call("server_cancel", args([("undo", undo.into())])).await
 }

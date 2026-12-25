@@ -6,7 +6,7 @@ use crate::queue::in_settings;
 use crate::state::{load, AppState};
 use airoute_contract::{Applied, ParsedProxy};
 use airoute_core::config::{self, ProxyEntry};
-use airoute_core::proxy::parse_proxy;
+use airoute_core::proxy::{parse_link, parse_proxy};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
@@ -20,8 +20,9 @@ pub(crate) fn parse_proxy_cmd(raw: String) -> Result<ParsedProxy, String> {
 pub(crate) async fn add_proxy(app: AppHandle, raw: String, name: String) -> Result<Applied, String> {
     let p = parse_proxy(&raw)?;
     let mut name = name.trim().to_string();
-    if name.is_empty() && p.scheme == "vless" {
-        name = airoute_core::vless::parse_vless(&raw).map(|v| v.name).unwrap_or_default();
+    // у прокси по ссылке имя берётся из неё самой
+    if name.is_empty() {
+        name = parse_link(&p.pass).and_then(Result::ok).map(|l| l.name).unwrap_or_default();
     }
     in_settings(app, move |app| {
         commit(app, |c| {
@@ -61,24 +62,29 @@ pub(crate) async fn update_proxy(app: AppHandle, id: String, raw: String, name: 
 pub(crate) async fn remove_proxy(app: AppHandle, id: String) -> Result<Applied, String> {
     in_settings(app, move |app| {
         let mut applied = commit(app, |c| {
-            c.proxies.retain(|e| e.id != id);
-            // удалён сам выбранный прокси или тот, на котором работали: возвращаться не к чему
-            if c.home_proxy == id || c.active == id {
-                c.home_proxy.clear();
-            }
-            if c.active == id {
-                c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
-            }
-            // без прокси интеграции не нужны: выключаем, система вернётся как была
-            if c.proxies.is_empty() {
-                turn_everything_off(c);
-            }
+            forget_proxy(c, &id);
             Ok(())
         })?;
         applied.msgs.push("Прокси удалён.".into());
         Ok(applied)
     })
     .await
+}
+
+/// Убрать прокси из настроек: общее для «Удалить» и уборки своего сервера.
+pub(crate) fn forget_proxy(c: &mut config::Config, id: &str) {
+    c.proxies.retain(|e| e.id != id);
+    // удалён сам выбранный прокси или тот, на котором работали: возвращаться не к чему
+    if c.home_proxy == id || c.active == id {
+        c.home_proxy.clear();
+    }
+    if c.active == id {
+        c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
+    }
+    // без прокси интеграции не нужны: выключаем, система вернётся как была
+    if c.proxies.is_empty() {
+        turn_everything_off(c);
+    }
 }
 
 /// Выбрать активный прокси. Общее для окна и трея; только в потоке настроек.
@@ -123,7 +129,11 @@ pub(crate) async fn move_proxy(app: AppHandle, id: String, up: bool) -> Result<A
 pub(crate) async fn ping_proxy(app: AppHandle, id: String) -> Result<u64, String> {
     let c = load()?;
     let e = c.proxies.iter().find(|e| e.id == id).ok_or("прокси не найден")?.clone();
-    let ports = app.state::<AppState>().vless_ports().ok_or("релей не запущен")?;
+    let ports = app.state::<AppState>().singbox_ports().ok_or("релей не запущен")?;
+    // сразу после добавления (окно спрашивает само) sing-box ещё поднимается; время ответа считается без этого
+    if e.proxy.via_singbox() {
+        ports.wait_start(&e.id, Duration::from_secs(10)).await;
+    }
     let t = std::time::Instant::now();
     let _s = airoute_core::relay::open_tunnel(&e.proxy, &ports, &e.id, "api.anthropic.com:443", Duration::from_secs(10)).await?;
     Ok(t.elapsed().as_millis() as u64)

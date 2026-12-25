@@ -34,6 +34,7 @@ fn item(id: &str, name: &str, status: Status, text: String) -> CheckItem {
 }
 
 /// Проверка доступа к одному сервису: куда обратиться и как по ответу понять отказ по стране.
+#[derive(Clone, Copy)]
 struct Probe {
     id: &'static str,
     name: &'static str,
@@ -50,7 +51,7 @@ const PROBES: [Probe; 4] = [
         name: "api.anthropic.com",
         url: "https://api.anthropic.com/v1/messages",
         body: Some("{}"),
-        blocked: |code, _, text| code == 403 && text.contains("region"),
+        blocked: |code, _, text| code == 403 && (text.contains("region") || error_type(text) == "forbidden"),
     },
     Probe {
         id: "claude",
@@ -64,7 +65,7 @@ const PROBES: [Probe; 4] = [
         name: "api.openai.com",
         url: "https://api.openai.com/v1/models",
         body: None,
-        blocked: |code, _, text| code == 403 && (text.contains("unsupported_country") || text.contains("not supported")),
+        blocked: |code, _, text| text.contains("unsupported_country") || (code == 403 && text.contains("not supported")),
     },
     Probe {
         id: "google",
@@ -74,6 +75,12 @@ const PROBES: [Probe; 4] = [
         blocked: |_, _, text| text.contains("location is not supported") || text.contains("not available in your country"),
     },
 ];
+
+/// `error.type` из ответа API; пусто, если ответ не такой.
+fn error_type(text: &str) -> String {
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    parsed["error"]["type"].as_str().unwrap_or_default().into()
+}
 
 /// HTTP-клиент, который ходит через наш релей (а значит через активный прокси с запасными).
 pub fn client_via_relay(port: u16, timeout: Duration) -> reqwest::Client {
@@ -175,7 +182,7 @@ fn country_item(country: &str) -> CheckItem {
 }
 
 /// Все сервисы проверяются одновременно: ждать приходится только самый медленный. Порядок — как в списке.
-async fn run_probes(cl: &reqwest::Client, country: &str) -> [CheckItem; 4] {
+pub(crate) async fn run_probes(cl: &reqwest::Client, country: &str) -> [CheckItem; 4] {
     let [a, b, c, d] = &PROBES;
     let (a, b, c, d) = tokio::join!(run_probe(cl, a, country), run_probe(cl, b, country), run_probe(cl, c, country), run_probe(cl, d, country));
     [a, b, c, d]
@@ -196,9 +203,16 @@ async fn run_probe(cl: &reqwest::Client, probe: &Probe, country: &str) -> CheckI
     };
     let ms = t.elapsed().as_millis() as u64;
     let code = response.status().as_u16();
-    let location = response.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let header = |name| response.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let (location, mitigated) = (header("location"), header("cf-mitigated"));
     let body = response.text().await.unwrap_or_default().to_lowercase();
-    CheckItem { ms: Some(ms), ..verdict(probe, country, code, &location, &body) }
+    // проверку браузера Cloudflare ставит раньше сервиса: по такому ответу о стране судить нельзя
+    let item = if mitigated == "challenge" {
+        item(probe.id, probe.name, Status::Unknown, "без браузера не проверить".into())
+    } else {
+        verdict(probe, country, code, &location, &body)
+    };
+    CheckItem { ms: Some(ms), ..item }
 }
 
 /// Итог по ответу сервиса.
@@ -278,16 +292,30 @@ mod tests {
         }
     }
 
+    /// Проверка браузера — не «отвечает» и не отказ, каким бы ни был код ответа.
+    #[tokio::test]
+    async fn a_browser_challenge_is_its_own_state() {
+        let port = fake_relay("HTTP/1.1 403 Forbidden\r\ncf-mitigated: challenge\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Duration::ZERO).await;
+        let cl = client_via_relay(port, Duration::from_secs(5));
+        let [anthropic, ..] = &PROBES;
+        let plain = Probe { url: "http://claude.test/", ..*anthropic };
+        let got = run_probe(&cl, &plain, "DE").await;
+        assert_eq!((got.status, got.text.as_str(), got.ms.is_some()), (Status::Unknown, "без браузера не проверить", true));
+    }
+
     #[test]
     fn blocked_detection_per_service() {
         let [anthropic, claude, openai, google] = &PROBES;
         for (probe, code, location, body, blocked) in [
             (anthropic, 403, "", "request not allowed in this region", true),
             (anthropic, 401, "", "region", false),
+            (anthropic, 403, "", r#"{"type":"error","error":{"type":"forbidden","message":"request not allowed"}}"#, true),
+            (anthropic, 403, "", r#"{"type":"error","error":{"type":"permission_error"}}"#, false),
             (claude, 307, "https://claude.ai/app-unavailable-in-region", "", true),
             (claude, 403, "", "unavailable-in-region", false),
             (openai, 403, "", "unsupported_country_region_territory", true),
             (openai, 403, "", "country not supported", true),
+            (openai, 401, "", "unsupported_country", true),
             (openai, 401, "", "not supported", false),
             (google, 200, "", "user location is not supported", true),
             (google, 403, "", "not available in your country", true),

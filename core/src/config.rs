@@ -19,6 +19,26 @@ pub struct ProxyEntry {
     pub proxy: Proxy,
 }
 
+/// Сервер, настроенный программой. Паролей и ключей здесь нет: для уборки с сервера вход спрашивается заново.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerRecord {
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// Отпечаток ключа сервера: другой ключ останавливает вход до отправки пароля.
+    pub fingerprint: String,
+    pub proxies: Vec<String>,
+}
+
+impl ServerRecord {
+    /// Тот же вход SSH: пользователь может быть другим, сервер тот же.
+    pub fn at(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
+    }
+}
+
 /// Что было включено, кроме главного выключателя, до паузы главной кнопкой.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Paused {
@@ -84,9 +104,14 @@ pub struct Config {
     /// Замораживать при этом сами программы.
     pub freeze: bool,
     pub theme: String,
+    /// Ключ proxycheck.io, если человек его ввёл. В файле лежит защищённым, как пароли прокси.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub proxycheck_key: String,
     pub token: String,
     /// Мастер первой настройки пройден или пропущен.
     pub setup_done: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<ServerRecord>,
 }
 
 impl Default for Config {
@@ -113,8 +138,10 @@ impl Default for Config {
             protect: true,
             freeze: true,
             theme: "system".into(),
+            proxycheck_key: String::new(),
             token: String::new(),
             setup_done: false,
+            servers: vec![],
         }
     }
 }
@@ -188,6 +215,8 @@ impl Config {
                     }
                     e.proxy.pass = secret;
                 }
+                // без ключа всё работает, поэтому нерасшифрованный просто забывается
+                c.proxycheck_key = crate::platform::unprotect(&c.proxycheck_key);
                 if !c.proxies.iter().any(|e| e.id == c.active) {
                     c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
                 }
@@ -255,6 +284,7 @@ impl Config {
         for e in disk.proxies.iter_mut() {
             e.proxy.pass = crate::platform::try_protect(&e.proxy.pass)?;
         }
+        disk.proxycheck_key = crate::platform::try_protect(&disk.proxycheck_key)?;
         let body = serde_json::to_vec_pretty(&disk).map_err(|e| e.to_string())?;
         crate::owned::write_atomic(&config_path(), &body)
     }
@@ -280,6 +310,52 @@ impl Config {
             let b: [u8; 16] = rand::thread_rng().gen();
             self.token = b.iter().map(|x| format!("{x:02x}")).collect();
         }
+    }
+
+    /// Прокси из списка, которые всё ещё ведут на этот сервер: исправленные вручную на другой адрес уже не его.
+    pub fn server_proxies(&self, server: &ServerRecord) -> Vec<String> {
+        let its = |e: &&ProxyEntry| server.proxies.contains(&e.id) && e.proxy.host.eq_ignore_ascii_case(&server.host);
+        self.proxies.iter().filter(its).map(|e| e.id.clone()).collect()
+    }
+
+    /// Добавляет прокси настроенного сервера (основной первым; из ссылок — только рабочие) и запоминает сам сервер.
+    /// Повторная настройка того же сервера обновляет прежние прокси, а не заводит новые.
+    pub fn adopt_server(&mut self, mut server: ServerRecord, links: Vec<(Proxy, bool)>) {
+        let old = self.servers.iter().position(|s| s.at(&server.host, server.port)).map(|i| self.servers.remove(i));
+        let before = old.as_ref().map(|s| self.server_proxies(s)).unwrap_or_default();
+        server.id = old.map_or_else(new_id, |s| s.id);
+        let empty = self.proxies.is_empty();
+        let free = |name: &str| !self.proxies.iter().any(|e| e.name == name);
+        let mut name = "Мой сервер".to_string();
+        for n in 2.. {
+            if free(&name) {
+                break;
+            }
+            name = format!("Мой сервер {n}");
+        }
+        for (proxy, works) in links {
+            let same = |e: &ProxyEntry| (before.contains(&e.id) && e.proxy.kind() == proxy.kind()) || e.proxy.pass == proxy.pass;
+            let id = match self.proxies.iter_mut().find(|e| same(e)) {
+                Some(entry) => {
+                    entry.proxy = proxy;
+                    entry.id.clone()
+                }
+                None if works => {
+                    // второй прокси того же сервера называется по первому, как бы тот ни переименовали
+                    let first = server.proxies.first().and_then(|id| self.proxies.iter().find(|e| e.id == *id));
+                    let name = first.map_or_else(|| name.clone(), |e| format!("{} · запасной путь", e.name));
+                    let id = new_id();
+                    self.proxies.push(ProxyEntry { id: id.clone(), name, proxy });
+                    id
+                }
+                None => continue,
+            };
+            server.proxies.push(id);
+        }
+        if empty {
+            self.active = server.proxies.first().cloned().unwrap_or_default();
+        }
+        self.servers.push(server);
     }
 
     /// Итоговый список адресов, которые идут через прокси.
@@ -328,7 +404,7 @@ impl Config {
 }
 
 impl Config {
-    /// Файл экспорта. Без `with_secrets` в нём нет паролей, UUID и ссылок VLESS.
+    /// Файл экспорта. Без `with_secrets` в нём нет паролей, UUID, ссылок подключения и ключа proxycheck.io.
     /// Внутренние поля (токен, порт релея) не попадают никогда.
     pub fn export_json(&self, with_secrets: bool) -> serde_json::Value {
         let mut c = self.clone();
@@ -336,6 +412,7 @@ impl Config {
             for e in c.proxies.iter_mut() {
                 e.proxy = e.proxy.without_secrets();
             }
+            c.proxycheck_key.clear();
         }
         let mut v = serde_json::to_value(&c).unwrap_or_default();
         if let Some(o) = v.as_object_mut() {
@@ -364,6 +441,9 @@ impl Config {
         let mut out = inc.clone();
         out.proxy = None;
         out.token = self.token.clone();
+        if out.proxycheck_key.is_empty() {
+            out.proxycheck_key = self.proxycheck_key.clone();
+        }
         out.home_proxy = String::new();
         out.relay_port = self.relay_port;
         out.setup_done = self.setup_done || inc.setup_done;
@@ -381,7 +461,7 @@ impl Config {
                 x.proxy.scheme == e.proxy.scheme
                     && x.proxy.host.eq_ignore_ascii_case(&e.proxy.host)
                     && x.proxy.port == e.proxy.port
-                    && if e.proxy.scheme == "vless" && (e.proxy.incomplete() || x.proxy.incomplete()) {
+                    && if e.proxy.via_singbox() && (e.proxy.incomplete() || x.proxy.incomplete()) {
                         !matched.contains(&x.id) && (x.id == e.id || x.name == e.name)
                     } else {
                         x.proxy.user == e.proxy.user
@@ -405,6 +485,14 @@ impl Config {
             }
         }
         let wanted = map.get(&inc.active).cloned();
+        // записи о серверах указывают на прокси по новым номерам; свои записи о тех же серверах главнее
+        out.servers = self.servers.clone();
+        for server in &inc.servers {
+            if !out.servers.iter().any(|s| s.at(&server.host, server.port)) {
+                let proxies = server.proxies.iter().filter_map(|id| map.get(id).cloned()).collect();
+                out.servers.push(ServerRecord { proxies, ..server.clone() });
+            }
+        }
         out.proxies = proxies;
         out.active = match wanted {
             Some(id) => id,
@@ -454,6 +542,66 @@ mod tests {
         let d = c.domains().join(",");
         assert!(d.contains("perplexity.ai") && d.contains("x.com") && !d.contains("openrouter") && !d.contains("bad"), "{d}");
     }
+    fn server_links(uuid: &str, works: [bool; 2]) -> Vec<(Proxy, bool)> {
+        let link = |raw: String| crate::proxy::parse_proxy(&raw).unwrap();
+        vec![
+            (link(format!("vless://{uuid}@203.0.113.5:443?security=reality&pbk=k")), works[0]),
+            (link(format!("hysteria2://{uuid}@203.0.113.5:443")), works[1]),
+        ]
+    }
+
+    fn server() -> ServerRecord {
+        ServerRecord { host: "203.0.113.5".into(), port: 22, user: "root".into(), fingerprint: "SHA256:x".into(), ..Default::default() }
+    }
+
+    fn names(c: &Config) -> Vec<(&str, &str)> {
+        c.proxies.iter().map(|e| (e.name.as_str(), e.proxy.scheme.as_str())).collect()
+    }
+
+    #[test]
+    fn a_new_server_adds_its_working_proxies_and_the_first_becomes_active() {
+        let mut c = Config::default();
+        c.adopt_server(server(), server_links("aaaaaaaa-1", [true, true]));
+        assert_eq!(names(&c), [("Мой сервер", "vless"), ("Мой сервер · запасной путь", "hysteria2")]);
+        assert_eq!((&c.active, c.servers[0].proxies.len()), (&c.proxies[0].id, 2));
+        assert!(!c.servers[0].id.is_empty());
+
+        // только запасной рабочий — он и основной; прежний выбор при этом не меняется
+        let mut c = Config::default();
+        c.proxies.push(ProxyEntry { id: "own".into(), name: "Мой сервер".into(), proxy: crate::proxy::parse_proxy("1.2.3.4:80").unwrap() });
+        c.active = "own".into();
+        c.adopt_server(server(), server_links("aaaaaaaa-1", [false, true]));
+        assert_eq!(names(&c)[1..], [("Мой сервер 2", "hysteria2")]);
+        assert_eq!(c.active, "own");
+    }
+
+    #[test]
+    fn a_second_setup_updates_the_same_proxies() {
+        let mut c = Config::default();
+        c.adopt_server(server(), server_links("aaaaaaaa-1", [true, false]));
+        let (id, first) = (c.servers[0].id.clone(), c.proxies[0].id.clone());
+        c.proxies[0].name = "Дом".into();
+        // переустановка: новые ключи; запасной теперь тоже работает
+        c.adopt_server(server(), server_links("bbbbbbbb-2", [true, true]));
+        assert_eq!(names(&c), [("Дом", "vless"), ("Дом · запасной путь", "hysteria2")]);
+        assert_eq!((c.servers.len(), &c.servers[0].id, &c.servers[0].proxies[0]), (1, &id, &first));
+        assert!(c.proxies[0].proxy.pass.contains("bbbbbbbb-2"));
+        // исправленный вручную на другой сервер прокси этому серверу больше не принадлежит
+        c.proxies[0].proxy.host = "198.51.100.1".into();
+        assert_eq!(c.server_proxies(&c.servers[0]), [c.proxies[1].id.clone()]);
+    }
+
+    #[test]
+    fn imported_servers_point_at_the_imported_proxies() {
+        let mut from = Config::default();
+        from.adopt_server(server(), server_links("aaaaaaaa-1", [true, true]));
+        let (merged, _) = Config::default().merge_import(from.clone());
+        assert_eq!(merged.server_proxies(&merged.servers[0]).len(), 2);
+        // свой же экспорт, прочитанный обратно, ничего не удваивает
+        let (again, _) = merged.merge_import(from);
+        assert_eq!((again.proxies.len(), again.servers.len()), (2, 1));
+    }
+
     #[test]
     fn go_config_compatible() {
         // config.json от прежней версии на Go читается

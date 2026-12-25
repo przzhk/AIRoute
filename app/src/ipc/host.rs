@@ -53,6 +53,12 @@ pub async fn save_json(default_path: &str) -> Result<Option<String>, String> {
     call("plugin:dialog|save", args([("options", options)])).await
 }
 
+/// Файл без оглядки на расширение: у ключей SSH его обычно нет. None — передумали.
+pub async fn open_file() -> Result<Option<String>, String> {
+    let options = args([("multiple", false.into())]);
+    call("plugin:dialog|open", args([("options", options)])).await
+}
+
 /// Откуда загрузить настройки; None — передумали.
 pub async fn open_json() -> Result<Option<String>, String> {
     let options = args([("multiple", false.into()), ("filters", json_filter())]);

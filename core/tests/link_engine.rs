@@ -13,7 +13,7 @@ use airoute_core::singbox::Ports;
 use relay_support::*;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,27 +32,44 @@ enum Mode {
     Errors,
 }
 
+/// Что ещё фальшивый прокси умеет и что он видел.
+#[derive(Default)]
+struct Seen {
+    accepted: AtomicUsize,
+    /// Какие туннели через него просили.
+    asked: Mutex<Vec<String>>,
+    /// Ответов по открытому соединению на адреса проверки живости без TLS.
+    beats: AtomicUsize,
+    /// Соединения, по которым ничего не просили: открыты сейчас и были всего.
+    silent_open: AtomicUsize,
+    silent_ever: AtomicUsize,
+    /// Через сколько мс закрывать такое соединение; 0 — не закрывать.
+    close_silent_after: AtomicUsize,
+    /// Что отвечать на туннель по порту 80 до адресов проверки живости: 0 — открыть, 1 — отказать, 2 — молчать.
+    plain: AtomicUsize,
+    /// Службы не называют адрес выхода.
+    no_ip: AtomicBool,
+    /// Чем отказывать новым туннелям (407, 502), не трогая открытых; 0 — не отказывать.
+    refuse_new: AtomicUsize,
+}
+
 struct Proxy {
     port: u16,
     mode: tokio::sync::watch::Sender<Mode>,
-    accepted: Arc<AtomicUsize>,
-    /// Какие туннели через него просили.
-    asked: Arc<Mutex<Vec<String>>>,
+    seen: Arc<Seen>,
 }
 
 impl Proxy {
     fn start(mode: Mode) -> Proxy {
         let (tx, rx) = tokio::sync::watch::channel(mode);
         let (ready, port) = std::sync::mpsc::channel();
-        let accepted = Arc::new(AtomicUsize::new(0));
-        let counted = accepted.clone();
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let noted = asked.clone();
+        let seen = Arc::new(Seen::default());
+        let noted = seen.clone();
         thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
-            rt.block_on(serve_proxy(rx, ready, counted, noted));
+            rt.block_on(serve_proxy(rx, ready, noted));
         });
-        Proxy { port: port.recv().unwrap(), mode: tx, accepted, asked }
+        Proxy { port: port.recv().unwrap(), mode: tx, seen }
     }
 
     /// Меняет поведение; открытые туннели при любой поломке обрываются или замолкают.
@@ -62,11 +79,19 @@ impl Proxy {
 
     /// Просили ли туннель до настоящего сервиса ИИ: пробы теста ходят только на выдуманные адреса.
     fn saw(&self, target: &str) -> bool {
-        self.asked.lock().unwrap().iter().any(|t| t == target)
+        self.times(target) > 0
+    }
+
+    fn times(&self, target: &str) -> usize {
+        self.seen.asked.lock().unwrap().iter().filter(|t| *t == target).count()
+    }
+
+    fn silent_open(&self) -> usize {
+        self.seen.silent_open.load(Ordering::SeqCst)
     }
 }
 
-async fn serve_proxy(mut mode: tokio::sync::watch::Receiver<Mode>, ready: std::sync::mpsc::Sender<u16>, accepted: Arc<AtomicUsize>, asked: Arc<Mutex<Vec<String>>>) {
+async fn serve_proxy(mut mode: tokio::sync::watch::Receiver<Mode>, ready: std::sync::mpsc::Sender<u16>, seen: Arc<Seen>) {
     let mut listener = Some(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
     let port = listener.as_ref().unwrap().local_addr().unwrap().port();
     ready.send(port).unwrap();
@@ -89,8 +114,8 @@ async fn serve_proxy(mut mode: tokio::sync::watch::Receiver<Mode>, ready: std::s
         tokio::select! {
             changed = mode.changed() => if changed.is_err() { return },
             Some((socket, _)) = accept => {
-                accepted.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(connection(socket, mode.clone(), asked.clone()));
+                seen.accepted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(connection(socket, mode.clone(), seen.clone()));
             }
         }
     }
@@ -102,26 +127,67 @@ const BROKEN_SITE: &str = "api.openai.com:443";
 /// Задержка фальшивого прокси на каждый вопрос, мс.
 static ROUND_TRIP: AtomicUsize = AtomicUsize::new(0);
 
-async fn connection(mut socket: tokio::net::TcpStream, mode: tokio::sync::watch::Receiver<Mode>, log: Arc<Mutex<Vec<String>>>) {
+/// Считает открытое молчащее соединение, пока живо.
+struct Silent<'a>(&'a AtomicUsize);
+
+impl Drop for Silent<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Первый запрос соединения; молчащее считается и, если так велено, закрывается.
+async fn first_head(socket: &mut tokio::net::TcpStream, seen: &Seen) -> Option<String> {
+    let mut asked = std::pin::pin!(head(socket));
+    // пробы и релей просят сразу
+    if let Ok(asked) = tokio::time::timeout(Duration::from_millis(100), &mut asked).await {
+        return asked;
+    }
+    seen.silent_open.fetch_add(1, Ordering::SeqCst);
+    seen.silent_ever.fetch_add(1, Ordering::SeqCst);
+    let _counted = Silent(&seen.silent_open);
+    match seen.close_silent_after.load(Ordering::SeqCst) {
+        0 => asked.await,
+        ms => tokio::time::timeout(Duration::from_millis(ms as u64), asked).await.ok().flatten(),
+    }
+}
+
+async fn connection(mut socket: tokio::net::TcpStream, mode: tokio::sync::watch::Receiver<Mode>, seen: Arc<Seen>) {
     let served = async {
-        let asked = head(&mut socket).await?;
+        let asked = first_head(&mut socket, &seen).await?;
         let pause = Duration::from_millis(ROUND_TRIP.load(Ordering::SeqCst) as u64);
         tokio::time::sleep(pause * 2).await;
         let target = asked.split_whitespace().nth(1)?.to_string();
-        log.lock().unwrap().push(target.clone());
+        seen.asked.lock().unwrap().push(target.clone());
         let now = *mode.borrow();
+        let plain = target.ends_with(".example:80").then(|| seen.plain.load(Ordering::SeqCst));
+        let refuse = seen.refuse_new.load(Ordering::SeqCst);
+        if refuse > 0 {
+            return socket.write_all(format!("HTTP/1.1 {refuse} No\r\n\r\n").as_bytes()).await.ok();
+        }
         match now {
             Mode::Silent => std::future::pending().await,
             Mode::Errors => socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await.ok(),
             Mode::Refused => None,
             Mode::Up(_) if target == BROKEN_SITE => socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await.ok(),
+            Mode::Up(_) if plain == Some(1) => socket.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await.ok(),
+            Mode::Up(_) if plain == Some(2) => std::future::pending().await,
             Mode::Up(country) => {
                 socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.ok()?;
                 if target.ends_with(".test:80") {
                     head(&mut socket).await?;
                     tokio::time::sleep(pause).await;
-                    let answer = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nip=192.0.2.1\nloc={country}\n");
+                    let ip = if seen.no_ip.load(Ordering::SeqCst) { "" } else { "192.0.2.1" };
+                    let answer = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nip={ip}\nloc={country}\n");
                     socket.write_all(answer.as_bytes()).await.ok()
+                } else if plain.is_some() {
+                    // как служба проверки без TLS: по одному соединению отвечает сколько угодно раз
+                    loop {
+                        head(&mut socket).await?;
+                        tokio::time::sleep(pause * 2).await;
+                        seen.beats.fetch_add(1, Ordering::SeqCst);
+                        socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.ok()?;
+                    }
                 } else {
                     let (mut read, mut write) = socket.split();
                     tokio::io::copy(&mut read, &mut write).await.ok().map(drop)
@@ -204,7 +270,7 @@ struct Window {
     notices: Mutex<Vec<String>>,
     latencies: Mutex<Vec<Option<u64>>>,
     /// Программы ИИ «закрыты»; по умолчанию они запущены.
-    closed: std::sync::atomic::AtomicBool,
+    closed: AtomicBool,
 }
 
 impl Host for Window {
@@ -242,10 +308,14 @@ struct World {
 
 /// Настройки с этими прокси, релей с заслонкой связи и сама связь.
 fn start(proxies: &[&Proxy], timing: Timing) -> World {
+    start_with(proxies, timing, Window::default())
+}
+
+fn start_with(proxies: &[&Proxy], timing: Timing, window: Window) -> World {
     let mut c = save(proxies.iter().enumerate().map(|(i, p)| plain(&format!("p{i}"), p.port)).collect());
     (c.system_pac, c.protect, c.freeze) = (true, true, true);
     write(&c);
-    let window = Arc::new(Window::default());
+    let window = Arc::new(window);
     let freezer = Arc::new(Freezer::default());
     let link = Link::new(window.clone(), freezer.clone(), targets(), timing);
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -253,7 +323,7 @@ fn start(proxies: &[&Proxy], timing: Timing) -> World {
     let relay = listener.local_addr().unwrap().port();
     let mut server = Relay::new(relay, Arc::new(|_| {}));
     server.gate = link.gate();
-    server.vless_ports = window.ports.clone();
+    server.singbox_ports = window.ports.clone();
     runtime.spawn(server.serve(listener));
     link.refresh();
     runtime.spawn(link.clone().run());
@@ -461,7 +531,7 @@ fn real_traffic_replaces_the_liveness_probe() {
     let w = start(&[&proxy], Timing { live_idle: 60_000, ..quick() });
     w.wait(LinkPhase::Online, SECS(10));
     let (mut tunnel, _) = w.connect("api.anthropic.com:443");
-    let probes = || proxy.asked.lock().unwrap().iter().filter(|t| *t == "live-a.example:443").count();
+    let probes = || proxy.seen.beats.load(Ordering::SeqCst);
     let mut ping = |for_: Duration| {
         let t = Instant::now();
         while t.elapsed() < for_ {
@@ -485,7 +555,7 @@ fn a_failed_real_connect_is_checked_at_once() {
     let _home = home();
     let proxy = Proxy::start(Mode::Up("DE"));
     let never = 600_000;
-    let w = start(&[&proxy], Timing { live: never, live_running: never, live_idle: never, geo_active: never, geo_quiet: never, ..quick() });
+    let w = start_with(&[&proxy], Timing { live: never, live_running: never, live_idle: never, geo_active: never, geo_quiet: never, ..quick() }, programs_closed());
     w.wait(LinkPhase::Online, SECS(10));
     thread::sleep(SECS(1));
     proxy.set(Mode::Refused);
@@ -515,6 +585,204 @@ fn a_failure_of_one_site_does_not_switch_proxies() {
     assert!(w.kinds().is_empty(), "{:?}", w.kinds());
     assert!(!backup.saw(BROKEN_SITE));
     assert!(w.connect("api.anthropic.com:443").1.contains("200"));
+}
+
+/// Ни расписание стран, ни повторная проверка живости в тесте не успевают.
+fn no_country_schedule() -> Timing {
+    Timing { geo_active: 600_000, geo_quiet: 600_000, ..quick() }
+}
+
+#[test]
+fn a_proxy_that_refuses_new_connections_is_lost_though_the_kept_one_answers() {
+    let _home = home();
+    for code in [407, 502] {
+        let (main, backup) = (Proxy::start(Mode::Up("DE")), Proxy::start(Mode::Up("NL")));
+        let w = start(&[&main, &backup], no_country_schedule());
+        w.wait(LinkPhase::Online, SECS(10));
+        eventually("удар по открытому соединению", || main.seen.beats.load(Ordering::SeqCst) > 2);
+        main.seen.refuse_new.store(code, Ordering::SeqCst);
+        // пока новых никто не просит, открытое соединение отвечает
+        thread::sleep(SECS(1));
+        assert_eq!((Config::load().unwrap().active.as_str(), w.phase()), ("p0", LinkPhase::Online));
+        assert!(w.connect("api.anthropic.com:443").1.contains(&code.to_string()));
+        eventually("переход на запасной", || Config::load().unwrap().active == "p1");
+        w.wait(LinkPhase::Online, SECS(10));
+        assert!(w.kinds().contains(&"Lost".to_string()), "{:?}", w.kinds());
+        w.link.stop();
+    }
+}
+
+#[test]
+fn new_connections_are_tried_now_and_then_even_if_nobody_asks() {
+    let _home = home();
+    let (main, backup) = (Proxy::start(Mode::Up("DE")), Proxy::start(Mode::Up("NL")));
+    let w = start(&[&main, &backup], Timing { renew: 500, ..no_country_schedule() });
+    w.wait(LinkPhase::Online, SECS(10));
+    let before = main.seen.accepted.load(Ordering::SeqCst);
+    thread::sleep(SECS(3));
+    let renewed = main.seen.accepted.load(Ordering::SeqCst) - before;
+    // новое — раз в полсекунды, а не на каждый из пятнадцати ударов
+    assert!((2..=8).contains(&renewed), "{renewed}");
+    assert_eq!((w.phase(), w.kinds().len()), (LinkPhase::Online, 0));
+    main.seen.refuse_new.store(407, Ordering::SeqCst);
+    eventually("переход на запасной", || Config::load().unwrap().active == "p1");
+}
+
+#[test]
+fn a_storm_of_suspicions_opens_no_more_than_a_connection_a_second() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], no_country_schedule());
+    w.wait(LinkPhase::Online, SECS(10));
+    thread::sleep(SECS(1));
+    let before = proxy.seen.accepted.load(Ordering::SeqCst);
+    let t = Instant::now();
+    while t.elapsed() < SECS(3) {
+        w.link.suspect();
+        thread::sleep(Duration::from_millis(10));
+    }
+    let opened = proxy.seen.accepted.load(Ordering::SeqCst) - before;
+    // пробы и один вопрос о стране (раз в десять секунд)
+    assert!(opened <= 4 + 2 * 2, "{opened}");
+    assert_eq!(w.phase(), LinkPhase::Online);
+}
+
+fn programs_closed() -> Window {
+    Window { closed: AtomicBool::new(true), ..Window::default() }
+}
+
+/// Проверки по расписанию так редки, что в тесте их нет.
+fn seldom() -> Timing {
+    Timing { live: 600_000, live_running: 600_000, live_idle: 600_000, geo_active: 600_000, geo_quiet: 600_000, ..quick() }
+}
+
+#[test]
+fn a_refusal_in_silence_is_seen_by_the_watch_connection() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], seldom());
+    w.wait(LinkPhase::Online, SECS(10));
+    eventually("пустое соединение", || proxy.silent_open() == 1);
+    proxy.set(Mode::Refused);
+    w.wait(LinkPhase::Reconnecting, SECS(1));
+    eventually("заморозка", || w.freezer.freezes.load(Ordering::SeqCst) > 0);
+    // это был обрыв, а не привычка прокси закрывать пустые соединения: после возврата оно открывается сразу
+    proxy.set(Mode::Up("DE"));
+    w.link.retry();
+    w.wait(LinkPhase::Online, SECS(10));
+    eventually("пустое соединение снова", || proxy.silent_open() == 1);
+    proxy.set(Mode::Refused);
+    w.wait(LinkPhase::Reconnecting, SECS(1));
+}
+
+#[test]
+fn without_programs_there_is_no_watch_connection() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start_with(&[&proxy], quick(), programs_closed());
+    w.wait(LinkPhase::Online, SECS(10));
+    thread::sleep(SECS(1));
+    assert_eq!(proxy.seen.silent_ever.load(Ordering::SeqCst), 0);
+}
+
+/// Прокси, закрывающий пустые соединения: каждый конец — одна проверка, а паузы растут, и связь не моргает.
+#[test]
+fn a_proxy_that_closes_idle_connections_is_asked_less_and_less() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    proxy.seen.close_silent_after.store(150, Ordering::SeqCst);
+    let w = start(&[&proxy], Timing { watch_again: [200, 700, 1_500], watch_long: 60_000, ..seldom() });
+    w.wait(LinkPhase::Online, SECS(10));
+    thread::sleep(SECS(4));
+    // сразу, через 0,35, ещё через 0,85 и ещё через 1,65 с
+    let opened = proxy.seen.silent_ever.load(Ordering::SeqCst);
+    assert!((3..=5).contains(&opened), "{opened}");
+    assert!(proxy.seen.beats.load(Ordering::SeqCst) >= 3, "каждый конец — проверка");
+    assert_eq!(w.phase(), LinkPhase::Online);
+    assert!(w.kinds().is_empty(), "{:?}", w.kinds());
+}
+
+#[test]
+fn the_watch_connection_follows_the_proxy_and_stops_at_once() {
+    let _home = home();
+    let (first, second) = (Proxy::start(Mode::Up("DE")), Proxy::start(Mode::Up("NL")));
+    // второй — не запасной: переход делает человек
+    let w = start(&[&first, &second], seldom());
+    w.wait(LinkPhase::Online, SECS(10));
+    eventually("пустое соединение", || first.silent_open() == 1);
+    assert_eq!(second.silent_open(), 0);
+
+    let choose = |id: &str, on: bool| {
+        Config::update(|c| {
+            (c.active, c.system_pac, c.failover) = (id.into(), on, false);
+            Ok(())
+        })
+        .unwrap();
+        w.link.refresh();
+    };
+    second.seen.no_ip.store(true, Ordering::SeqCst);
+    choose("p1", true);
+    eventually("соединение с новым прокси", || first.silent_open() == 0 && second.silent_open() == 1);
+    w.wait(LinkPhase::Online, SECS(10));
+    // адрес прежнего прокси не показывается как адрес этого
+    eventually("адрес забыт", || w.window.view.lock().unwrap().ip.is_empty());
+    assert_eq!(w.window.view.lock().unwrap().country, "NL");
+
+    w.link.suspend();
+    eventually("сон", || second.silent_open() == 0);
+    w.link.resume();
+    eventually("пробуждение", || second.silent_open() == 1);
+    choose("p1", false);
+    eventually("выключен", || second.silent_open() == 0);
+    choose("p1", true);
+    eventually("включён", || second.silent_open() == 1);
+    w.link.stop();
+    eventually("остановлен", || second.silent_open() == 0);
+}
+
+/// Проверка живости — маленький запрос по одному и тому же соединению, а молчание прокси она замечает за общий срок.
+#[test]
+fn the_heartbeat_keeps_one_connection_and_sees_a_silent_proxy() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], quick());
+    w.wait(LinkPhase::Online, SECS(10));
+    thread::sleep(SECS(2));
+    assert!(proxy.seen.beats.load(Ordering::SeqCst) >= 5, "{}", proxy.seen.beats.load(Ordering::SeqCst));
+    assert_eq!(proxy.times("plain-a.example:80"), 1);
+    assert!(!proxy.saw("live-a.example:443") && !proxy.saw("live-b.example:443"));
+    proxy.set(Mode::Silent);
+    let took = w.wait(LinkPhase::Reconnecting, SECS(10));
+    // срок ответа 3 с на обе пробы вместе, а не на каждую
+    assert!(took < Duration::from_millis(3_900), "{took:?}");
+}
+
+/// Прокси без порта 80: проверка переходит на туннели и больше не придерживает соединения на каждом шаге.
+fn a_proxy_without_port_80(how: usize) {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    proxy.seen.plain.store(how, Ordering::SeqCst);
+    let w = start(&[&proxy], quick());
+    w.wait(LinkPhase::Online, SECS(10));
+    eventually("пробы туннелями", || proxy.times("live-a.example:443") >= 3);
+    let asked = proxy.times("plain-a.example:80");
+    let gate = w.link.gate();
+    let t = Instant::now();
+    while t.elapsed() < SECS(2) {
+        assert_eq!((gate.state(), w.phase()), (GateState::Open, LinkPhase::Online));
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(proxy.times("plain-a.example:80"), asked);
+}
+
+#[test]
+fn a_proxy_that_refuses_port_80_is_probed_by_tunnels() {
+    a_proxy_without_port_80(1);
+}
+
+#[test]
+fn a_proxy_that_drops_port_80_is_probed_by_tunnels() {
+    a_proxy_without_port_80(2);
 }
 
 /// Сколько проходит от поломки до заморозки и сколько новых соединений за это время успевает выйти. Сроки настоящие.
@@ -606,9 +874,9 @@ fn measure_idle_cost() {
     for (title, closed) in [("программа запущена, обмена нет", false), ("программ нет", true)] {
         w.window.closed.store(closed, Ordering::SeqCst);
         thread::sleep(SECS(25));
-        let (connections, spent) = (proxy.accepted.load(Ordering::SeqCst), cpu());
+        let (connections, spent) = (proxy.seen.accepted.load(Ordering::SeqCst), cpu());
         thread::sleep(SECS(150));
-        let connections = proxy.accepted.load(Ordering::SeqCst) - connections;
+        let connections = proxy.seen.accepted.load(Ordering::SeqCst) - connections;
         println!("{title}: за 150 с соединений с прокси {connections}, процессор {:?}", cpu() - spent);
     }
 }

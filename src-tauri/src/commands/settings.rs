@@ -98,9 +98,9 @@ pub(crate) async fn export_settings(app: AppHandle, path: String, with_passwords
         let body = serde_json::to_vec_pretty(&c.export_json(with_passwords)).map_err(|e| e.to_string())?;
         airoute_core::owned::write_atomic(std::path::Path::new(&path), &body)?;
         Ok(if with_passwords {
-            "Настройки сохранены вместе с паролями и ссылками VLESS. Храните файл в надёжном месте.".into()
+            "Настройки сохранены вместе с паролями, ключами и ссылками подключения. Храните файл в надёжном месте.".into()
         } else {
-            "Настройки сохранены без паролей и ссылок VLESS.".into()
+            "Настройки сохранены без паролей и ссылок подключения.".into()
         })
     })
     .await
@@ -120,7 +120,7 @@ pub(crate) async fn import_settings(app: AppHandle, path: String) -> Result<Appl
         })?;
         applied.msgs.push("Настройки загружены.".into());
         if incomplete > 0 {
-            applied.msgs.push(format!("У {incomplete} прокси нет пароля или ссылки VLESS: удалите их и добавьте заново с полными данными."));
+            applied.msgs.push(format!("У {incomplete} прокси нет пароля или ссылки подключения: удалите их и добавьте заново с полными данными."));
         }
         Ok(applied)
     })

@@ -42,6 +42,14 @@ impl Icon {
     pub const COPY: Icon = Icon(r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>"#);
     pub const OPEN: Icon = Icon(r#"<path d="M14 4h6v6M20 4l-7 7M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/>"#);
     pub const ALERT: Icon = Icon(r#"<path d="M12 4 2.8 19.5h18.4zM12 10v4M12 17h.01"/>"#);
+    pub const EYE: Icon =
+        Icon(r#"<path d="M2.8 12S6.2 5.8 12 5.8 21.2 12 21.2 12 17.8 18.2 12 18.2 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.8"/>"#);
+    pub const EYE_OFF: Icon = Icon(
+        r#"<path d="M4 4l16 16M9.9 6.1c.7-.2 1.4-.3 2.1-.3 5.8 0 9.2 6.2 9.2 6.2a17 17 0 0 1-2.6 3.3M6.4 7.6A16 16 0 0 0 2.8 12s3.4 6.2 9.2 6.2c1.5 0 2.8-.4 4-1M9.9 10a2.9 2.9 0 0 0 4 4"/>"#,
+    );
+    pub const SERVER: Icon = Icon(
+        r#"<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>"#,
+    );
     pub const CHECK: Icon = Icon(r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#);
 }
 

@@ -136,8 +136,8 @@ impl AppState {
     }
 
     /// Локальные порты sing-box у работающего релея.
-    pub(crate) fn vless_ports(&self) -> Option<Ports> {
-        lock(&self.relay).as_ref().map(|r| r.vless_ports.clone())
+    pub(crate) fn singbox_ports(&self) -> Option<Ports> {
+        lock(&self.relay).as_ref().map(|r| r.singbox_ports.clone())
     }
 }
 

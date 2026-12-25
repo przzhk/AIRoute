@@ -6,7 +6,6 @@ use super::streams::{copy_both, End};
 use super::upstream::{send, Stream, TunnelError};
 use super::Relay;
 use crate::config::ProxyEntry;
-use crate::proxy::Kind;
 use crate::route::{host_of, Route};
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -141,10 +140,10 @@ impl Relay {
         }
     }
 
-    /// Настоящее соединение открылось — прокси ответил. У vless его открывает местный sing-box, ещё не связавшись
+    /// Настоящее соединение открылось — прокси ответил. У прокси через sing-box его открывает местный sing-box, ещё не связавшись
     /// с сервером, и это ни о чём не говорит: там считаются только пришедшие данные.
     fn opened(&self, via: &ProxyEntry, route: u64, started: Instant) {
-        if via.proxy.kind() != Kind::Vless {
+        if !via.proxy.via_singbox() {
             self.gate.received(route);
             self.gate.report(Report::Opened(started.elapsed().as_millis() as u64));
         }

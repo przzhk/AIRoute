@@ -1,10 +1,10 @@
 //! Команды программы: ответы, задержки и тексты ошибок.
 
 use super::js::{get, object, set, to_js};
-use super::{bus, data, now, param, rules, state, wait};
+use super::{bus, data, now, param, reputation, rules, server, state, wait};
 use airoute_contract::{
-    AppId, AppView, InstallProgress, LatencyPoint, LinkPhase, OptionName, Release, Stage, State, Stats, Tool, ToolView, UpdateInfo,
-    UpdateProgress,
+    AppId, AppOffer, AppView, InstallProgress, Installable, LatencyPoint, LinkPhase, OptionName, Release, Stage, State, Stats, Tool, ToolView,
+    UpdateInfo, UpdateProgress, Way,
 };
 use js_sys::Object;
 use std::cell::{Cell, RefCell};
@@ -20,7 +20,9 @@ thread_local! {
     static INSTALLED: RefCell<Object> = RefCell::default();
     /// Открытые программы. Живут отдельно от состояния: «закрытые» перед выключением возвращаются со следующим запуском.
     static RUNNING: RefCell<HashSet<AppId>> = RefCell::default();
-    static CANCELLED: RefCell<HashSet<Tool>> = RefCell::default();
+    static CANCELLED: RefCell<HashSet<Installable>> = RefCell::default();
+    /// Установщики идут по одному, как в программе.
+    static INSTALLER_BUSY: Cell<bool> = const { Cell::new(false) };
     /// Номер последнего включения или выключения: запоздавшая связь после выключения не нужна.
     static TURN: Cell<u32> = const { Cell::new(0) };
 }
@@ -173,42 +175,64 @@ fn app_name(id: AppId) -> Result<String, JsValue> {
     Ok(state::read()?.apps.into_iter().find(|app| app.id == id).map(|app| app.name).unwrap_or_default())
 }
 
-async fn install_stage(tool: Tool, stage: Stage, percent: Option<u8>, ms: u64) -> Result<(), JsValue> {
-    if CANCELLED.with_borrow(|cancelled| cancelled.contains(&tool)) {
+fn app_offers() -> Vec<AppOffer> {
+    // standard=1 — учётная запись без прав администратора
+    let package = if param("standard").is_some() { Way::Page } else { Way::AsksWindows };
+    [(AppId::Claude, 320, package, false), (AppId::ChatGpt, 860, package, true), (AppId::Antigravity, 200, Way::Direct, false), (AppId::Cursor, 180, Way::Direct, false)]
+        .map(|(id, size_mb, way, store)| AppOffer { id, size_mb, way, store })
+        .into()
+}
+
+async fn install_stage(target: Installable, stage: Stage, percent: Option<u8>, ms: u64) -> Result<(), JsValue> {
+    if CANCELLED.with_borrow(|cancelled| cancelled.contains(&target)) {
         return Err("Установка отменена".into());
     }
-    bus::emit("install", &to_js(&InstallProgress { tool, stage, percent }));
+    bus::emit("install", &to_js(&InstallProgress { target, stage, percent }));
     wait(ms).await;
     Ok(())
 }
 
-async fn install_tool(tool: JsValue) -> Answer {
-    let tool: Tool = serde_wasm_bindgen::from_value(tool)?;
-    CANCELLED.with_borrow_mut(|cancelled| cancelled.remove(&tool));
-    install_stage(tool, Stage::Prepare, None, 700).await?;
+async fn install_tool(target: JsValue) -> Answer {
+    let target: Installable = serde_wasm_bindgen::from_value(target)?;
+    CANCELLED.with_borrow_mut(|cancelled| cancelled.remove(&target));
+    install_stage(target, Stage::Prepare, None, 700).await?;
     if param("fail").is_some() {
-        return Err("Не получилось скачать: сервер не ответил.".into());
+        return Err("Не удалось скачать: сервер не ответил. Проверьте интернет и прокси и попробуйте ещё раз.".into());
     }
     for percent in (0..=100).step_by(10) {
-        install_stage(tool, Stage::Download, Some(percent), 180).await?;
+        install_stage(target, Stage::Download, Some(percent), 180).await?;
     }
-    install_stage(tool, Stage::Install, None, 1200).await?;
-    install_stage(tool, Stage::Connect, None, 500).await?;
-    let state = state::read()?;
-    let mut tools = state.tools;
-    let installed = ToolView { installed: true, connected: state.on, running: false };
-    match tool {
-        Tool::ClaudeCode => tools.claude_code = installed,
-        Tool::CodexCli => tools.codex_cli = installed,
+    while INSTALLER_BUSY.get() {
+        install_stage(target, Stage::Wait, None, 200).await?;
     }
-    state::next(&object([("tools", to_js(&tools))]));
+    INSTALLER_BUSY.set(true);
+    bus::emit("install", &to_js(&InstallProgress { target, stage: Stage::Install, percent: None }));
+    wait(2500).await;
+    INSTALLER_BUSY.set(false);
+    install_stage(target, Stage::Connect, None, 500).await?;
+    match target {
+        Installable::Tool(tool) => {
+            let state = state::read()?;
+            let mut tools = state.tools;
+            let installed = ToolView { installed: true, connected: state.on, running: false };
+            match tool {
+                Tool::ClaudeCode => tools.claude_code = installed,
+                Tool::CodexCli => tools.codex_cli = installed,
+            }
+            state::next(&object([("tools", to_js(&tools))]));
+        }
+        Installable::App(app) => {
+            INSTALLED.with_borrow(|installed| set(installed, app.as_str(), &true.into()));
+            set_option(&app.route().to_string(), true.into())?;
+        }
+    }
     state::send();
     Ok(JsValue::UNDEFINED)
 }
 
-fn cancel_install(tool: JsValue) -> Result<(), JsValue> {
-    let tool: Tool = serde_wasm_bindgen::from_value(tool)?;
-    CANCELLED.with_borrow_mut(|cancelled| cancelled.insert(tool));
+fn cancel_install(target: JsValue) -> Result<(), JsValue> {
+    let target: Installable = serde_wasm_bindgen::from_value(target)?;
+    CANCELLED.with_borrow_mut(|cancelled| cancelled.insert(target));
     Ok(())
 }
 
@@ -263,15 +287,24 @@ pub async fn invoke(cmd: &str, args: JsValue) -> Answer {
             wait(900).await;
             to_js(&data::checks(param("checks").as_deref()))
         }
+        "get_reputation" => to_js(&reputation::get()),
+        "check_reputation" => {
+            wait(1500).await;
+            to_js(&reputation::check())
+        }
+        "set_reputation_key" => to_js(&reputation::set_key(&text("key"))),
         "run_speed" => {
             wait(1500).await;
             48.3.into()
         }
         "ping_proxy" => {
             wait(300).await;
-            // у каждого прокси своя задержка; четвёртый не отвечает
-            match text("id").trim_start_matches('p').parse::<u32>().unwrap_or(1) {
-                4 => return Err("Прокси не ответил вовремя".into()),
+            // у каждого прокси своя задержка; четвёртый не отвечает, если это не только что настроенный сервер
+            let id = text("id");
+            match id.trim_start_matches('p').parse::<u32>().unwrap_or(1) {
+                4 if !state::read()?.servers.iter().any(|server| server.proxies.contains(&id)) => {
+                    return Err("Прокси не ответил вовремя".into())
+                }
                 n => (84 + (n - 1) * 34).into(),
             }
         }
@@ -289,6 +322,7 @@ pub async fn invoke(cmd: &str, args: JsValue) -> Answer {
         "retry_link" => retry_link().map(|()| done)?,
         "close_apps" => close_apps(arg("ids")).map(|()| done)?,
         "release_frozen" => release_frozen()?,
+        "app_offers" => to_js(&app_offers()),
         "install_tool" => install_tool(arg("tool")).await?,
         "cancel_install" => cancel_install(arg("tool")).map(|()| done)?,
         "check_update" => check_update().await?,
@@ -297,6 +331,8 @@ pub async fn invoke(cmd: &str, args: JsValue) -> Answer {
         "launch_app" => launch_app(arg("id")).await?,
         "export_settings" => "Настройки сохранены".into(),
         "import_settings" => applied(&object([]), &["Настройки загружены".into()]),
+        "plugin:dialog|open" if param("keyfile").is_some() => r"C:\Users\me\.ssh\id_ed25519".into(),
+        c if c.starts_with("server_") => server::invoke(c, &args).await?,
         _ => done,
     })
 }
