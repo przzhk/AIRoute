@@ -159,7 +159,8 @@ fn run(s: &mut State, command: &str, input: &[u8]) -> Option<Answer_> {
                 Some(code) => return failed(format!("AR:step=download\nAR:error={code}\nAR:rollback=1\n")),
                 None => {}
             }
-            let already = if s.installed { "AR:already=1\n" } else { "AR:step=download\nAR:step=user\n" };
+            let fresh = if uploaded { "AR:step=unpack\nAR:step=user\n" } else { "AR:step=download\nAR:step=user\n" };
+            let already = if s.installed { "AR:step=service\nAR:already=1\n" } else { fresh };
             s.installed = true;
             ok(format!("{already}{}\nAR:done=1\n", client_lines(&certificate())))
         }
@@ -447,7 +448,7 @@ async fn the_whole_way_plans_installs_checks_and_cleans_up() {
     assert_eq!(lock(&world.checked).iter().map(|u| &u[..5]).collect::<Vec<_>>(), ["vless", "hyste"]);
     let steps: Vec<ServerStep> = lock(&world.steps).iter().map(|s| s.0).collect();
     use ServerStep::*;
-    assert_eq!(steps, [Connect, Inspect, Install, Download, Install, Check]);
+    assert_eq!(steps, [Connect, Inspect, Download, Install, Check]);
     server.close().await;
     assert_eq!(lock(&machine).commands.last().unwrap(), &format!("rm -rf {DIR}"));
     password_stayed_off_command_lines(&machine);
@@ -637,6 +638,11 @@ async fn a_server_that_cannot_download_gets_the_archive_from_here() {
     assert_eq!(outcome(&done), "works ++");
     assert_eq!((ran(&machine, "setup.sh install"), ran(&machine, "cat > /tmp/airoute.abcDEF1234/sb.tgz")), (2, 1));
     assert!(lock(&world.steps).contains(&(ServerStep::Download, Some(100))));
+    // сервер не скачал и архив пошёл отсюда: шаги на экране всё равно идут только вперёд
+    use ServerStep::*;
+    let order = |step| [Connect, Inspect, Download, Install, Check].iter().position(|s| *s == step);
+    let steps = lock(&world.steps).clone();
+    assert!(steps.iter().map(|s| order(s.0)).is_sorted(), "{steps:?}");
 
     for (archive, state, want) in [
         (None, server_cannot(), Fail::Download),

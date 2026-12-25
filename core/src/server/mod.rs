@@ -502,8 +502,8 @@ impl Server {
 
     /// Установка не прерывается: сценарий доходит до конца сам, а отменённое убирается после.
     async fn run_install(&self, world: &impl World, args: &str) -> Result<Reply, Fail> {
+        // шаги называет только сценарий: объявленный заранее «Устанавливаем» отступал бы назад к скачиванию
         let step = |step| world.progress(ServerProgress { step, percent: None });
-        step(ServerStep::Install);
         let mut on_line = |line: &str| match line.strip_prefix("AR:step=") {
             Some("download") => step(ServerStep::Download),
             Some(_) => step(ServerStep::Install),

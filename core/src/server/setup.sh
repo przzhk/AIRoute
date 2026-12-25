@@ -162,6 +162,7 @@ start_service() {
 resume() {
   port=$(installed_port)
   [ -n "$port" ] || fail broken
+  say step service
   if ! listening "$port"; then start_service >/dev/null 2>&1 || fail service; wait_listening "$port"; fi
   say already 1
   show
@@ -296,10 +297,12 @@ install() {
   mkdir -p /opt && mkdir $DIR || fail read_only
   echo "airoute $(date -u +%s)" > $MARK; sync
 
-  say step download
   if [ -z "$TARBALL" ]; then
+    say step download
     TARBALL=$DIR/sb.tgz
     fetch "$URL" "$TARBALL" || fail download
+  else
+    say step unpack
   fi
   have=$(sha256sum "$TARBALL" | cut -d' ' -f1)
   [ "$have" = "$SHA" ] || fail checksum
