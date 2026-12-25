@@ -335,7 +335,7 @@ impl Config {
 }
 
 impl Config {
-    /// Файл экспорта. Без `with_secrets` в нём нет паролей, UUID, ссылок VLESS и ключа proxycheck.io.
+    /// Файл экспорта. Без `with_secrets` в нём нет паролей, UUID, ссылок подключения и ключа proxycheck.io.
     /// Внутренние поля (токен, порт релея) не попадают никогда.
     pub fn export_json(&self, with_secrets: bool) -> serde_json::Value {
         let mut c = self.clone();
@@ -392,7 +392,7 @@ impl Config {
                 x.proxy.scheme == e.proxy.scheme
                     && x.proxy.host.eq_ignore_ascii_case(&e.proxy.host)
                     && x.proxy.port == e.proxy.port
-                    && if e.proxy.scheme == "vless" && (e.proxy.incomplete() || x.proxy.incomplete()) {
+                    && if e.proxy.via_singbox() && (e.proxy.incomplete() || x.proxy.incomplete()) {
                         !matched.contains(&x.id) && (x.id == e.id || x.name == e.name)
                     } else {
                         x.proxy.user == e.proxy.user

@@ -81,14 +81,14 @@ pub async fn open_tunnel(p: &Proxy, singbox_ports: &Mutex<HashMap<String, u16>>,
 
 pub(super) async fn open(p: &Proxy, singbox_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, TunnelError> {
     let attempt = async {
-        match p.kind() {
-            Kind::Http | Kind::Https => http_connect(p, target).await,
-            Kind::Socks5 => socks5(&p.host, p.port, &p.user, &p.pass, target).await,
-            Kind::Vless => {
-                // vless ходит через локальный SOCKS своего sing-box
-                let port = lock(singbox_ports).get(id).copied().ok_or("VLESS ещё не запущен (sing-box не стартовал)")?;
-                socks5("127.0.0.1", port, "", "", target).await
-            }
+        if p.via_singbox() {
+            // через локальный SOCKS своего sing-box
+            let port = lock(singbox_ports).get(id).copied().ok_or("Прокси ещё не запущен (sing-box не стартовал)")?;
+            socks5("127.0.0.1", port, "", "", target).await
+        } else if p.kind() == Kind::Socks5 {
+            socks5(&p.host, p.port, &p.user, &p.pass, target).await
+        } else {
+            http_connect(p, target).await
         }
     };
     tokio::time::timeout(timeout, attempt).await.map_err(|_| TunnelError::from("Прокси не ответил вовремя"))?

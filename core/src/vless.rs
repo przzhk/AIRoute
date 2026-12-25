@@ -1,6 +1,6 @@
-//! Ссылки vless:// и конфигурация sing-box для них.
+//! Ссылки vless:// и исходящее соединение sing-box для них.
 
-use crate::proxy::percent_decode;
+use crate::proxy::{percent_decode, SingboxLink};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -92,14 +92,9 @@ impl Vless {
         o
     }
 
-    /// Полная конфигурация sing-box: локальный вход SOCKS/HTTP на 127.0.0.1:port.
-    pub fn singbox_config(&self, local_port: u16) -> Value {
-        json!({
-            "log": {"level": "warn", "timestamp": true},
-            "inbounds": [{"type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": local_port}],
-            "outbounds": [self.outbound(), {"type": "direct", "tag": "direct"}],
-            "route": {"final": "proxy"}
-        })
+    pub(crate) fn into_link(self) -> SingboxLink {
+        let outbound = self.outbound();
+        SingboxLink { scheme: "vless", host: self.host, port: self.port, user: self.uuid, name: self.name, outbound }
     }
 }
 

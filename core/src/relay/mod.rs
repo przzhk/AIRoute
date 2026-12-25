@@ -16,7 +16,6 @@ pub use upstream::{open_tunnel, Stream};
 
 use crate::config::{config_path, Config, ProxyEntry};
 use crate::lock;
-use crate::proxy::Kind;
 use crate::route::Rules;
 use crate::singbox::{LogFn, Ports};
 use std::path::PathBuf;
@@ -58,7 +57,7 @@ pub struct Relay {
     /// Завершение проходит через владельца релея, чтобы вернуть настройки Windows.
     pub on_quit: Option<Arc<dyn Fn() + Send + Sync>>,
     pub stats: Arc<crate::stats::Counters>,
-    /// Локальные порты sing-box для прокси vless: id -> порт.
+    /// Локальные порты sing-box: id прокси -> порт.
     pub singbox_ports: Ports,
     /// Пускать ли соединения с сервисами ИИ. Без связи заслонка всегда открыта.
     pub gate: Arc<Gate>,
@@ -90,7 +89,7 @@ impl Relay {
         // на запасной релей не переходит: его страна не проверена, а сбой одного сайта — не сбой прокси.
         // Переходит связь, спросив страну через сам запасной.
         let started = Instant::now();
-        if e.proxy.kind() == Kind::Vless {
+        if e.proxy.via_singbox() {
             self.singbox_started(&e.id).await;
         }
         match upstream::open(&e.proxy, &self.singbox_ports, &e.id, target, PRIMARY_WAIT.saturating_sub(started.elapsed())).await {

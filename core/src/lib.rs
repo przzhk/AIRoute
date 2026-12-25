@@ -4,6 +4,7 @@ pub mod config;
 pub mod dotenv;
 pub mod freeze;
 pub mod hosts;
+mod hysteria;
 pub mod integrations;
 mod jsonc;
 pub mod link;

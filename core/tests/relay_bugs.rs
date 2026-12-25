@@ -142,7 +142,7 @@ fn a_poisoned_lock_does_not_break_later_connections() {
         panic!("нарочно");
     })
     .join();
-    assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("VLESS ещё не запущен (sing-box не стартовал)"));
+    assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("Прокси ещё не запущен (sing-box не стартовал)"));
 }
 
 const VLESS: &str = "vless://bf000d23-0752-40b4-affe-68f7707a9661@127.0.0.1:1?type=tcp&security=none#v";
@@ -171,6 +171,6 @@ fn vless_that_failed_to_start_is_not_waited_for() {
     let r = relay();
     r.singbox_ports.mark_failed("v");
     let t = std::time::Instant::now();
-    assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("VLESS ещё не запущен (sing-box не стартовал)"));
+    assert!(r.request(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").ends_with("Прокси ещё не запущен (sing-box не стартовал)"));
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
 }

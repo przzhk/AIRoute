@@ -1,4 +1,4 @@
-//! Запуск sing-box для прокси vless://: локальный SOCKS на 127.0.0.1.
+//! Запуск sing-box для прокси по ссылкам vless:// и hysteria2://: локальный SOCKS на 127.0.0.1.
 //!
 //! Конфигурация передаётся через stdin, без временных файлов.
 //! Порт попадает в рабочую карту только после проверки, что на нём отвечает именно наш SOCKS.
@@ -7,8 +7,8 @@
 use crate::config::{app_dir, ProxyEntry};
 use crate::link::backoff;
 use crate::lock;
-use crate::proxy::Kind;
-use crate::vless::Vless;
+use crate::proxy::parse_link;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Порты готовых прокси vless (id -> порт) и отметки о тех, что не запустились.
+/// Порты готовых прокси sing-box (id -> порт) и отметки о тех, что не запустились.
 /// Если прокси нет ни там, ни там, его sing-box ещё запускается.
 #[derive(Default)]
 pub struct SingboxPorts {
@@ -59,7 +59,7 @@ struct Run {
     child: Option<Child>,
     ports: Ports,
     port: Option<u16>,
-    /// Ссылка vless, с которой запущен процесс (чтобы заметить изменение).
+    /// Ссылка, с которой запущен процесс (чтобы заметить изменение).
     link: String,
     /// Номер запуска: устаревший поток запуска не запишет свой результат.
     gen: u64,
@@ -148,7 +148,7 @@ impl SingBox {
             // Одного совпадения имени недостаточно. Проверяем формат старого
             // профиля AIRoute. Отдельные логи неизвестного происхождения оставляем.
             let Some(v) = std::fs::read(e.path()).ok()
-                .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok()) else { continue };
+                .and_then(|data| serde_json::from_slice::<Value>(&data).ok()) else { continue };
             let inbound = &v["inbounds"][0];
             let outbound = &v["outbounds"][0];
             if inbound["listen"] != "127.0.0.1" || inbound["type"] != "mixed" || inbound["tag"] != "in"
@@ -165,10 +165,10 @@ impl SingBox {
         }
     }
 
-    /// Запускает sing-box для всех vless-прокси и останавливает лишние.
+    /// Запускает sing-box для всех прокси, которые работают через него, и останавливает лишние.
     /// Возвращает ошибки, известные сразу; ошибки запуска пишутся в журнал.
     pub fn sync(&self, entries: &[ProxyEntry], ports: &Ports) -> Vec<String> {
-        let wanted: HashMap<&str, &ProxyEntry> = entries.iter().filter(|e| e.proxy.kind() == Kind::Vless).map(|e| (e.id.as_str(), e)).collect();
+        let wanted: HashMap<&str, &ProxyEntry> = entries.iter().filter(|e| e.proxy.via_singbox()).map(|e| (e.id.as_str(), e)).collect();
         let mut runs = lock(&self.inner.runs);
         stop_obsolete(&mut runs, &wanted, ports);
         // порядок ошибок — как в списке прокси
@@ -192,20 +192,19 @@ impl SingBox {
         if !safe_id(&e.id) {
             return Err(format!("{}: неподходящий идентификатор прокси", e.name));
         }
-        if e.proxy.pass.is_empty() {
-            return Err(format!("{}: нет ссылки vless — добавьте прокси заново", e.name));
-        }
+        let link = parse_link(&e.proxy.pass)
+            .ok_or_else(|| format!("{}: нет ссылки подключения — добавьте прокси заново", e.name))?
+            .map_err(|err| format!("{}: {err}", e.name))?;
         if self.inner.bin.is_none() {
             return Err("sing-box не найден рядом с программой".into());
         }
-        let v = crate::vless::parse_vless(&e.proxy.pass).map_err(|err| format!("{}: {err}", e.name))?;
         lock(&ports.failed).remove(&e.id);
         let gen = self.inner.gen.fetch_add(1, Ordering::Relaxed) + 1;
         runs.insert(e.id.clone(), Run { child: None, port: None, ports: ports.clone(), link: e.proxy.pass.clone(), gen, crashes: 0 });
         let (inner, id, name) = (self.inner.clone(), e.id.clone(), e.name.clone());
         let mut workers = lock(&self.inner.workers);
         workers.retain(|w| !w.is_finished());
-        workers.push(std::thread::spawn(move || start(inner, id, name, v, gen)));
+        workers.push(std::thread::spawn(move || start(inner, id, name, link.outbound, gen)));
         Ok(())
     }
 
@@ -394,7 +393,7 @@ fn wait_exit(inner: &Inner, id: &str, gen: u64, handle: Handle) {
 }
 
 /// Следит за запущенным sing-box: если он завершился сам, убирает его порт и запускает заново с нарастающей паузой.
-fn supervise(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64, handle: Handle) {
+fn supervise(inner: Arc<Inner>, id: String, name: String, outbound: Value, gen: u64, handle: Handle) {
     let started = Instant::now();
     wait_exit(&inner, &id, gen, handle);
     let pause = {
@@ -417,15 +416,15 @@ fn supervise(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64, ha
     let runs = lock(&inner.runs);
     if runs.get(&id).is_some_and(|r| r.gen == gen && r.child.is_none()) {
         let again = inner.clone();
-        lock(&inner.workers).push(std::thread::spawn(move || start(again, id, name, v, gen)));
+        lock(&inner.workers).push(std::thread::spawn(move || start(again, id, name, outbound, gen)));
     }
 }
 
-fn start(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64) {
+fn start(inner: Arc<Inner>, id: String, name: String, outbound: Value, gen: u64) {
     let mut last = String::new();
     for attempt in 0..ATTEMPTS {
-        match try_start(&inner, &id, gen, &v) {
-            Outcome::Ready(child, port) => return publish(inner, id, name, v, gen, child, port),
+        match try_start(&inner, &id, gen, &outbound) {
+            Outcome::Ready(child, port) => return publish(inner, id, name, outbound, gen, child, port),
             Outcome::Exited { reason, port_busy } => {
                 last = reason;
                 if !port_busy {
@@ -449,7 +448,7 @@ fn start(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64) {
 }
 
 /// Записывает готовый процесс и его порт. Если прокси за это время удалили или изменили, процесс останавливается.
-fn publish(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64, child: Child, port: u16) {
+fn publish(inner: Arc<Inner>, id: String, name: String, outbound: Value, gen: u64, child: Child, port: u16) {
     let handle = handle_of(&child);
     let mut runs = lock(&inner.runs);
     let Some(r) = runs.get_mut(&id).filter(|r| r.gen == gen) else {
@@ -461,10 +460,10 @@ fn publish(inner: Arc<Inner>, id: String, name: String, v: Vless, gen: u64, chil
     lock(&r.ports).insert(id.clone(), port);
     drop(runs);
     log(&inner, format!("sing-box для «{name}» запущен на 127.0.0.1:{port}"));
-    std::thread::spawn(move || supervise(inner, id, name, v, gen, handle));
+    std::thread::spawn(move || supervise(inner, id, name, outbound, gen, handle));
 }
 
-fn try_start(inner: &Inner, id: &str, gen: u64, v: &Vless) -> Outcome {
+fn try_start(inner: &Inner, id: &str, gen: u64, outbound: &Value) -> Outcome {
     let Some(bin) = &inner.bin else { return Outcome::Failed("sing-box не найден рядом с программой".into()) };
     let port = match (lock(&inner.pick_port))() {
         Ok(p) => p,
@@ -477,15 +476,25 @@ fn try_start(inner: &Inner, id: &str, gen: u64, v: &Vless) -> Outcome {
     if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
         return Outcome::Exited { reason: "порт занят".into(), port_busy: true };
     }
-    let child = match spawn_singbox(bin, &v.singbox_config(port)) {
+    let child = match spawn_singbox(bin, &config(outbound, port)) {
         Ok(c) => c,
         Err(e) => return Outcome::Failed(e),
     };
     wait_socks(child, port, current)
 }
 
+/// Полная конфигурация sing-box: локальный вход SOCKS/HTTP на 127.0.0.1:port.
+pub fn config(outbound: &Value, local_port: u16) -> Value {
+    json!({
+        "log": {"level": "warn", "timestamp": true},
+        "inbounds": [{"type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": local_port}],
+        "outbounds": [outbound, {"type": "direct", "tag": "direct"}],
+        "route": {"final": "proxy"}
+    })
+}
+
 /// Запускает sing-box и передаёт ему настройки через stdin.
-fn spawn_singbox(bin: &Path, config: &serde_json::Value) -> Result<Child, String> {
+fn spawn_singbox(bin: &Path, config: &Value) -> Result<Child, String> {
     let body = serde_json::to_vec(config).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(bin);
     cmd.args(["run", "-c", "stdin"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -548,7 +557,7 @@ mod tests {
     fn cleanup_keeps_foreign_files() {
         let d = tempfile::tempdir().unwrap();
         let old = crate::vless::parse_vless("vless://00000000-0000-0000-0000-000000000001@127.0.0.1:443").unwrap();
-        std::fs::write(d.path().join("abcdef012345.json"), old.singbox_config(12345).to_string()).unwrap();
+        std::fs::write(d.path().join("abcdef012345.json"), config(&old.outbound(), 12345).to_string()).unwrap();
         std::fs::write(d.path().join("123456789abc.json"), b"{}").unwrap();
         std::fs::write(d.path().join("000000000001.log"), b"keep").unwrap();
         std::fs::write(d.path().join("abcdef012345.log"), b"").unwrap();

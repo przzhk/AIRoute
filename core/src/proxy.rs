@@ -1,12 +1,14 @@
 //! Разбор строки прокси.
 
+use crate::vless::Vless;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::net::IpAddr;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proxy {
-    /// "http", "https", "socks5" или "vless"
+    /// "http", "https", "socks5", "vless" или "hysteria2"
     pub scheme: String,
     pub host: String,
     pub port: u16,
@@ -22,6 +24,29 @@ pub enum Kind {
     Https,
     Socks5,
     Vless,
+    Hysteria2,
+}
+
+/// Ссылка прокси, который работает через sing-box, разобранная для запуска.
+pub struct SingboxLink {
+    pub scheme: &'static str,
+    pub host: String,
+    pub port: u16,
+    /// UUID или пароль из ссылки.
+    pub user: String,
+    pub name: String,
+    /// Исходящее соединение sing-box.
+    pub outbound: Value,
+}
+
+/// None — это не ссылка vless://, hysteria2:// или hy2://.
+pub fn parse_link(raw: &str) -> Option<Result<SingboxLink, String>> {
+    let raw = raw.trim();
+    match raw.split_once("://")?.0.to_ascii_lowercase().as_str() {
+        "vless" => Some(crate::vless::parse_vless(raw).map(Vless::into_link)),
+        "hysteria2" | "hy2" => Some(crate::hysteria::parse(raw)),
+        _ => None,
+    }
 }
 
 impl Proxy {
@@ -31,6 +56,7 @@ impl Proxy {
             "https" => Kind::Https,
             "socks5" => Kind::Socks5,
             "vless" => Kind::Vless,
+            "hysteria2" => Kind::Hysteria2,
             _ => Kind::Http,
         }
     }
@@ -41,27 +67,31 @@ impl Proxy {
             format!("{}:{}", self.host, self.port)
         }
     }
+    /// Работает через местный sing-box: в `pass` вся ссылка, а туннель открывается ещё до связи с сервером.
+    pub fn via_singbox(&self) -> bool {
+        matches!(self.kind(), Kind::Vless | Kind::Hysteria2)
+    }
     /// Не хватает секрета (после импорта файла без паролей): нужно ввести заново.
     pub fn incomplete(&self) -> bool {
-        if self.kind() == Kind::Vless {
+        if self.via_singbox() {
             self.pass.is_empty() || self.user.is_empty()
         } else {
             !self.user.is_empty() && self.pass.is_empty()
         }
     }
-    /// Копия без секретов: без пароля, а у VLESS ещё и без UUID и исходной ссылки.
+    /// Копия без секретов: без пароля, а у прокси по ссылке ещё и без самой ссылки и секрета из неё.
     pub fn without_secrets(&self) -> Proxy {
         let mut p = self.clone();
         p.pass.clear();
-        if p.kind() == Kind::Vless {
+        if p.via_singbox() {
             p.user.clear();
         }
         p
     }
     /// Адрес без пароля, для показа.
     pub fn display(&self) -> String {
-        if self.kind() == Kind::Vless {
-            return format!("vless://{}", self.addr());
+        if self.via_singbox() {
+            return format!("{}://{}", self.scheme, self.addr());
         }
         let mut s = format!("{}://", self.scheme);
         if !self.user.is_empty() {
@@ -109,15 +139,16 @@ pub(crate) fn percent_decode(s: &str) -> String {
 }
 
 /// Понимает: host:port, host:port:user:pass, user:pass:host:port,
-/// user:pass@host:port, host:port@user:pass, http(s)://user:pass@host:port.
+/// user:pass@host:port, host:port@user:pass, http(s)://user:pass@host:port,
+/// ссылки vless://, hysteria2:// и hy2://.
 pub fn parse_proxy(raw: &str) -> Result<Proxy, String> {
     let mut s = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`').trim();
     if s.is_empty() {
         return Err("пустая строка".into());
     }
-    if s.to_ascii_lowercase().starts_with("vless://") {
-        let v = crate::vless::parse_vless(s)?;
-        return Ok(Proxy { scheme: "vless".into(), host: v.host.clone(), port: v.port, user: v.uuid.clone(), pass: s.to_string() });
+    if let Some(link) = parse_link(s) {
+        let l = link?;
+        return Ok(Proxy { scheme: l.scheme.into(), host: l.host, port: l.port, user: l.user, pass: s.to_string() });
     }
     let mut scheme = "http".to_string();
     if let Some(i) = s.find("://") {

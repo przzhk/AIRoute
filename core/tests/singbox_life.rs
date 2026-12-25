@@ -1,14 +1,22 @@
 //! Жизненный цикл sing-box (P2-02, P3-01): готовность, повтор при занятом порте,
-//! ранний выход, удаление временных файлов. Нужен настоящий sing-box: переменная SINGBOX
+//! ранний выход, удаление временных файлов, настоящие соединения по ссылкам с местным сервером.
+//! Нужен настоящий sing-box: переменная SINGBOX
 //! или src-tauri/binaries/sing-box-x86_64-unknown-linux-gnu.
 
 use airoute_core::config::ProxyEntry;
-use airoute_core::proxy::parse_proxy;
-use airoute_core::singbox::{LogFn, Ports, SingBox};
-use std::net::TcpListener;
+use airoute_core::proxy::{parse_link, parse_proxy};
+use airoute_core::relay::open_tunnel;
+use airoute_core::singbox::{config, LogFn, Ports, SingBox};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn bin() -> Option<PathBuf> {
     if let Ok(b) = std::env::var("SINGBOX") {
@@ -186,7 +194,201 @@ fn failed_start_is_reported_to_the_relay() {
         sb.sync(std::slice::from_ref(&e), &r.singbox_ports);
         let t = std::time::Instant::now();
         let error = tokio::runtime::Runtime::new().unwrap().block_on(r.tunnel("x.test:1")).err().unwrap();
-        assert_eq!(error, "VLESS ещё не запущен (sing-box не стартовал)");
+        assert_eq!(error, "Прокси ещё не запущен (sing-box не стартовал)");
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+}
+
+// Соединения по ссылкам: сервер sing-box и наш клиент, всё на 127.0.0.1.
+
+const NEEDS_BIN: &str = "нужна переменная SINGBOX с настоящим sing-box";
+const UUID: &str = "bf000d23-0752-40b4-affe-68f7707a9661";
+
+fn sing_box(args: &[&str], stdin: &[u8]) -> std::process::Output {
+    let mut child = Command::new(bin().expect(NEEDS_BIN))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn generate(args: &[&str]) -> String {
+    String::from_utf8(sing_box(&[&["generate"], args].concat(), b"").stdout).unwrap()
+}
+
+/// SHA-256 открытого ключа сертификата: то, что сверяется по pinSHA256.
+fn key_pin(pem: &str) -> String {
+    let body: String = pem.lines().filter(|l| !l.starts_with('-')).collect();
+    let der = STANDARD.decode(body).unwrap();
+    // элемент DER: его полная длина и длина заголовка
+    fn size(d: &[u8]) -> (usize, usize) {
+        if d[1] < 0x80 {
+            return (2 + d[1] as usize, 2);
+        }
+        let head = 2 + (d[1] & 0x7f) as usize;
+        (head + d[2..head].iter().fold(0, |len, b| (len << 8) | *b as usize), head)
+    }
+    // внутри tbsCertificate перед ключом: версия, номер, подпись, издатель, срок, владелец
+    let tbs = &der[size(&der).1..];
+    let mut rest = &tbs[size(tbs).1..];
+    for _ in 0..6 {
+        rest = &rest[size(rest).0..];
+    }
+    STANDARD.encode(Sha256::digest(&rest[..size(rest).0]))
+}
+
+struct Server {
+    child: std::process::Child,
+    reality: u16,
+    hysteria: u16,
+    reality_key: String,
+    pin: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn tcp_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// VLESS+Reality, Hysteria2 с Salamander и самоподписанным сертификатом и TLS-сайт, под который маскируется Reality.
+fn server() -> Server {
+    let keys = generate(&["reality-keypair"]);
+    let key = |name: &str| keys.lines().find_map(|l| l.strip_prefix(name)).unwrap().trim().to_string();
+    let pem = generate(&["tls-keypair", "x.test"]);
+    let (private, cert) = pem.split_at(pem.find("-----BEGIN CERTIFICATE").unwrap());
+    let (reality, site) = (tcp_port(), tcp_port());
+    let hysteria = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let tls = json!({"enabled": true, "server_name": "x.test", "certificate": cert, "key": private});
+    let config = json!({
+        "log": {"level": "error"},
+        "inbounds": [
+            {"type": "vless", "listen": "127.0.0.1", "listen_port": reality, "users": [{"uuid": UUID, "flow": "xtls-rprx-vision"}],
+             "tls": {"enabled": true, "server_name": "x.test", "reality": {"enabled": true,
+                     "handshake": {"server": "127.0.0.1", "server_port": site}, "private_key": key("PrivateKey:"), "short_id": ["ab12"]}}},
+            {"type": "vless", "listen": "127.0.0.1", "listen_port": site, "users": [{"uuid": UUID}], "tls": tls},
+            {"type": "hysteria2", "listen": "127.0.0.1", "listen_port": hysteria, "users": [{"password": "right"}],
+             "obfs": {"type": "salamander", "password": "mask"}, "tls": tls}
+        ],
+        "outbounds": [{"type": "direct"}]
+    });
+    let mut child = Command::new(bin().expect(NEEDS_BIN))
+        .args(["run", "-c", "stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(config.to_string().as_bytes()).unwrap();
+    let server = Server { child, reality, hysteria, reality_key: key("PublicKey:"), pin: key_pin(cert) };
+    let started = Instant::now();
+    while TcpStream::connect(("127.0.0.1", reality)).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(10), "сервер sing-box не запустился");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    server
+}
+
+fn echo() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            std::thread::spawn(move || std::io::copy(&mut &s, &mut &s));
+        }
+    });
+    port
+}
+
+/// Ссылка проходит весь путь программы: разбор, запуск sing-box, туннель; мегабайт туда и обратно.
+async fn round_trip(link: &str, echo: u16) -> Result<(), String> {
+    let e = ProxyEntry { id: "00000000beef".into(), name: "t".into(), proxy: parse_proxy(link)? };
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SingBox::with_dir(bin(), dir.path().join("sb"));
+    let ports: Ports = Default::default();
+    let errs = sb.sync(std::slice::from_ref(&e), &ports);
+    assert!(errs.is_empty(), "{errs:?}");
+    sb.wait_ready(&e.id, &ports, Duration::from_secs(15)).expect("клиент sing-box не запустился");
+    let sent: Vec<u8> = (0..1 << 20).map(|i| (i % 251) as u8).collect();
+    let exchange = async {
+        let tunnel = open_tunnel(&e.proxy, &ports, &e.id, &format!("127.0.0.1:{echo}"), Duration::from_secs(4)).await?;
+        let (mut read, mut write) = tokio::io::split(tunnel);
+        let mut back = vec![0; sent.len()];
+        let (w, r) = tokio::join!(async { write.write_all(&sent).await?; write.flush().await }, read.read_exact(&mut back));
+        w.and(r.map(drop)).map_err(|e| e.to_string())?;
+        if back != sent {
+            return Err("данные вернулись искажёнными".into());
+        }
+        Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(8), exchange).await.unwrap_or_else(|_| Err("нет ответа".into()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "нужен SINGBOX, запуск с --include-ignored"]
+async fn reality_link_carries_data_and_refuses_wrong_secrets() {
+    let (s, echo) = (server(), echo());
+    // без fp в ссылке: рукопожатие идёт с отпечатком firefox
+    let link = format!(
+        "vless://{UUID}@localhost:{}?type=tcp&security=reality&pbk={}&sid=ab12&sni=x.test&flow=xtls-rprx-vision",
+        s.reality, s.reality_key
+    );
+    round_trip(&link, echo).await.unwrap();
+    for (from, to) in [(UUID, "00000000-0000-4000-8000-000000000000"), ("sid=ab12", "sid=cd34")] {
+        assert!(round_trip(&link.replace(from, to), echo).await.is_err(), "{to}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "нужен SINGBOX, запуск с --include-ignored"]
+async fn hysteria_link_carries_data_and_enforces_password_and_pin() {
+    let (s, echo) = (server(), echo());
+    let encoded = |pin: &str| pin.replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
+    let pin = encoded(&s.pin);
+    let base = format!("hysteria2://right@127.0.0.1:{}/?obfs=salamander&obfs-password=mask&sni=x.test", s.hysteria);
+    let pinned = format!("{base}&pinSHA256={pin}");
+    round_trip(&pinned, echo).await.unwrap();
+    round_trip(&format!("{pinned}&insecure=1"), echo).await.unwrap();
+
+    // отпечаток другого, тоже настоящего ключа
+    let pem = generate(&["tls-keypair", "x.test"]);
+    let other = encoded(&key_pin(&pem[pem.find("-----BEGIN CERTIFICATE").unwrap()..]));
+    for (what, link) in [
+        ("чужой пароль", pinned.replace("right@", "wrong@")),
+        ("чужой ключ маскировки", pinned.replace("obfs-password=mask", "obfs-password=other")),
+        ("чужой отпечаток", format!("{base}&pinSHA256={other}")),
+        ("чужой отпечаток и insecure", format!("{base}&pinSHA256={other}&insecure=1")),
+        ("самоподписанный без отпечатка", base.clone()),
+    ] {
+        assert!(round_trip(&link, echo).await.is_err(), "{what}");
+    }
+}
+
+#[test]
+#[ignore = "нужен SINGBOX, запуск с --include-ignored"]
+fn configs_from_links_pass_sing_box_check() {
+    let pin = STANDARD.encode([7u8; 32]);
+    for link in [
+        format!("vless://{UUID}@h.example.com:443?security=reality&pbk={}&sid=ab12&sni=x.test&flow=xtls-rprx-vision", "A".repeat(43)),
+        format!("vless://{UUID}@h.example.com:443?type=raw&security=tls"),
+        format!("vless://{UUID}@h.example.com:443?type=ws&security=tls&path=%2Fws&host=cdn.example.com"),
+        format!("vless://{UUID}@h.example.com:443?type=grpc&serviceName=s&security=tls"),
+        format!("vless://{UUID}@h.example.com:443?type=httpupgrade&host=cdn.example.com"),
+        format!("vless://{UUID}@h.example.com:443?type=h2&security=tls"),
+        format!("hysteria2://a:b@[2001:db8::1]/?obfs=salamander&obfs-password=m&insecure=1&pinSHA256={pin}"),
+        "hy2://secret@h.example.com:8443".into(),
+    ] {
+        let config = config(&parse_link(&link).unwrap().unwrap().outbound, 18000);
+        let out = sing_box(&["check", "-c", "stdin"], config.to_string().as_bytes());
+        assert!(out.status.success(), "{link}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }

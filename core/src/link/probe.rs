@@ -2,7 +2,6 @@
 
 use super::country::{code, Answer};
 use crate::config::ProxyEntry;
-use crate::proxy::Kind;
 use crate::relay::{probe_tunnel, tls, Stream};
 use crate::singbox::Ports;
 use std::future::Future;
@@ -47,7 +46,7 @@ impl Source {
 pub struct Targets {
     /// Две независимые цели проверки живости: открывается только туннель, ничего не передаётся.
     pub live: [(String, u16); 2],
-    /// Для VLESS туннель «открывается» ещё до связи с сервером, поэтому нужен настоящий ответ: адрес и путь без TLS.
+    /// Через sing-box туннель «открывается» ещё до связи с сервером, поэтому нужен настоящий ответ: адрес и путь без TLS.
     pub plain: [(String, u16, String); 2],
     /// Службы на тех же адресах, что и сервисы ИИ: им виден тот же выход.
     pub ai: Vec<Source>,
@@ -83,14 +82,14 @@ impl Way {
     async fn tunnel(&self, host: &str, port: u16, timeout: Duration) -> Result<Box<dyn Stream>, String> {
         let started = Instant::now();
         // sing-box ещё поднимается — это не отказ прокси
-        while self.entry.proxy.kind() == Kind::Vless && self.ports.starting(&self.entry.id) && started.elapsed() < Duration::from_secs(10) {
+        while self.entry.proxy.via_singbox() && self.ports.starting(&self.entry.id) && started.elapsed() < Duration::from_secs(10) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         probe_tunnel(&self.entry.proxy, &self.ports, &self.entry.id, &format!("{host}:{port}"), timeout).await
     }
 }
 
-/// Соединение с сервером VLESS, оставленное открытым: новое на каждый вопрос стоило бы полного рукопожатия.
+/// Соединение через sing-box, оставленное открытым: новое на каждый вопрос стоило бы полного рукопожатия.
 pub type Kept = tokio::sync::Mutex<Option<(String, Box<dyn Stream>)>>;
 
 /// Проверка живости. Если первая цель молчит дольше `hedge` или отказала, зовёт `doubt` и спрашивает вторую,
@@ -99,7 +98,7 @@ pub async fn alive(way: &Way, targets: &Targets, kept: &Kept, timeout: Duration,
     let one = |i: usize| async move {
         let started = Instant::now();
         let asked = async {
-            if way.entry.proxy.kind() == Kind::Vless {
+            if way.entry.proxy.via_singbox() {
                 pulse(way, &targets.plain[i], kept, timeout).await
             } else {
                 let (host, port) = &targets.live[i];

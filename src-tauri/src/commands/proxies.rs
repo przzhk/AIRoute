@@ -6,7 +6,7 @@ use crate::queue::in_settings;
 use crate::state::{load, AppState};
 use airoute_contract::{Applied, ParsedProxy};
 use airoute_core::config::{self, ProxyEntry};
-use airoute_core::proxy::parse_proxy;
+use airoute_core::proxy::{parse_link, parse_proxy};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
@@ -20,8 +20,9 @@ pub(crate) fn parse_proxy_cmd(raw: String) -> Result<ParsedProxy, String> {
 pub(crate) async fn add_proxy(app: AppHandle, raw: String, name: String) -> Result<Applied, String> {
     let p = parse_proxy(&raw)?;
     let mut name = name.trim().to_string();
-    if name.is_empty() && p.scheme == "vless" {
-        name = airoute_core::vless::parse_vless(&raw).map(|v| v.name).unwrap_or_default();
+    // у прокси по ссылке имя берётся из неё самой
+    if name.is_empty() {
+        name = parse_link(&p.pass).and_then(Result::ok).map(|l| l.name).unwrap_or_default();
     }
     in_settings(app, move |app| {
         commit(app, |c| {
