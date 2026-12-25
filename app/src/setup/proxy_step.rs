@@ -4,9 +4,11 @@ use crate::components::flag::Flag;
 use crate::components::ico::{Ico, Icon};
 use crate::components::proxy_draft::use_proxy_draft;
 use crate::components::proxy_fields::{OtherWay, ProxyFields};
+use crate::components::seg::Seg;
 use crate::ipc::api;
 use crate::kit::format::capitalize;
-use crate::store::{St, Store};
+use crate::server::{self, ServerActions, ServerBody};
+use crate::store::{Screen as ServerScreen, St, Store};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
@@ -80,7 +82,12 @@ pub fn ProxyStep(next: Callback<()>, skip: Memo<&'static str>, on_close: Callbac
     let store = Store::get();
     let draft = use_proxy_draft();
     let some = st.pick(|s| !s.proxies.is_empty());
-    let adding = RwSignal::new(!some.get_untracked());
+    let setup = store.server;
+    let started = untrack(|| setup.pending());
+    let adding = RwSignal::new(!some.get_untracked() || started);
+    // «Свой сервер» вместо строки прокси; начатая настройка сразу на виду
+    let picked = RwSignal::new(started);
+    let own = Memo::new(move |_| adding.get() && picked.get());
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     // прокси, добавленный на этом шаге: повторная попытка исправляет его, а не создаёт второй
@@ -130,21 +137,54 @@ pub fn ProxyStep(next: Callback<()>, skip: Memo<&'static str>, on_close: Callbac
         adding.update(|adding| *adding = !*adding);
     };
 
-    let title = Signal::derive(move || if adding.get() { "Вставьте строку прокси" } else { "Через какой прокси идти" });
-    let text = Signal::derive(move || if adding.get() { "Она в письме или личном кабинете сервиса, где вы взяли прокси" } else { "" });
+    // свой сервер настроен: выбрать его прокси и идти дальше
+    let before: StoredValue<Vec<String>> = StoredValue::new(st.now().proxies.iter().map(|p| p.id.clone()).collect());
+    Effect::new(move |seen: Option<u32>| {
+        let added = setup.added.get();
+        if seen.is_some_and(|seen| seen != added) {
+            let new = st.now().proxies.iter().find(|p| before.with_value(|old| !old.contains(&p.id))).map(|p| (p.id.clone(), p.active));
+            if let Some((id, false)) = new {
+                store.start(api::set_active(id));
+            }
+            next.try_run(());
+        }
+        added
+    });
+    on_cleanup(move || setup.dismiss());
+
+    let title = Signal::derive(move || match () {
+        () if own.get() => server::title(setup),
+        () if adding.get() => "Вставьте строку прокси",
+        () => "Через какой прокси идти",
+    });
+    let text = Signal::derive(move || match () {
+        () if own.get() => server::text(setup),
+        () if adding.get() => "Она в письме или личном кабинете сервиса, где вы взяли прокси",
+        () => "",
+    });
     let failed = Memo::new(move |_| error.with(Option::is_some));
-    let actions = move || {
+    let check_button = move || {
         view! {
             <Button kind="submit" variant=Variant::Primary busy=busy disabled=incomplete>
                 {move || if failed.get() { "Проверить ещё раз" } else { "Проверить и продолжить" }}
             </Button>
         }
     };
+    let actions = move || {
+        view! {
+            <Show when=move || own.get() fallback=check_button>
+                <ServerActions />
+            </Show>
+        }
+    };
+    let send = move |()| if own.get_untracked() { server::submit(setup) } else { submit(()) };
+    // пока идёт работа с сервером, способ не меняют
+    let choosing = Memo::new(move |_| adding.get() && (!own.get() || setup.screen.with(|s| *s == ServerScreen::Login)));
 
     let skip_button = move || view! { <Button variant=Variant::Ghost on:click=move |_| on_close.run(())>{move || skip.get()}</Button> };
 
-    view! {
-        <Screen hero=move || heading(title, text) start=skip_button actions=actions on_submit=submit>
+    let proxy = move || {
+        view! {
             <Show when=move || adding.get() fallback=move || view! { <SavedProxies on_pick=pick /> }>
                 <ProxyFields draft=draft auto_focus=true />
             </Show>
@@ -163,6 +203,16 @@ pub fn ProxyStep(next: Callback<()>, skip: Memo<&'static str>, on_close: Callbac
                     <span>{reason(&e)} " Проверьте адрес, логин и пароль"</span>
                 </div>
             })}
+        }
+    };
+    view! {
+        <Screen hero=move || heading(title, text) start=skip_button actions=actions on_submit=send>
+            <Show when=move || choosing.get()>
+                <Seg label="Способ" value=picked options=[(false, "Есть прокси"), (true, "Свой сервер")] on_change=move |own| picked.set(own) />
+            </Show>
+            <Show when=move || own.get() fallback=proxy>
+                <ServerBody />
+            </Show>
         </Screen>
     }
 }

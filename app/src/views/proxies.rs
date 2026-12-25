@@ -7,6 +7,7 @@ use crate::components::button::{Button, Variant};
 use crate::components::ico::{Ico, Icon};
 use crate::components::info::Info;
 use crate::components::switch::Switch;
+use crate::server::ServerPending;
 use crate::store::{St, Store};
 use airoute_contract::OptionName;
 use leptos::prelude::*;
@@ -51,6 +52,7 @@ pub fn Proxies(open_setup: Callback<()>) -> impl IntoView {
                     <Button variant=Variant::Primary on:click=move |_| adding.set(true)><Ico icon=Icon::PLUS />"Добавить"</Button>
                     <Button busy=waiting on:click=ping_all><Ico icon=Icon::REFRESH />"Проверить все"</Button>
                 </div>
+                <ServerPending />
                 {move || active.get().map(|id| view! { <NowCard id=id reputation=reputation /> })}
                 <Show when=move || any_spare.get()
                     fallback=|| view! { <p class="muted">"Добавьте второй прокси: AIRoute перейдёт на него, если этот перестанет отвечать"</p> }>

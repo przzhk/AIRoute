@@ -8,6 +8,7 @@ use crate::components::menu::Menu;
 use crate::components::route::{use_exit, CountryNode};
 use crate::ipc::{api, host};
 use crate::kit::format::country_name;
+use crate::server::RemoveFromServer;
 use crate::store::{Ping, St, Store};
 use airoute_contract::{LinkPhase, ProxyView, State};
 use leptos::ev::{KeyboardEvent, SubmitEvent};
@@ -112,6 +113,7 @@ fn Actions(entry: Entry) -> impl IntoView {
                 <button type="button" role="menuitem" disabled=move || down.get().is_none() on:click=move |_| step(false, down)><Ico icon=Icon::ARROW_DOWN />"Ниже"</button>
             </Show>
             <hr />
+            <RemoveFromServer id=entry.id />
             <button type="button" role="menuitem" class="bad" on:click=move |_| entry.remove()><Ico icon=Icon::TRASH />"Удалить"</button>
         </Menu>
     }
