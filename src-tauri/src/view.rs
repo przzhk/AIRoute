@@ -1,7 +1,7 @@
 //! Состояние для окна и трея: что читается из системы и что из этого получается.
 
 use crate::state::{apply_guard, lock, load, next_revision, track_on, AppState, RelayState};
-use crate::{tray, updater};
+use crate::{background, pac_guard, tray, updater};
 use airoute_contract::{AppView, Group, GuardView, ProxyView, ServerView, State, Theme, ToolView, ToolsView};
 use airoute_core::config::{Config, ProxyEntry, ServerRecord};
 use airoute_core::hosts::{self, GROUPS, PRESETS};
@@ -175,6 +175,9 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> State {
 
 /// Отдать свежее состояние окну и трею. Только под apply_guard.
 pub(crate) fn publish_state(app: &AppHandle, c: &Config) -> State {
+    // всё, что зависит от настроек и не должно ждать своего часа
+    pac_guard::settings_changed(c);
+    background::settings_changed(c);
     let s = state_view(app, c);
     let _ = app.emit("state", &s);
     tray::post(app, tray::tray_model(c, s.on, s.link.phase, !s.guard.frozen.is_empty()), s.revision);

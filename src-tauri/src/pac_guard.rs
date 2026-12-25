@@ -55,8 +55,7 @@ pub(crate) fn keep(port: u16) {
         }
     }
     *failed = started.is_err();
-    // правила нужны будут сразу, например перед сном: собираем заранее
-    std::thread::spawn(|| drop(wanted_rules()));
+    warm();
 }
 
 /// Отпустить замороженное, не дожидаясь остального выхода.
@@ -90,9 +89,33 @@ pub(crate) fn freezer() -> Arc<dyn Freeze> {
 }
 
 /// Замораживаются только программы, включённые в настройках: выключенная ходит мимо прокси по воле человека.
-fn wanted_ids() -> Vec<&'static str> {
-    let c = load().unwrap_or_default();
-    APPS.iter().filter(|a| routed(&c, a.app_id())).map(|a| a.id).collect()
+fn wanted_ids(c: &Config) -> Vec<&'static str> {
+    APPS.iter().filter(|a| routed(c, a.app_id())).map(|a| a.id).collect()
+}
+
+/// Для каких программ держать правила наготове; None — заморозка не нужна.
+static WARM: Mutex<Option<Vec<&'static str>>> = Mutex::new(None);
+
+/// Правила нужны будут сразу, например перед сном, поэтому собираются заранее — но только при включённой заморозке.
+pub(crate) fn settings_changed(c: &Config) {
+    *lock(&WARM) = (c.freeze && c.system_pac).then(|| wanted_ids(c));
+    warm();
+}
+
+/// Собрать правила в стороне, если нужны и устарели.
+fn warm() {
+    let Some(ids) = lock(&WARM).clone() else { return };
+    // занято — их как раз собирают
+    let Ok(built) = BUILT.try_lock() else { return };
+    if stale(built.as_ref().map(|(at, of, _)| (at.elapsed(), of.as_slice())), &ids) {
+        drop(built);
+        std::thread::spawn(move || drop(rules_for(ids)));
+    }
+}
+
+/// `built` — возраст собранных правил и для каких программ они.
+fn stale(built: Option<(Duration, &[&str])>, ids: &[&str]) -> bool {
+    built.is_none_or(|(age, of)| of != ids || age >= RULES_AGE)
 }
 
 /// Включён ли набор адресов, который отвечает за маршрут программы.
@@ -105,14 +128,20 @@ fn routed(c: &Config, app: AppId) -> bool {
     sets.get(&set) == Some(&true)
 }
 
-/// Правила для включённых программ. Настоящие — только в выпускной сборке (см. `system_rules`).
+/// Когда собраны, для каких программ и сами правила.
+type Built = (Instant, Vec<&'static str>, Rules);
+static BUILT: Mutex<Option<Built>> = Mutex::new(None);
+
+/// Правила для включённых программ: для заморозки.
 fn wanted_rules() -> Rules {
-    type Built = (Instant, Vec<&'static str>, Rules);
-    static BUILT: Mutex<Option<Built>> = Mutex::new(None);
-    let ids = wanted_ids();
+    rules_for(wanted_ids(&load().unwrap_or_default()))
+}
+
+/// Настоящие — только в выпускной сборке (см. `system_rules`).
+fn rules_for(ids: Vec<&'static str>) -> Rules {
     let mut built = lock(&BUILT);
     match built.as_ref() {
-        Some((at, of, rules)) if *of == ids && at.elapsed() < RULES_AGE => rules.clone(),
+        Some((at, of, rules)) if !stale(Some((at.elapsed(), of)), &ids) => rules.clone(),
         _ => {
             let rules = system_rules(&ids, vec![own_dir().to_string_lossy().into_owned()]);
             *built = Some((Instant::now(), ids, rules.clone()));
@@ -175,5 +204,24 @@ pub(crate) fn wait_port(port: u16) {
     let started = Instant::now();
     while port > 0 && !port_free(port) && started.elapsed() < Duration::from_secs(2) {
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Было: правила собирались каждые пять секунд и при выключенной заморозке.
+    #[test]
+    fn rules_are_kept_warm_only_while_freezing_is_on() {
+        let on = Config { freeze: true, system_pac: true, ..Config::default() };
+        for off in [Config { freeze: false, ..on.clone() }, Config { system_pac: false, ..on.clone() }] {
+            settings_changed(&off);
+            assert!(lock(&WARM).is_none() && lock(&BUILT).is_none());
+        }
+        assert!(stale(None, &["claude"]), "ещё не собирали");
+        assert!(!stale(Some((Duration::from_secs(5), &["claude"])), &["claude"]));
+        assert!(stale(Some((RULES_AGE, &["claude"])), &["claude"]));
+        assert!(stale(Some((Duration::ZERO, &["claude"])), &["claude", "codex"]));
     }
 }
