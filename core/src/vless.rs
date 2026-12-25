@@ -24,7 +24,11 @@ pub fn parse_vless(link: &str) -> Result<Vless, String> {
     }
     let host = u.host_str().ok_or("в ссылке vless нет адреса сервера")?.trim_matches(|c| c == '[' || c == ']').to_string();
     let port = u.port().ok_or("в ссылке vless нет порта")?;
-    let params = u.query_pairs().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let params: HashMap<String, String> = u.query_pairs().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    // иначе sing-box молча пошёл бы простым TCP и прокси «не работал» бы без причины
+    if let Some(t) = params.get("type").filter(|t| !matches!(t.as_str(), "" | "tcp" | "raw" | "ws" | "grpc" | "httpupgrade" | "http" | "h2")) {
+        return Err(format!("транспорт «{t}» из ссылки vless не поддерживается: нужна ссылка с tcp, ws, grpc, httpupgrade или http"));
+    }
     let name = u.fragment().map(percent_decode).unwrap_or_default();
     Ok(Vless { uuid, host, port, name, params })
 }
@@ -54,7 +58,8 @@ impl Vless {
             if self.p("allowInsecure") == Some("1") || self.p("insecure") == Some("1") {
                 tls["insecure"] = json!(true);
             }
-            let fp = self.p("fp").unwrap_or("chrome");
+            // отпечаток chrome провайдеры в России режут чаще, чем firefox
+            let fp = self.p("fp").unwrap_or("firefox");
             tls["utls"] = json!({"enabled": true, "fingerprint": fp});
             if security == "reality" {
                 let mut r = json!({"enabled": true, "public_key": self.p("pbk").unwrap_or("")});
@@ -116,5 +121,23 @@ mod tests {
         let o = v.outbound();
         assert_eq!(o["transport"]["path"], "/ws");
         assert_eq!(o["tls"]["server_name"], "cdn.example.com");
+    }
+    #[test]
+    fn default_fingerprint_is_firefox() {
+        let link = "vless://bf000d23-0752-40b4-affe-68f7707a9661@h.example.com:443?security=tls";
+        let fp = |link: &str| parse_vless(link).unwrap().outbound()["tls"]["utls"]["fingerprint"].clone();
+        assert_eq!(fp(link), "firefox");
+        assert_eq!(fp(&format!("{link}&fp=edge")), "edge");
+    }
+    #[test]
+    fn unknown_transport_is_refused_by_name() {
+        let link = |t: &str| format!("vless://bf000d23-0752-40b4-affe-68f7707a9661@h.example.com:443?type={t}");
+        for t in ["xhttp", "splithttp", "kcp"] {
+            let e = parse_vless(&link(t)).unwrap_err();
+            assert!(e.contains(&format!("«{t}»")), "{e}");
+        }
+        for t in ["", "tcp", "raw"] {
+            assert!(parse_vless(&link(t)).unwrap().outbound().get("transport").is_none(), "{t}");
+        }
     }
 }
