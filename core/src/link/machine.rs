@@ -57,7 +57,7 @@ impl Default for Timing {
             dear: [3_000, 10_500],
             quiet: 250,
             glance: 5_000,
-            glance_running: 30_000,
+            glance_running: 15_000,
             glance_idle: 120_000,
             glance_blocked: [2_000, 5_000, 30_000],
             geo_active: 20_000,

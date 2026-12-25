@@ -479,7 +479,7 @@ fn how_often_it_asks_follows_the_use_of_services() {
     };
     let usual = || exit("DE", "192.0.2.1");
     assert_eq!(measure(Activity::Traffic, usual()), (Some(300_000), Some(TRAFFIC_PACE), Some(5_000)));
-    assert_eq!(measure(Activity::Running, usual()), (Some(300_000), Some(RUNNING_PACE), Some(30_000)));
+    assert_eq!(measure(Activity::Running, usual()), (Some(300_000), Some(RUNNING_PACE), Some(15_000)));
     assert_eq!(measure(Activity::None, usual()), (None, Some(30_000), Some(120_000)), "без программ о стране по расписанию не спрашивают");
     // где взгляд ничего не показывает, службы спрашивают чаще
     assert_eq!(measure(Activity::Traffic, Seen::Nothing), (Some(20_000), Some(TRAFFIC_PACE), Some(5_000)));
