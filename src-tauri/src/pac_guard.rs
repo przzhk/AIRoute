@@ -36,6 +36,9 @@ fn guard() -> Arc<airoute_core::freeze::GuardClient> {
 
 /// Запускает сторожа, если он ещё не работает, и называет ему порт релея.
 pub(crate) fn keep(port: u16) {
+    if port == 0 {
+        return;
+    }
     /// О неудаче сказано: сторож релея пробует снова каждые пять секунд.
     static FAILED: Mutex<bool> = Mutex::new(false);
     #[cfg(windows)]

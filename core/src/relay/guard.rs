@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 const HEAD_LIMIT: usize = 64 * 1024;
 /// Больше одновременных соединений не бывает без злого умысла: лишние ждут своей очереди.
 const THREADS: usize = 64;
-const CLOSED: &str = "AIRoute закрылся из-за сбоя. Откройте программу снова.";
+const CLOSED: &str = "Локальный релей AIRoute сейчас не работает. Если окна AIRoute нет, откройте программу.";
 
 struct Shared {
     port: u16,

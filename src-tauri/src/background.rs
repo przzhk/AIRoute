@@ -6,7 +6,7 @@ use crate::link_host::link;
 use crate::pac_guard;
 use crate::pipeline::watch_system_proxy;
 use crate::relay_host::relay_lost;
-use crate::state::{load, lock, notify, AppState, RelayState};
+use crate::state::{apply_guard, load, lock, notify, AppState, RelayState};
 use crate::updater::{find_update, release_of};
 use crate::view::push_state;
 use airoute_core::config::Config;
@@ -40,7 +40,13 @@ fn watchdog(app: AppHandle) {
             misses = 0;
             relay_lost(&app, port, "Локальный релей остановился".into());
         } else if relay_alive(port) {
-            pac_guard::keep(port);
+            {
+                // под замком: при обновлении прежний сторож уже держит порт, и второй ему помешал бы
+                let _guard = apply_guard();
+                if st.relay_state() == RelayState::Ready(port) {
+                    pac_guard::keep(port);
+                }
+            }
             crate::commands::tools::check_programs(&app);
             let pac = platform::pac_active(port);
             if last_pac.replace(pac) != Some(pac) {
