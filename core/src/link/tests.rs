@@ -975,3 +975,42 @@ fn a_restart_forgets_the_questions_in_flight() {
     r.alive(Err("нет связи"));
     assert_eq!(r.m.phase(), LinkPhase::Reconnecting);
 }
+
+/// Было: после сна при молчащих службах страны живой прокси искали заново дважды в секунду, каждый раз новыми туннелями.
+#[test]
+fn a_proxy_that_answered_after_sleep_is_not_hunted_again() {
+    let mut r = Run::online(setup());
+    r.feed(Input::Suspend);
+    r.now += 60_000;
+    r.feed(Input::Resume);
+    r.alive(Ok(()));
+    r.geo(Verdict::Silent);
+    let out = r.next();
+    assert!(matches!(out[..], [Do::Live { hunt: None, .. }]), "{out:?}");
+}
+
+/// Было: поиск запасного, чей конец потерялся при остановке, считался идущим, и новый не начинался.
+#[test]
+fn a_restart_forgets_the_backup_search_too() {
+    let mut r = Run::online(Setup { backups: true, ..setup() });
+    assert!(r.lose().iter().any(|d| matches!(d, Do::Backups { .. })));
+    r.feed(Input::Restart);
+    r.now += 60_000;
+    let out = r.alive(Err("нет связи"));
+    assert!(out.iter().any(|d| matches!(d, Do::Backups { .. })), "{out:?}");
+}
+
+/// Было: два взгляда без ответа выключали их до смены прокси, даже если дело было в минутном сбое сети.
+#[test]
+fn glances_come_back_after_a_failure_that_blinded_them() {
+    let mut r = Run::online(setup());
+    r.glance(Seen::Nothing);
+    r.glance(Seen::Nothing);
+    assert!(r.glance(exit("RU", "192.0.2.9")).is_empty(), "взгляду, который ничего не видит, не верят");
+    r.feed(Input::Network { up: false });
+    r.feed(Input::Network { up: true });
+    r.alive(Ok(()));
+    r.geo(Verdict::Allowed("DE".into()));
+    assert_eq!(r.m.phase(), LinkPhase::Online);
+    assert!(r.glance(exit("RU", "192.0.2.9")).iter().any(|d| matches!(d, Do::Unprove)));
+}

@@ -533,6 +533,8 @@ impl Machine {
                 _ => self.released = true,
             },
             Input::Restart => {
+                // конец поиска, шедшего при остановке, сюда уже не придёт
+                self.searching = None;
                 if self.phase != LinkPhase::Off {
                     self.verify(now, "", false, &mut out);
                 }
@@ -585,6 +587,7 @@ impl Machine {
         self.settling = false;
         self.samples = 0;
         self.unanswered = 0;
+        self.see_again();
         // в другой сети или после сна новый адрес выхода ничего не значит
         self.exits.clear();
         self.next_live = None;
@@ -728,6 +731,8 @@ impl Machine {
         match result {
             Ok(()) => {
                 self.alive = true;
+                // нашёлся: дальше его проверяют обычным порядком
+                self.settling = false;
                 self.probed_at = now;
                 match self.phase {
                     Online if closed => self.live(now, out),
@@ -771,6 +776,7 @@ impl Machine {
         self.danger = self.danger.max(Danger::Lost);
         (self.samples, self.unanswered) = (0, 0);
         self.exits.clear();
+        self.see_again();
         self.attempt += 1;
         let broken_for = now - *self.broke_at.get_or_insert(now);
         self.alive = false;
@@ -837,11 +843,18 @@ impl Machine {
         self.unseen >= 2
     }
 
+    /// Взгляды могли остаться без ответа из-за самого сбоя. Тех, кто спорил со службами, это не касается.
+    fn see_again(&mut self) {
+        if self.unseen < u8::MAX {
+            self.unseen = 0;
+        }
+    }
+
     /// Взгляд никем не заверен, поэтому только тревожит: «можно» скажут службы.
     fn glanced(&mut self, now: i64, seen: Seen, out: &mut Vec<Do>) {
         let (country, ip) = match seen {
             Seen::Exit { country, ip } => (country, ip),
-            Seen::Nothing => return self.unseen = self.unseen.saturating_add(1),
+            Seen::Nothing => return self.unseen = self.unseen.max(self.unseen.saturating_add(1).min(2)),
             Seen::Refused => return self.live(now, out),
         };
         if self.blind() || self.rotating {

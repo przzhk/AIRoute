@@ -216,11 +216,17 @@ impl Gate {
         let mut proof = self.proof.subscribe();
         let mut position = self.position.subscribe();
         let answered = async {
+            let mut ours = false;
             loop {
                 let known = *proof.borrow_and_update();
                 if !self.strict.load(Ordering::Acquire) || known.of == of && known.since >= need {
                     return true;
                 }
+                // выбран другой прокси: об этом больше не спросят (а вот новый релей может узнать раньше связи)
+                if ours && known.of != of {
+                    return false;
+                }
+                ours |= known.of == of;
                 if position.borrow_and_update().state == GateState::Shut {
                     return false;
                 }
@@ -452,5 +458,20 @@ mod tests {
         for host in ["github.com", "notanthropic.com", "127.0.0.1", "example.com"] {
             assert!(!gated(&rules, host), "{host}");
         }
+    }
+
+    /// Было: ждавший ответа о прокси, с которого уже ушли, восемь секунд вызывал вопрос за вопросом.
+    #[tokio::test]
+    async fn a_waiter_for_a_proxy_switched_away_is_refused_at_once() {
+        let gate = Arc::new(Gate::default());
+        gate.strict(true);
+        gate.new_route(1);
+        let waiter = tokio::spawn({
+            let gate = gate.clone();
+            async move { gate.proven(1).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.new_route(2);
+        assert!(!tokio::time::timeout(Duration::from_secs(1), waiter).await.expect("сразу").unwrap());
     }
 }

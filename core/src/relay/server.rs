@@ -15,6 +15,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\nProxy-Agent: airoute\r\n\r\n";
 const HEAD_LIMIT: usize = 64 * 1024;
+/// Обычный туннель открывается быстрее даже у далёкого прокси.
+const SLOW_DIAL: Duration = Duration::from_secs(1);
 const BLOCKED: &str = "AIRoute отклонил адрес: телеметрия или реклама";
 const SHUT: &str = "AIRoute: прокси сейчас не работает или не подходит по стране, соединение с сервисом ИИ не открыто";
 
@@ -81,8 +83,7 @@ impl Relay {
         match self.dial_proven(target, guard.is_some()).await {
             Ok(None) => self.hold_back(client.get_mut(), target).await,
             Ok(Some((up, via))) => {
-                // пока открывался туннель, заслонка могла закрыться
-                if guard.is_some() && !self.admit().await {
+                if !self.still_open(guard).await {
                     return self.hold_back(client.get_mut(), target).await;
                 }
                 client.get_mut().write_all(ESTABLISHED).await.map_err(|e| e.to_string())?;
@@ -111,7 +112,7 @@ impl Relay {
         match self.dial_proven(&host_port, guard.is_some()).await {
             Ok(None) => self.hold_back(client.get_mut(), &host_port).await,
             Ok(Some((up, via))) => {
-                if guard.is_some() && !self.admit().await {
+                if !self.still_open(guard).await {
                     return self.hold_back(client.get_mut(), &host_port).await;
                 }
                 self.pipe(client, up, request, (&host_port, &via.name), started, guard.map(|mark| (mark, route))).await
@@ -121,25 +122,45 @@ impl Relay {
     }
 
     /// Туннель; для сервиса ИИ — вместе с ответом о стране выхода. Спрашивается одновременно, но пока ответа нет, от
-    /// клиента в туннель не уходит ни байта. None — страна не подтверждена.
+    /// клиента в туннель не уходит ни байта. None — страна не подтверждена. Если за это время выбрали другой прокси,
+    /// туннель открывается заново, уже через него.
     async fn dial_proven(&self, target: &str, ai: bool) -> Result<Option<(Box<dyn Stream>, ProxyEntry)>, TunnelError> {
         if !ai {
             return self.dial(target).await.map(Some);
         }
-        let route = self.gate.route();
-        // страна подтверждается ровно у того прокси, через который открывается туннель: выбор мог только что смениться
-        let via = self.active()?;
-        let dialing = async {
+        loop {
+            let route = self.gate.route();
+            // страна подтверждается ровно у того прокси, через который открывается туннель: выбор мог только что смениться
+            let via = self.active()?;
+            let of = identity(&via);
             let started = Instant::now();
-            let dialed = self.dial_by(&via, target).await.map_err(Some)?;
-            self.opened(&dialed.1, route, started);
-            Ok(dialed)
-        };
-        let proof = async { self.gate.proven(identity(&via)).await.then_some(()).ok_or(None) };
-        match tokio::try_join!(dialing, proof) {
-            Ok((dialed, ())) => Ok(Some(dialed)),
-            Err(None) => Ok(None),
-            Err(Some(e)) => Err(e),
+            let dialing = async {
+                let dialed = self.dial_by(&via, target).await.map_err(Some)?;
+                self.opened(&dialed.1, route, started);
+                Ok(dialed)
+            };
+            let proof = async { self.gate.proven(of).await.then_some(()).ok_or(None) };
+            let mut got = tokio::try_join!(dialing, proof).map(|(dialed, ())| dialed);
+            // туннель открывался долго: ответ о стране успел устареть
+            if got.is_ok() && started.elapsed() > SLOW_DIAL && !self.gate.proven(of).await {
+                got = Err(None);
+            }
+            if self.active().is_ok_and(|now| identity(&now) != of) {
+                continue;
+            }
+            return match got {
+                Ok(dialed) => Ok(Some(dialed)),
+                Err(None) => Ok(None),
+                Err(Some(e)) => Err(e),
+            };
+        }
+    }
+
+    /// Пока открывался туннель, заслонка могла закрыться, даже если уже открылась снова. Без отметки (не сервис ИИ) — true.
+    async fn still_open(&self, guard: Option<u64>) -> bool {
+        match guard {
+            Some(mark) => self.admit().await && self.gate.mark() == mark,
+            None => true,
         }
     }
 
