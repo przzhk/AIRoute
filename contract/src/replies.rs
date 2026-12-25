@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 pub struct Applied {
     pub state: State,
     pub msgs: Vec<String>,
+    /// Что не получилось сделать в системе. Отдельно от msgs: окно не угадывает вид сообщения по словам.
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
 /// Адрес прокси, каким его поняла программа.
@@ -104,7 +107,13 @@ mod tests {
 
     #[test]
     fn answer_to_a_change_is_state_and_messages() {
-        roundtrip(Applied { state: sample_state(), msgs: vec!["Прокси удалён.".into()] }, json!({"state": sample_state_json(), "msgs": ["Прокси удалён."]}));
+        roundtrip(
+            Applied { state: sample_state(), msgs: vec!["Прокси удалён.".into()], errors: vec!["Claude Code: отказ".into()] },
+            json!({"state": sample_state_json(), "msgs": ["Прокси удалён."], "errors": ["Claude Code: отказ"]}),
+        );
+        // прежний ответ без errors читается
+        let read: Applied = serde_json::from_value(json!({"state": sample_state_json(), "msgs": []})).unwrap();
+        assert!(read.errors.is_empty());
     }
 
     #[test]

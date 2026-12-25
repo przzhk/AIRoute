@@ -53,7 +53,7 @@ pub fn fmt_bytes(n: u64) -> String {
         unit = units.next().unwrap_or_default();
     }
     let digits = usize::from(value < 10.0);
-    format!("{value:.digits$} {unit}")
+    format!("{value:.digits$} {unit}").replace('.', ",")
 }
 
 /// «Claude», «Claude и ChatGPT», «Claude, ChatGPT и Cursor».
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn bytes_keep_one_digit_only_while_small() {
         let shown = [0, 1023, 1024, 10 * 1024, 1_048_576, 61_000_000, 5 << 40, 5000 << 40].map(fmt_bytes);
-        assert_eq!(shown, ["0 Б", "1023 Б", "1.0 КБ", "10 КБ", "1.0 МБ", "58 МБ", "5.0 ТБ", "5000 ТБ"]);
+        assert_eq!(shown, ["0 Б", "1023 Б", "1,0 КБ", "10 КБ", "1,0 МБ", "58 МБ", "5,0 ТБ", "5000 ТБ"]);
     }
 
     #[test]

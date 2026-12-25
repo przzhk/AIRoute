@@ -186,7 +186,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
             .into_iter()
             .collect(),
         last_update_check: Some(now - 42 * 60_000),
-        stale: vec![],
+        stale: if has("restart") { vec![AppId::ChatGpt, AppId::Antigravity] } else { vec![] },
     };
     Scenario { state: with_phase(&base, if empty { LinkPhase::Off } else { phase }, now), installed, running }
 }

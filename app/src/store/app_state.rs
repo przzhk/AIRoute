@@ -2,7 +2,7 @@
 
 use super::quietly;
 use crate::components::flag;
-use crate::ipc::{api, on};
+use crate::ipc::{api, listen};
 use airoute_contract::State;
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -27,8 +27,11 @@ impl AppState {
 
     pub(super) fn watch(self) {
         let load = move || quietly(api::state(), move |state| self.publish(state));
-        load();
-        on("state", move |state| self.publish(state));
+        // сначала подписка, потом вопрос: перемена между ними иначе ждала бы опроса
+        spawn_local(async move {
+            listen("state", move |state| self.publish(state)).await;
+            load();
+        });
         set_interval(
             move || {
                 if document().has_focus().unwrap_or(false) {

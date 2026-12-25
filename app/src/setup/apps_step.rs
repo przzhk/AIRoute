@@ -120,7 +120,7 @@ pub fn AppsStep(next: Callback<()>, back: Callback<()>) -> impl IntoView {
             let saved = async {
                 for (key, on) in wanted {
                     if on != is_routed(&st.now(), &key) {
-                        store.app.publish(api::set_option(key, on).await?.state);
+                        store.toasts.reply(store.app, &api::set_option(key, on).await?);
                     }
                 }
                 Ok::<_, String>(())

@@ -1,18 +1,17 @@
 //! Ответ под маршрутом. Спокойно — выбор прокси, проверка и скорость; беда — причина и кнопки, которые её решают.
 
-use super::speed::use_speed;
 use crate::components::button::{Button, Variant};
 use crate::components::check_list::CheckList;
 use crate::components::ico::{Ico, Icon};
 use crate::components::proxy_pick::{Face, ProxyPick};
 use crate::components::route::power::Power;
 use crate::components::route::stations::open_routed;
-use crate::components::route::words::{explain, next_try, Facts};
+use crate::components::route::words::{explain, next_try, restart_line, Facts};
 use crate::components::tooltip::{Side, Tooltip};
 use crate::ipc::api;
 use crate::kit::format::fmt_speed;
 use crate::store::{Checks, St, Store};
-use airoute_contract::{LinkPhase, State};
+use airoute_contract::{AppId, LinkPhase, State};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
@@ -49,6 +48,7 @@ fn words(state: &State) -> String {
         proxy: name_of(state, state.active.as_ref()).unwrap_or_default(),
         home: name_of(state, state.home.as_ref()),
         released: state.guard.released,
+        protect: state.guard.protect,
         open: &open,
     })
 }
@@ -77,12 +77,13 @@ pub fn use_countdown() -> Memo<Option<i64>> {
 
 #[component]
 fn Calm(checks: Checks, on_add: Callback<()>) -> impl IntoView {
-    let speed = use_speed();
-    let measured = Memo::new(move |_| speed.mbit.get().map(|mbit| format!("{} Мбит/с", fmt_speed(mbit))));
+    let speed = Store::get().speed;
+    let proxy = St::get().pick(|s| s.active.clone());
+    let measured = Memo::new(move |_| proxy.with(|id| speed.of(id.as_deref())).map(|mbit| format!("{} Мбит/с", fmt_speed(mbit))));
     view! {
         <ProxyPick face=Face::Active on_add=on_add />
         <Button busy=checks.checking on:click=move |_| spawn_local(async move { drop(checks.run().await) })><Ico icon=Icon::REFRESH />"Проверить"</Button>
-        <Button busy=speed.measuring on:click=move |_| speed.measure()
+        <Button busy=speed.measuring on:click=move |_| speed.measure(proxy.get_untracked().unwrap_or_default())
             attr:title=move || measured.with(Option::is_some).then_some("Последний замер. Нажмите, чтобы измерить снова")>
             <Ico icon=Icon::GAUGE />
             {move || measured.get().unwrap_or_else(|| "Измерить скорость".into())}
@@ -135,6 +136,10 @@ pub fn Answer(phase: Memo<LinkPhase>, power: Power, on_add: Callback<()>) -> imp
     let checks = Checks::new();
     let need = st.pick(need);
     let text = st.pick(words);
+    let restart = st.pick(|s| {
+        let named = |id: &AppId| s.apps.iter().find(|a| a.id == *id).map(|a| a.name.as_str());
+        restart_line(&s.stale.iter().filter_map(named).collect::<Vec<_>>(), s.stale.contains(&AppId::ChatGpt))
+    });
     let left = use_countdown();
     let alarm = Memo::new(move |_| need.get() == Need::Trouble);
 
@@ -154,12 +159,13 @@ pub fn Answer(phase: Memo<LinkPhase>, power: Power, on_add: Callback<()>) -> imp
                     <p>
                         {move || text.get()}
                         // отсчёт читается с экрана один раз, а не каждую секунду
-                        {move || next_try(left.get()).map(|next| view! { <span aria-hidden="true">". "{next}</span> })}
+                        {move || next_try(phase.get(), left.get()).map(|next| view! { <span aria-hidden="true">". "{next}</span> })}
                     </p>
                 </Show>
             }>
                 <CheckList items=items waiting=checks.checking />
             </Show>
+            {move || restart.get().map(|line| view! { <p class="warn" role="status">{line}</p> })}
             <div class="btns">
                 {move || match need.get() {
                     Need::Nothing => ().into_any(),

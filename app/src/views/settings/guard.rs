@@ -5,6 +5,8 @@ use crate::components::menu::Menu;
 use crate::components::number_field::NumberField;
 use crate::components::row::Row;
 use crate::components::switch::Switch;
+use crate::kit::format::capitalize;
+use crate::kit::verdict::UNPROTECTED;
 use crate::store::{St, Store};
 use airoute_contract::OptionName;
 use leptos::prelude::*;
@@ -65,15 +67,15 @@ pub fn Guard() -> impl IntoView {
     // без защиты замораживать нечего: переключатель показывает «выключено»
     let freeze = st.pick(|s| s.guard.protect && s.guard.freeze);
     let unprotected = Signal::derive(move || !protect.get());
-    let warning = Signal::derive(move || unprotected.get().then(|| "При обрыве сайты увидят ваш адрес".to_string()));
+    let warning = Signal::derive(move || unprotected.get().then(|| capitalize(UNPROTECTED)));
     let needs = Signal::derive(move || unprotected.get().then(|| "Работает вместе с защитой".to_string()));
     view! {
         <section class="list" aria-label="Защита и проверки">
-            <Row title="Защита от утечки" info="Без прокси или в закрытой стране ИИ-сервисы не выходят в сеть с вашего адреса" note=warning warn=true>
+            <Row title="Защита от утечки" info="Пока прокси не отвечает или вышел в закрытой стране, ИИ-сервисы не выходят в сеть с вашего адреса" note=warning warn=true>
                 <Switch label="Защита от утечки" on=protect on_change=move |v| store.set_option(OptionName::Protect, v) />
             </Row>
             <Row title="Замораживать программы" note=needs
-                info="При обрыве Claude и ChatGPT замирают, а потом продолжают с того же места. Браузеры не трогаем">
+                info="При обрыве Claude, ChatGPT, Antigravity, Grok Build, Claude Code и Codex CLI замирают, а потом продолжают с того же места. Браузеры не трогаем">
                 <Switch label="Замораживать программы" on=freeze disabled=unprotected on_change=move |v| store.set_option(OptionName::Freeze, v) />
             </Row>
             <CheckEvery />

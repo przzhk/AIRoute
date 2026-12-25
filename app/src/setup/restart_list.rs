@@ -1,6 +1,7 @@
 use crate::components::app_icon::AppIcon;
 use crate::components::button::{Button, Size};
 use crate::components::ico::{Ico, Icon};
+use crate::components::restart_sheet::RestartSheet;
 use crate::ipc::api;
 use crate::store::Store;
 use airoute_contract::{AppId, AppView};
@@ -55,13 +56,16 @@ fn restart_row(app: AppView, restarts: Restarts) -> impl IntoView {
     let state = restarts.of(id);
     let done = Memo::new(move |_| state.get() == Some(Restart::Done));
     let busy = Signal::derive(move || state.get() == Some(Restart::Busy));
+    let asking = RwSignal::new(false);
+    let name = app.name.clone();
     view! {
         <div class="row">
             <AppIcon id=id.as_str().to_string() icon=icon />
             <div class="who"><strong>{app.name}</strong></div>
-            <Show when=move || done.get() fallback=move || view! { <Button size=Size::Small busy=busy on:click=move |_| restarts.restart(id)>"Перезапустить"</Button> }>
+            <Show when=move || done.get() fallback=move || view! { <Button size=Size::Small busy=busy on:click=move |_| asking.set(true)>"Перезапустить"</Button> }>
                 <span class="done" role="status"><Ico icon=Icon::CHECK class="good" />"Перезапущен"</span>
             </Show>
+            <RestartSheet open=asking name=name on_confirm=move |()| restarts.restart(id) />
         </div>
     }
 }

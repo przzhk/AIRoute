@@ -130,8 +130,8 @@ pub fn checks(result: Option<&str>) -> Vec<CheckItem> {
         ),
         item("country", "Страна выхода", Status::Ok, "NL", None),
         item(
-            "claude",
-            "Claude",
+            "anthropic",
+            "api.anthropic.com",
             match () {
                 () if warn => Status::Warn,
                 () if unknown => Status::Unknown,
@@ -140,7 +140,9 @@ pub fn checks(result: Option<&str>) -> Vec<CheckItem> {
             if warn { "Отвечает медленно" } else if unknown { "без браузера не проверить" } else { "Открывается" },
             Some(if warn { 940 } else { 130 }),
         ),
-        item("openai", "ChatGPT", Status::Ok, "Открывается", Some(164)),
+        item("claude", "claude.ai", Status::Unknown, "без браузера не проверить", Some(240)),
+        item("openai", "api.openai.com", Status::Ok, "Открывается", Some(164)),
+        item("google", "Google (Antigravity)", Status::Ok, "Открывается", Some(95)),
     ]
 }
 

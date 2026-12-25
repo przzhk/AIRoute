@@ -58,7 +58,7 @@ fn answer(route: &RouteOf, st: &State) -> Answer {
         .then(|| lists.find(|(g, on)| *on != Some(&true) && g.domains.iter().any(|d| covers(d, &route.host))))
         .flatten()
         .map(|(g, _)| g.name.as_str());
-    route_answer(route, Where { on: st.on, phase: st.link.phase, off_list })
+    route_answer(route, Where { on: st.on, phase: st.link.phase, protect: st.guard.protect, off_list })
 }
 
 /// «Куда идёт адрес?»: набрали сайт — и сразу видно, через прокси он, напрямую или не открывается, и почему.

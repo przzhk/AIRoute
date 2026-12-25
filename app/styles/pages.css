@@ -53,7 +53,6 @@ td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .edit .field{flex:1}
 
 /* Программы */
-.live-hint{position:relative}
 .more{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;padding:4px 20px 20px 80px}
 .more>div{display:grid;align-content:start;gap:18px}
 .part{display:grid;gap:8px;align-content:start;min-width:0}
@@ -100,8 +99,6 @@ th.wide{width:52%}
 .update li{position:relative;padding-left:16px}
 .update li+li{margin-top:6px}
 .update li::before{content:"";position:absolute;left:0;top:7px;width:6px;height:6px;border-radius:50%;background:var(--good)}
-.update li.rest-notes{color:var(--text-2)}
-.update li.rest-notes::before{display:none}
 @container win (max-width:900px){
   .cols{gap:12px}
   .set{padding-left:16px;padding-right:16px}

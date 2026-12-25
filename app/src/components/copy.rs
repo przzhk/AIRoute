@@ -1,4 +1,5 @@
 use super::ico::{Ico, Icon};
+use crate::store::Store;
 use leptos::prelude::*;
 use std::time::Duration;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
@@ -7,13 +8,15 @@ use wasm_bindgen_futures::{spawn_local, JsFuture};
 #[component]
 pub fn CopyButton(#[prop(into)] text: Signal<String>, #[prop(into)] label: String) -> impl IntoView {
     let done = RwSignal::new(false);
+    let toasts = Store::get().toasts;
     let copy = move |_| {
         let text = text.get_untracked();
         spawn_local(async move {
-            if JsFuture::from(window().navigator().clipboard().write_text(&text)).await.is_ok() {
-                done.try_set(true);
-                set_timeout(move || { done.try_set(false); }, Duration::from_millis(1500));
+            if JsFuture::from(window().navigator().clipboard().write_text(&text)).await.is_err() {
+                return toasts.error("Не удалось скопировать");
             }
+            done.try_set(true);
+            set_timeout(move || { done.try_set(false); }, Duration::from_millis(1500));
         });
     };
     let icon = Signal::derive(move || if done.get() { Icon::CHECK } else { Icon::COPY });

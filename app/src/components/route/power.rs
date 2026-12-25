@@ -10,7 +10,6 @@ use crate::kit::format::list_text;
 use crate::store::{St, Store};
 use airoute_contract::{LinkPhase, OptionName, State};
 use leptos::prelude::*;
-use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
 
 fn warning(state: &State) -> String {
@@ -29,15 +28,29 @@ pub struct Power {
     store: Store,
     asking: RwSignal<bool>,
     closing: RwSignal<bool>,
+    /// Команда переключателя ещё не ответила: новое нажатие не на что опереть.
+    pending: RwSignal<bool>,
+    /// Растёт с каждым «передумал»: закрытие программ, начатое раньше, ничего уже не выключает.
+    attempt: StoredValue<u32>,
 }
 
 /// Вызывать в теле компонента; окно с вопросом (`sheet`) ставится на той же странице.
 pub fn use_power() -> Power {
-    Power { st: St::get(), store: Store::get(), asking: RwSignal::new(false), closing: RwSignal::new(false) }
+    Power {
+        st: St::get(),
+        store: Store::get(),
+        asking: RwSignal::new(false),
+        closing: RwSignal::new(false),
+        pending: RwSignal::new(false),
+        attempt: StoredValue::new(0),
+    }
 }
 
 impl Power {
     pub fn toggle(self) {
+        if self.pending.get_untracked() {
+            return;
+        }
         let state = self.st.now();
         if state.guard.protect && exposed(&state).next().is_some() {
             self.asking.set(true);
@@ -48,22 +61,41 @@ impl Power {
 
     /// Передумали, пока включается: спрашивать не о чем, через прокси ещё никто не вышел.
     pub fn flip(self) {
-        self.store.set_option(OptionName::TogglePower, JsValue::NULL);
+        self.switch(self.st.now().link.phase == LinkPhase::Off);
+    }
+
+    /// Команде передаётся, чего хотят, а не «наоборот»: повтор ничего не отменяет.
+    fn switch(self, on: bool) {
+        // страницу могли уже сменить, пока закрывались программы: команда всё равно уходит
+        self.pending.try_set(true);
+        spawn_local(async move {
+            self.store.run(api::set_option(OptionName::TogglePower, on)).await;
+            self.pending.try_set(false);
+        });
     }
 
     fn plain(self) {
         self.asking.set(false);
-        self.flip();
+        self.switch(false);
+    }
+
+    /// «Отмена», Esc, крестик и нажатие мимо листа.
+    fn cancel(self) {
+        self.asking.set(false);
+        self.attempt.update_value(|n| *n += 1);
     }
 
     fn close_and_flip(self) {
         let apps = exposed(&self.st.now()).map(|(id, _)| id).collect();
+        let mine = self.attempt.get_value();
         self.closing.set(true);
         spawn_local(async move {
             match api::close_apps(apps).await {
                 Ok(()) => {
-                    self.asking.try_set(false);
-                    self.store.run(api::set_option(OptionName::TogglePower, JsValue::NULL)).await;
+                    if self.attempt.try_get_value().is_none_or(|now| now == mine) {
+                        self.asking.try_set(false);
+                        self.switch(false);
+                    }
                 }
                 // не закрылись: выключать нельзя, иначе они выйдут в сеть напрямую
                 Err(e) => self.store.toasts.error(e),
@@ -72,15 +104,19 @@ impl Power {
         });
     }
 
+    pub fn pending(self) -> RwSignal<bool> {
+        self.pending
+    }
+
     pub fn sheet(self) -> impl IntoView {
         let text = self.st.pick(warning);
         let many = self.st.pick(|s| exposed(s).count() != 1);
         view! {
-            <Sheet open=self.asking on_close=move |()| self.asking.set(false) title="Выключить AIRoute?">
+            <Sheet open=self.asking on_close=move |()| self.cancel() title="Выключить AIRoute?">
                 <p>{move || text.get()}</p>
                 <div class="btns end">
-                    <Button variant=Variant::Ghost on:click=move |_| self.asking.set(false)>"Отмена"</Button>
-                    <Button on:click=move |_| self.plain()>"Выключить"</Button>
+                    <Button variant=Variant::Ghost on:click=move |_| self.cancel()>"Отмена"</Button>
+                    <Button disabled=self.closing on:click=move |_| self.plain()>"Выключить"</Button>
                     <Button variant=Variant::Primary busy=self.closing on:click=move |_| self.close_and_flip()>{move || if many.get() { "Закрыть их и выключить" } else { "Закрыть его и выключить" }}</Button>
                 </div>
             </Sheet>
@@ -90,11 +126,12 @@ impl Power {
 
 /// Сам переключатель: на бегунке компьютер, от него начинается маршрут.
 #[component]
-pub fn PowerSwitch(phase: Memo<LinkPhase>, #[prop(into)] on_toggle: Callback<()>) -> impl IntoView {
+pub fn PowerSwitch(phase: Memo<LinkPhase>, #[prop(into)] pending: Signal<bool>, #[prop(into)] on_toggle: Callback<()>) -> impl IntoView {
     let on = Memo::new(move |_| phase.get() != LinkPhase::Off);
     let waits = Memo::new(move |_| phase.get() == LinkPhase::Starting);
     view! {
-        <button type="button" class="power" role="switch" aria-checked=move || on.get().to_string() aria-label="AIRoute" on:click=move |_| on_toggle.run(())>
+        <button type="button" class="power" role="switch" aria-checked=move || on.get().to_string() aria-label="AIRoute"
+            aria-disabled=move || pending.get().then_some("true") on:click=move |_| on_toggle.run(())>
             <i>
                 {move || {
                     if waits.get() {

@@ -154,7 +154,7 @@ pub(crate) async fn install_tool(app: AppHandle, tool: Installable) -> Result<()
         let route = program(tool).route();
         let applied = commit(app, |c| apply_option(c, &route, &Value::Bool(true), |_| false))?;
         let c = load()?;
-        connect_result(&c, &Stored::read(&c), tool, &applied.msgs)
+        connect_result(&c, &Stored::read(&c), tool, &applied.errors)
     })
     .await
 }

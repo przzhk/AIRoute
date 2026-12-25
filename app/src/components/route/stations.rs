@@ -72,6 +72,8 @@ fn rest(state: &State) -> Option<Station> {
             LinkPhase::Off => "Напрямую",
             LinkPhase::Online => "Через прокси",
             _ if waits(phase) => "Ждёт проверки",
+            // без защиты страна никого не останавливает
+            LinkPhase::Blocked if !state.guard.protect => "Через прокси",
             _ if count == 1 => "Закрыт",
             _ => "Закрыты",
         },

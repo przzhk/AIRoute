@@ -14,10 +14,13 @@ fn clears_pause(option: &OptionName) -> bool {
     matches!(option, OptionName::Antigravity | OptionName::EnvVars)
 }
 
-/// Изменить конфигурацию одной настройкой. `active` — включён ли прокси сейчас (для togglePower).
+/// Изменить конфигурацию одной настройкой. `active` — включён ли прокси сейчас (для togglePower без значения).
 pub(crate) fn apply_option(c: &mut Config, option: &OptionName, value: &Value, active: impl FnOnce(&Config) -> bool) -> Result<(), String> {
-    // Состояние окна могло устареть во время запуска или восстановления.
-    let on = if *option == OptionName::TogglePower { !active(c) } else { value.as_bool().unwrap_or(false) };
+    let on = match value.as_bool() {
+        // окно присылает, чего хочет человек; трей значения не знает и переключает то, что есть
+        None if *option == OptionName::TogglePower => !active(c),
+        on => on.unwrap_or(false),
+    };
     if on && c.proxies.is_empty() && needs_proxy(option) {
         return Err("Сначала добавьте прокси.".into());
     }
@@ -135,13 +138,25 @@ mod tests {
     #[test]
     fn power_and_toggle() {
         let mut c = with_proxy();
+        // трей значения не присылает: переключает то, что есть
         run_option(&mut c, "togglePower", Value::Null, false).unwrap();
         assert!(c.system_pac && c.claude_code() && c.codex_cli() && !c.antigravity);
-        // togglePower не смотрит на присланное значение
-        run_option(&mut c, "togglePower", json!(true), true).unwrap();
+        run_option(&mut c, "togglePower", Value::Null, true).unwrap();
         assert!(!c.system_pac && !c.claude_code() && !c.codex_cli() && c.paused_integrations.is_some());
         run_option(&mut c, "togglePower", Value::Null, false).unwrap();
         assert!(c.system_pac && c.claude_code() && c.paused_integrations.is_none());
+    }
+
+    /// Окно присылает, чего хочет человек: второе нажатие не отменяет первое.
+    #[test]
+    fn asking_for_the_same_power_twice_keeps_it() {
+        let mut c = with_proxy();
+        run_option(&mut c, "togglePower", json!(true), false).unwrap();
+        run_option(&mut c, "togglePower", json!(true), true).unwrap();
+        assert!(c.system_pac && c.claude_code());
+        run_option(&mut c, "togglePower", json!(false), true).unwrap();
+        run_option(&mut c, "togglePower", json!(false), false).unwrap();
+        assert!(!c.system_pac && !c.claude_code());
     }
 
     #[test]

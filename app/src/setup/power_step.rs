@@ -29,7 +29,7 @@ fn words(state: &State) -> String {
         return "Выключить можно в любой момент: прежние настройки Windows вернутся".into();
     }
     let proxy = state.proxies.iter().find(|p| p.active).map_or("", |p| p.name.as_str());
-    explain(&Facts { phase: state.link.phase, reason: &state.link.reason, proxy, home: None, released: state.guard.released, open: &[] })
+    explain(&Facts { phase: state.link.phase, reason: &state.link.reason, proxy, home: None, released: state.guard.released, protect: state.guard.protect, open: &[] })
 }
 
 #[component]
@@ -85,7 +85,7 @@ pub fn PowerStep(back: Callback<()>, fix: Callback<()>, done: Callback<()>) -> i
             <div class="setup-route" data-state=move || state_name(phase.get(), true)>
                 <div class="route tint">
                     <RouteLine phase=phase place=Place::Setup />
-                    <PowerSwitch phase=phase on_toggle=move |()| power.toggle() />
+                    <PowerSwitch phase=phase pending=power.pending() on_toggle=move |()| power.toggle() />
                     <Country phase=phase />
                 </div>
             </div>

@@ -41,13 +41,15 @@ fn line(item: CheckItem) -> impl IntoView {
     view! { <li class=class><Ico icon=icon class=mark />{text(&item)}</li> }
 }
 
+/// Строки ответа программы (core/src/check.rs): ждём под теми же именами, чтобы блок не менял их и высоту.
+const WAITING: [&str; 6] = ["Прокси", "Страна", "api.anthropic.com", "claude.ai", "api.openai.com", "Google (Antigravity)"];
+
 /// Итог проверки; пока она идёт — те же строки с кружками ожидания.
 #[component]
 pub fn CheckList(#[prop(into)] items: Signal<Vec<CheckItem>>, #[prop(into)] waiting: Signal<bool>) -> impl IntoView {
     let shown = move || {
         if waiting.get() {
-            let names = ["Прокси", "Страна", "Claude", "ChatGPT"];
-            return names.map(|name| view! { <li class="muted"><Ico icon=Icon::WAIT class="small spin" />{name}</li> }).collect_view().into_any();
+            return WAITING.map(|name| view! { <li class="muted"><Ico icon=Icon::WAIT class="small spin" />{name}</li> }).collect_view().into_any();
         }
         items.get().into_iter().map(line).collect_view().into_any()
     };
@@ -60,6 +62,13 @@ mod tests {
 
     fn item(id: &str, name: &str, status: Status, text: &str, ms: Option<u64>) -> CheckItem {
         CheckItem { id: id.into(), name: name.into(), status, text: text.into(), ms }
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_waiting_rows_are_named_like_the_answer() {
+        let answer = crate::demo::data::checks(None);
+        assert_eq!(WAITING.to_vec(), answer.iter().map(name).collect::<Vec<_>>());
     }
 
     #[test]

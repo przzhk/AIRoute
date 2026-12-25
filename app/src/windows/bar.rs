@@ -8,7 +8,7 @@ use crate::components::tooltip::{Side, Tooltip};
 use crate::ipc::{api, host};
 use crate::kit::nav_keys::nav_step;
 use crate::store::quietly;
-use leptos::ev::{KeyboardEvent, MouseEvent};
+use leptos::ev::KeyboardEvent;
 use leptos::html::Nav;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -60,14 +60,9 @@ pub fn Bar(
     /// Версия новой программы, если она есть.
     update: Memo<Option<String>>,
 ) -> impl IntoView {
-    // двойное нажатие разворачивает окно, только если пришлось на саму полосу
-    let maximize = move |e: MouseEvent| {
-        if event_target::<Element>(&e).has_attribute("data-tauri-drag-region") {
-            quietly(host::toggle_maximize(), |()| {});
-        }
-    };
     view! {
-        <header class="bar" data-tauri-drag-region="true" on:dblclick=maximize>
+        // перетаскивание и двойное нажатие по полосе обслуживает сам Tauri (drag.js)
+        <header class="bar" data-tauri-drag-region="true">
             <Logo />
             <Show when=move || menu.get() fallback=|| view! { <b>"AIRoute"</b> }>
                 <Sections section=section update=update />

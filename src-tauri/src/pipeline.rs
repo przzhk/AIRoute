@@ -60,17 +60,17 @@ fn post_apply(app: &AppHandle, c: &Config) -> Applied {
     if let Some(link) = link(app) {
         link.refresh();
     }
-    let mut msgs = sync_singbox(app, c);
-    msgs.extend(apply_all(c, ready));
+    let mut errors = sync_singbox(app, c);
+    errors.extend(apply_all(c, ready));
     crate::lifecycle::keep_run_once(app, c, airoute_core::apply::effective(c, ready).system_pac);
-    for m in &msgs {
+    for m in &errors {
         log_line(m);
     }
     // о неготовом релее и пустом списке прокси окно говорит само
-    *lock(&st.apply_errors) = if ready && !c.proxies.is_empty() { msgs.clone() } else { Vec::new() };
+    *lock(&st.apply_errors) = if ready && !c.proxies.is_empty() { errors.clone() } else { Vec::new() };
     let state = publish_state(app, c);
     notice_stale(app, c.system_pac, &state.stale);
-    Applied { state, msgs }
+    Applied { state, msgs: vec![], errors }
 }
 
 /// Текст уведомления: ошибки есть и они не те, о которых уже сказано.

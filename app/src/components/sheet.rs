@@ -1,6 +1,8 @@
 //! Окно поверх программы. Esc, возврат фокуса и блокировку фона даёт сам <dialog>.
 
 use super::ico::{Ico, Icon};
+use super::toasts::Toasts;
+use leptos::ev::MouseEvent;
 use leptos::html::Dialog;
 use leptos::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -35,12 +37,15 @@ pub fn Sheet(
             dialog.close();
         }
     });
+    // нажатие мимо содержимого приходит самому окну
+    let outside = move |ev: &MouseEvent| ev.target().map(JsValue::from) == node.get_untracked().map(JsValue::from);
+    // выделяя текст, кнопку отпускают и за краем листа: это не «закрыть»
+    let pressed_outside = StoredValue::new(false);
     view! {
         <dialog node_ref=node class=if drawer { "sheet drawer" } else { "sheet" } aria-labelledby=labelled_by on:close=move |_| { on_close.try_run(()); }
+            on:pointerdown=move |ev| pressed_outside.set_value(outside(&ev))
             on:click=move |ev| {
-                // нажатие мимо содержимого приходит самому окну
-                let target = ev.target().map(JsValue::from);
-                if target == node.get_untracked().map(JsValue::from) {
+                if pressed_outside.get_value() && outside(&ev) {
                     on_close.run(());
                 }
             }>
@@ -51,6 +56,10 @@ pub fn Sheet(
                 </div>
                 {children()}
             </div>
+            // всё вне открытого окна браузер перекрывает и отключает: сообщения нужны и внутри него
+            <Show when=move || open.get()>
+                <Toasts />
+            </Show>
         </dialog>
     }
 }

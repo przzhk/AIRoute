@@ -3,7 +3,6 @@
 pub mod answer;
 pub mod dock;
 pub mod event_list;
-pub mod speed;
 
 use self::answer::Answer;
 use self::dock::{GuardCard, LatencyCard};
@@ -82,7 +81,7 @@ fn Dashboard(go: Callback<Tab>) -> impl IntoView {
                 <div class="route" class:five=move || stops.with(|all| all.len() > USUAL) style=("--missing", move || missing.get().to_string())>
                     <Head phase=phase />
                     <RouteLine phase=phase />
-                    <PowerSwitch phase=phase on_toggle=move |()| power.toggle() />
+                    <PowerSwitch phase=phase pending=power.pending() on_toggle=move |()| power.toggle() />
                     <Country phase=phase />
                     <Stops stations=stops on_open=open_app />
                     <Answer phase=phase power=power on_add=add />
