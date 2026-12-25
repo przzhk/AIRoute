@@ -24,8 +24,13 @@ pub fn install_name(target: Installable, state: &State) -> String {
 }
 
 /// Можно ли ещё отменить. Начавшийся установщик программы с окном не прерывают: она осталась бы поставленной наполовину.
+/// Подключение идёт уже после установки, отменять там нечего.
 pub fn cancellable(target: Installable, stage: Stage) -> bool {
-    matches!(target, Installable::Tool(_)) || matches!(stage, Stage::Prepare | Stage::Download | Stage::Wait)
+    match stage {
+        Stage::Prepare | Stage::Download | Stage::Wait => true,
+        Stage::Install => matches!(target, Installable::Tool(_)),
+        Stage::Connect => false,
+    }
 }
 
 /// Надпись кнопки, пока установка не начата. `offer` есть только у программ с окнами.
@@ -116,8 +121,10 @@ mod tests {
         for stage in [Stage::Prepare, Stage::Download, Stage::Wait] {
             assert!(cancellable(AppId::Cursor.into(), stage), "{stage:?}");
         }
-        for stage in [Stage::Install, Stage::Connect] {
-            assert!(!cancellable(AppId::Cursor.into(), stage) && cancellable(Tool::CodexCli.into(), stage), "{stage:?}");
+        assert!(!cancellable(AppId::Cursor.into(), Stage::Install) && cancellable(Tool::CodexCli.into(), Stage::Install));
+        // было: кнопка «Отмена» оставалась при подключении и ничего не делала
+        for target in [AppId::Cursor.into(), Tool::CodexCli.into()] {
+            assert!(!cancellable(target, Stage::Connect), "{target:?}");
         }
     }
 
