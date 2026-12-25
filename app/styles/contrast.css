@@ -1,0 +1,14 @@
+/* темы высокой контрастности Windows отнимают тени и заливки: края и включённое состояние рисуются системными цветами.
+   Подключается последним: правила выше не должны это перебить */
+@media (forced-colors:active){
+  .sw,.power,.field,textarea,.num,.sheet,.menu,.toast{border:2px solid CanvasText}
+  .field:focus-within,textarea:focus-visible,.num:focus-within{outline:2px solid Highlight}
+  .sw::after{left:4px;top:4px;background:CanvasText}
+  .sw[aria-checked=true]{border-color:Highlight;background:Highlight}
+  .sw[aria-checked=true]::after{background:HighlightText}
+  .power i{background:CanvasText;color:Canvas}
+  .power[aria-checked=true]{border-color:Highlight;background:Highlight}
+  .power[aria-checked=true] i{background:HighlightText;color:Highlight}
+  input[type=checkbox],input[type=radio]{appearance:auto}
+  .nav button[aria-current=page],.tabs button[aria-pressed=true],.chip[aria-pressed=true]{background:Highlight;color:HighlightText}
+}
