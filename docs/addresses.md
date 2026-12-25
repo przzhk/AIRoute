@@ -25,9 +25,9 @@
 
 | Сервис | Адресов в 2.3.0 | Сейчас проксируется | Сейчас блокируется |
 |---|---|---|---|
-| claude | 4 | 11 | 7 и ещё 1 только в релее |
+| claude | 4 | 12 | 7 и ещё 1 только в релее |
 | openai | 4 | 16 | 5 |
-| antigravity | 4 | 38 | 0 |
+| antigravity | 4 | 40 | 0 |
 | other | 4 | 13 | 0 |
 | cursor | 3 | 20 | 3 |
 | perplexity | 2 | 3 | 0 |
@@ -40,7 +40,7 @@
 | suno | 2 | 2 | 0 |
 | spotify | 3 | 3 | 0 |
 | gemini (набор убран, адреса в antigravity) | 4 | нет набора | нет набора |
-| Всего (с повторами между наборами) | 39 | 123 | 15 и ещё 1 только в релее |
+| Всего (с повторами между наборами) | 39 | 126 | 15 и ещё 1 только в релее |
 
 ## Claude (`claude`)
 
@@ -57,6 +57,7 @@
 | `claude.new` | claude | Короткая ссылка на новый чат. Необязательна. | браузер | прокси | [claude.new](https://claude.new/): 302 на claude.ai; DNS; [v2fly anthropic](https://github.com/v2fly/domain-list-community/blob/master/data/anthropic) | средняя |
 | `claude.dev` | claude | Блог для разработчиков, ссылка из приложения. Открывается и напрямую. | приложение, CLI, браузер | прокси | Claude для Windows 19.56994.1.0, `ion-dist.asar`: пункт меню приложения; `@anthropic-ai/claude-code-win32-x64` 2.1.356, `claude.exe`: в списке своих хостов; [v2fly anthropic](https://github.com/v2fly/domain-list-community/blob/master/data/anthropic) | средняя |
 | `claudepages.dev` | claude | Домен Anthropic с wildcard, назначение не установлено. Добавлен как домен самого вендора, потребность не доказана. | браузер | прокси | [crt.sh %.claudepages.dev](https://crt.sh/?q=%25.claudepages.dev); DNS: любой поддомен резолвится на адрес Anthropic; [v2fly anthropic](https://github.com/v2fly/domain-list-community/blob/master/data/anthropic) | низкая |
+| `claude.googleapis.com` | claude | Запросы к модели и список моделей, когда Claude Desktop настроен на Google Cloud (под управлением Anthropic). | приложение | прокси | [Claude Desktop 3P: firewall](https://claude.com/docs/third-party/claude-desktop/firewall) | средняя |
 | `a.claude.ai` | claude | Отдельная рамка только с рекламными пикселями (Meta, Google Ads, Reddit, TikTok, Bing, LinkedIn, HubSpot). Ответа от неё страница не ждёт: это выведено из кода, на странице оплаты не проверялось. Блокировка отключает эти пиксели только на сайтах Anthropic. | приложение, браузер | блокировка | [содержимое рамки](https://a.claude.ai/isolated-segment.html): только пиксели и передача событий; Claude для Windows 19.56994.1.0, `ion-dist.asar`: настройка аналитики; [код и заголовки claude.ai](https://claude.ai/): рамка создаётся только при согласии на рекламу, ответ не ожидается | средняя |
 | `a.claude.com` | claude | То же для claude.com. | браузер | блокировка | [содержимое рамки](https://a.claude.com/isolated-segment.html): только пиксели; чистый профиль браузера: на claude.com эта рамка грузит рекламные пиксели; Claude для Windows 19.56994.1.0, `ion-dist.asar`: настройка аналитики | высокая |
 | `a.anthropic.com` | claude | То же для anthropic.com. | браузер | блокировка | [содержимое рамки](https://a.anthropic.com/isolated-segment.html): только пиксели; чистый профиль браузера: на www.anthropic.com грузит пиксели TikTok и HubSpot; Claude для Windows 19.56994.1.0, `ion-dist.asar`: настройка аналитики | высокая |
@@ -131,6 +132,8 @@
 | `aicode-webchannel.googleapis.com` | antigravity | Удалённое управление агентом. Не поддомен `aicode.googleapis.com`. | приложение, CLI | прокси | Antigravity 2.43.0, `language_server.exe`; Antigravity CLI 1.6.2; DNS | средняя |
 | `generativelanguage.googleapis.com` | antigravity | Gemini API, включая Live (WebSocket). В России недоступен. | приложение, CLI, браузер | прокси | [Live API](https://ai.google.dev/gemini-api/docs/live-api/get-started-websocket); [регионы Gemini API](https://ai.google.dev/gemini-api/docs/available-regions): России нет в списке; `@google/gemini-cli` 0.74.1; [v2fly google-deepmind](https://github.com/v2fly/domain-list-community/blob/master/data/google-deepmind) | высокая |
 | `aiplatform.googleapis.com` | antigravity | Vertex AI (режим Google Cloud). Региональные хосты вида `us-central1-aiplatform.googleapis.com` этой записью не покрываются. | приложение, CLI | прокси | [Antigravity: сеть](https://antigravity.google/docs/business/networking/): Gemini Platform API; Antigravity 2.43.0, `language_server.exe`; `@google/gemini-cli` 0.74.1 | средняя |
+| `aiplatform.us.rep.googleapis.com` | antigravity | Vertex AI, мультирегион США: Antigravity и Claude Desktop через Google Cloud. | приложение, CLI | прокси | [Antigravity: сеть](https://antigravity.google/docs/business/networking/): Gemini Platform API; [Claude Desktop 3P: firewall](https://claude.com/docs/third-party/claude-desktop/firewall) | средняя |
+| `aiplatform.eu.rep.googleapis.com` | antigravity | Vertex AI, мультирегион ЕС: Antigravity и Claude Desktop через Google Cloud. | приложение, CLI | прокси | [Antigravity: сеть](https://antigravity.google/docs/business/networking/): Gemini Platform API; [Claude Desktop 3P: firewall](https://claude.com/docs/third-party/claude-desktop/firewall) | средняя |
 | `businessaicode.googleapis.com` | antigravity | Агент для Gemini Enterprise. | приложение, CLI | прокси | [Antigravity: сеть](https://antigravity.google/docs/business/networking/): нужен при входе; DNS | средняя |
 | `cloudaicompanion.googleapis.com` | antigravity | Расширение Gemini Code Assist (корпоративное). | приложение | прокси | Gemini Code Assist 2.113.0, `extension.js`: адрес по умолчанию; [v2fly google-deepmind](https://github.com/v2fly/domain-list-community/blob/master/data/google-deepmind) | средняя |
 | `alkalimakersuiteapplets.pa.googleapis.com` | antigravity | Выгрузка апплетов AI Studio из Antigravity. | приложение, CLI | прокси | Antigravity 2.43.0, `language_server.exe`; Antigravity CLI 1.6.2; DNS | средняя |

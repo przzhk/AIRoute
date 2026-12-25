@@ -230,3 +230,10 @@ fn own_national_domains_match_in_punycode() {
     // такая кавычка превращается в обычную и ломала бы файл автонастройки целиком
     assert!(!build_pac(&Rules::new(&with_own(&["a\u{ff02}b.example"])), 1).contains(r#"a"b"#));
 }
+
+/// RELAY-7: адреса, на которые Claude и Antigravity шлют запросы к моделям через Google Cloud.
+#[test]
+fn google_cloud_inference_hosts_are_proxied() {
+    check(&Config::default(), Some(Route::Proxy), &["claude.googleapis.com", "aiplatform.us.rep.googleapis.com", "aiplatform.eu.rep.googleapis.com"]);
+    check(&Config::default(), None, &["rep.googleapis.com", "storage.us.rep.googleapis.com"]);
+}
