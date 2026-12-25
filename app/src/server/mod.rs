@@ -19,7 +19,7 @@ use login::LoginForm;
 use screens::{KeyChanged, KeyLocked, NewPassword, PlanView, PortClosed, Trail};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::HtmlElement;
+use web_sys::{HtmlElement, ScrollIntoViewOptions, ScrollLogicalPosition};
 
 /// Заголовок того, что сейчас на экране.
 pub fn title(server: ServerSetup) -> &'static str {
@@ -86,6 +86,12 @@ fn aim(root: NodeRef<Div>) {
     }
 }
 
+fn reveal(element: &HtmlElement) {
+    let nearest = ScrollIntoViewOptions::new();
+    nearest.set_block(ScrollLogicalPosition::Nearest);
+    element.scroll_into_view_with_scroll_into_view_options(&nearest);
+}
+
 #[component]
 pub fn ServerBody() -> impl IntoView {
     let server = Store::get().server;
@@ -100,6 +106,13 @@ pub fn ServerBody() -> impl IntoView {
             request_animation_frame(move || aim(root));
         }
         now
+    });
+    // в низком окне ошибка под полями оказалась бы за нижним краем; кадр спустя, чтобы фокус поля не увёл обратно
+    let trouble = NodeRef::<Div>::new();
+    Effect::new(move |_| {
+        if let Some(trouble) = trouble.get() {
+            request_animation_frame(move || request_animation_frame(move || reveal(&trouble)));
+        }
     });
     let said = move || match screen.get() {
         Screen::Busy(work) => {
@@ -122,7 +135,7 @@ pub fn ServerBody() -> impl IntoView {
             }}
             <p class="sr" role="status">{said}</p>
             {move || server.error.get().map(|error| view! {
-                <div class="callout" role="alert">
+                <div class="callout" role="alert" node_ref=trouble>
                     <Ico icon=Icon::ALERT />
                     <span>{error}</span>
                 </div>

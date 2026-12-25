@@ -23,6 +23,11 @@
 .srv-aside .btn{height:44px}
 .srv-make{align-items:center}
 
+/* свой глазок уже есть: второй, от WebView2, не нужен */
+.srv-secret input::-ms-reveal{display:none}
+/* ошибка прокручивается в вид целиком, выше прилипших кнопок мастера */
+.setup .srv .callout{scroll-margin-bottom:92px}
+
 /* план */
 .srv-where{display:flex;align-items:center;gap:16px;min-width:0}
 .srv-where>div{min-width:0;overflow-wrap:anywhere}
