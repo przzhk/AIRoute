@@ -244,8 +244,13 @@ fn watch_session(state: Arc<Mutex<State>>, standing_in: Arc<AtomicBool>) {
         SessionEnd::Cancelled => crate::lock(&state).ending = false,
         SessionEnd::Ending => {
             if standing_in.load(Ordering::SeqCst) && test_home().is_none() {
-                for m in crate::apply::suspend(&Config::load().unwrap_or_default()) {
+                let msgs = crate::apply::suspend(&Config::load().unwrap_or_default());
+                for m in &msgs {
                     log(&format!("конец сеанса Windows: {m}"));
+                }
+                // всё возвращено: после перезагрузки запускать AIRoute незачем
+                if msgs.is_empty() {
+                    let _ = platform::keep_run_once(false);
                 }
             }
         }

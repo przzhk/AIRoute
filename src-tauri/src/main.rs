@@ -2,8 +2,10 @@
 
 fn main() {
     airoute::install_crash_guard();
-    if std::env::args().any(|a| a == "--uninstall") {
-        return airoute::release_system();
+    // `--uninstall [файл]`: куда записать, что вернуть не удалось
+    let mut args = std::env::args_os().skip_while(|a| a != "--uninstall");
+    if args.next().is_some() {
+        std::process::exit(airoute::release_system(args.next().map(Into::into)));
     }
     airoute::run()
 }

@@ -14,6 +14,9 @@ fn with_env<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
 pub fn pac_active(port: u16) -> bool {
     *PAC.lock().unwrap() == format!("http://127.0.0.1:{port}/proxy.pac")
 }
+pub fn keep_run_once(_needed: bool) -> Result<(), String> {
+    Ok(())
+}
 pub fn try_protect(s: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
