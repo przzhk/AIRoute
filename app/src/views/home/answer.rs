@@ -6,12 +6,12 @@ use crate::components::ico::{Ico, Icon};
 use crate::components::proxy_pick::{Face, ProxyPick};
 use crate::components::route::power::Power;
 use crate::components::route::stations::open_routed;
-use crate::components::route::words::{explain, next_try, restart_line, Facts};
+use crate::components::route::words::{explain, next_try, Facts};
 use crate::components::tooltip::{Side, Tooltip};
 use crate::ipc::api;
 use crate::kit::format::fmt_speed;
 use crate::store::{Checks, St, Store};
-use airoute_contract::{AppId, LinkPhase, State};
+use airoute_contract::{LinkPhase, State};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
@@ -136,10 +136,6 @@ pub fn Answer(phase: Memo<LinkPhase>, power: Power, on_add: Callback<()>) -> imp
     let checks = Checks::new();
     let need = st.pick(need);
     let text = st.pick(words);
-    let restart = st.pick(|s| {
-        let named = |id: &AppId| s.apps.iter().find(|a| a.id == *id).map(|a| a.name.as_str());
-        restart_line(&s.stale.iter().filter_map(named).collect::<Vec<_>>(), s.stale.contains(&AppId::ChatGpt))
-    });
     let left = use_countdown();
     let alarm = Memo::new(move |_| need.get() == Need::Trouble);
 
@@ -165,7 +161,6 @@ pub fn Answer(phase: Memo<LinkPhase>, power: Power, on_add: Callback<()>) -> imp
             }>
                 <CheckList items=items waiting=checks.checking />
             </Show>
-            {move || restart.get().map(|line| view! { <p class="warn" role="status">{line}</p> })}
             <div class="btns">
                 {move || match need.get() {
                     Need::Nothing => ().into_any(),

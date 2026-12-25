@@ -8,13 +8,13 @@ use self::answer::Answer;
 use self::dock::{GuardCard, LatencyCard};
 use crate::components::route::power::{use_power, PowerSwitch};
 use crate::components::route::stations::{stations, StationId};
-use crate::components::route::words::state_word;
+use crate::components::route::words::{restart_line, state_word};
 use crate::components::route::{Country, RouteLine, Stops};
 use crate::kit::format::{country_name, format_uptime};
 use crate::store::{St, Store};
 use crate::views::add_proxy::{ask_to_add, FirstProxy};
 use crate::windows::Tab;
-use airoute_contract::LinkPhase;
+use airoute_contract::{AppId, LinkPhase};
 use leptos::prelude::*;
 use std::cell::Cell;
 
@@ -50,10 +50,15 @@ fn Head(phase: Memo<LinkPhase>) -> impl IntoView {
         let on = phase.get() == LinkPhase::Online && since.get() != 0;
         on.then(|| format_uptime((js_sys::Date::now() as i64 - since.get()) / 1000))
     });
+    let restart = st.pick(|s| {
+        let named = |id: &AppId| s.apps.iter().find(|a| a.id == *id).map(|a| a.name.as_str());
+        restart_line(&s.stale.iter().filter_map(named).collect::<Vec<_>>(), s.stale.contains(&AppId::ChatGpt))
+    });
     view! {
         <div class="head">
             <h1 role="status" class:long=move || word.with(|w| w.chars().count() > 11)>{move || word.get()}</h1>
             {move || uptime.get().map(|time| view! { <p title="Без перерыва">{time}</p> })}
+            {move || restart.get().map(|line| view! { <p class="warn" role="status">{line}</p> })}
         </div>
     }
 }

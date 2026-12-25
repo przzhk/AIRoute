@@ -1,6 +1,7 @@
 //! Программы, которым нужен перезапуск: их маршрут сменили, пока они открыты. Живёт до закрытия окна.
 
-use airoute_contract::AppId;
+use super::AppState;
+use airoute_contract::{AppId, State};
 use leptos::prelude::*;
 use std::collections::HashMap;
 
@@ -25,12 +26,31 @@ impl Stale {
     }
 
     pub fn clear(self, id: AppId) {
-        if self.0.with_untracked(|all| all.contains_key(&id)) {
-            self.0.update(|all| {
-                all.remove(&id);
-            });
-        }
+        self.0.update(|all| all.retain(|marked, _| *marked != id));
     }
+
+    /// Программу перезапустили или закрыли — пометка больше не нужна, на какой бы странице ни был человек.
+    pub(super) fn watch(self, app: AppState) {
+        let seen = app.pick(|s| s.map(running).unwrap_or_default());
+        let listed = app.pick(|s| s.map(|s| s.stale.clone()).unwrap_or_default());
+        Effect::new(move |before: Option<Vec<AppId>>| {
+            let (running, now, before) = (seen.get(), listed.get(), before.unwrap_or_default());
+            let gone = |id: &AppId| restarted(*id, &before, &now, &running);
+            if self.0.with_untracked(|all| all.keys().any(gone)) {
+                self.0.update(|all| all.retain(|id, _| !gone(id)));
+            }
+            now.clone()
+        });
+    }
+}
+
+fn running(state: &State) -> Vec<AppId> {
+    state.apps.iter().filter(|a| a.running).map(|a| a.id).collect()
+}
+
+/// Программа ушла из списка открытых со старыми настройками (`before` → `now`) или закрыта.
+fn restarted(id: AppId, before: &[AppId], now: &[AppId], running: &[AppId]) -> bool {
+    !running.contains(&id) || before.contains(&id) && !now.contains(&id)
 }
 
 /// Вернули на прежнее место — перезапуск снова не нужен; повтор того же значения ничего не меняет.
@@ -46,6 +66,16 @@ fn note(all: &mut Under, id: AppId, before: bool, now: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Было: перезапустили сами, главная об этом уже знала, а «Программы» всё предлагали перезапуск.
+    #[test]
+    fn a_restart_seen_by_the_program_clears_the_mark() {
+        let (gpt, both) = ([AppId::ChatGpt], [AppId::ChatGpt, AppId::Claude]);
+        assert!(restarted(AppId::ChatGpt, &gpt, &[], &both));
+        assert!(!restarted(AppId::ChatGpt, &gpt, &gpt, &both));
+        assert!(!restarted(AppId::Claude, &[], &[], &both), "о смене маршрута знает только окно");
+        assert!(restarted(AppId::ChatGpt, &gpt, &gpt, &[]), "закрыта");
+    }
 
     #[test]
     fn the_mark_follows_what_was_applied_not_how_often_it_was_pressed() {

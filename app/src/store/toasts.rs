@@ -1,7 +1,7 @@
 //! Сообщения внизу окна. Рисует их компонент Toasts, показать может кто угодно.
 
 use super::AppState;
-use airoute_contract::Applied;
+use airoute_contract::{Applied, State};
 use leptos::prelude::*;
 use std::time::Duration;
 
@@ -47,7 +47,7 @@ impl Toasts {
     /// Ответ на действие: состояние в окно, сообщения и неудачи — человеку. Мимо этого ответ не разбирают.
     pub fn reply(self, app: AppState, applied: &Applied) {
         app.publish(applied.state.clone());
-        for (text, kind) in replies(&applied.msgs, &applied.errors) {
+        for (text, kind) in replies(&applied.msgs, &applied.errors, &above(&applied.state)) {
             self.push(text, kind);
         }
     }
@@ -65,9 +65,17 @@ impl Toasts {
     }
 }
 
-/// Неудачи — одним сообщением: по отдельности первые из них вытеснялись бы следующими.
-fn replies(msgs: &[String], errors: &[String]) -> Vec<(String, ToastKind)> {
+/// Неудачи, которые человек и так видит полосой под меню. В мини-окне полосы нет, а открытый лист её закрывает.
+fn above(state: &State) -> Vec<String> {
+    let covered = || document().query_selector("[data-window=mini], dialog[open]").ok().flatten().is_some();
+    if state.apply_errors.is_empty() || covered() { vec![] } else { state.apply_errors.clone() }
+}
+
+/// Неудачи — одним сообщением: по отдельности первые из них вытеснялись бы следующими. О тех, что уже на экране
+/// (`shown`), второй раз не говорится.
+fn replies(msgs: &[String], errors: &[String], shown: &[String]) -> Vec<(String, ToastKind)> {
     let said = msgs.iter().map(|m| (m.clone(), ToastKind::Ok));
+    let errors: Vec<&str> = errors.iter().filter(|e| !shown.contains(e)).map(String::as_str).collect();
     let failed = (!errors.is_empty()).then(|| (errors.join("\n"), ToastKind::Err));
     said.chain(failed).collect()
 }
@@ -88,7 +96,7 @@ mod tests {
 
     fn answer(msgs: &[&str], errors: &[&str]) -> Vec<(String, ToastKind)> {
         let text = |all: &[&str]| all.iter().map(|m| m.to_string()).collect::<Vec<_>>();
-        replies(&text(msgs), &text(errors))
+        replies(&text(msgs), &text(errors), &[])
     }
 
     /// Ни одна из этих фраз не узнавалась по словам и показывалась с галочкой.
@@ -106,6 +114,14 @@ mod tests {
         }
         let shown = answer(&["Прокси удалён."], &failures);
         assert_eq!(shown, [("Прокси удалён.".to_string(), ToastKind::Ok), (failures.join("\n"), ToastKind::Err)]);
+    }
+
+    #[test]
+    fn a_failure_already_on_the_screen_is_not_said_again() {
+        let [codex, windows] = ["Codex CLI: отказано", "Windows: не вышло"].map(String::from);
+        let errors = [codex.clone(), windows.clone()];
+        assert_eq!(replies(&[], &errors, &errors), []);
+        assert_eq!(replies(&[], &errors, &[codex]), [(windows, ToastKind::Err)]);
     }
 
     #[test]

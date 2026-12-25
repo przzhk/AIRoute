@@ -84,6 +84,7 @@ impl Store {
         };
         store.app.watch();
         store.countries.watch(store.app);
+        store.stale.watch(store.app);
         store.watch_latency();
         on("stats", move |stats| store.show_stats(stats));
         store

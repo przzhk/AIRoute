@@ -10,6 +10,8 @@ use crate::kit::format::list_text;
 use crate::store::{St, Store};
 use airoute_contract::{LinkPhase, OptionName, State};
 use leptos::prelude::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
 
 fn warning(state: &State) -> String {
@@ -22,6 +24,28 @@ fn warning(state: &State) -> String {
     format!("{} {verb} в сеть с вашим настоящим адресом.", list_text(&names))
 }
 
+/// Растёт с каждым «передумал»: закрытие программ, начатое раньше, ничего уже не выключает. Счётчик живёт и после смены
+/// раздела, иначе «Отмена» забылась бы вместе со страницей.
+#[derive(Clone, Copy)]
+struct Attempt(StoredValue<Arc<AtomicU32>>);
+
+impl Attempt {
+    fn new() -> Attempt {
+        Attempt(StoredValue::new(Arc::default()))
+    }
+
+    fn cancel(self) {
+        self.0.with_value(|n| n.fetch_add(1, Ordering::Relaxed));
+    }
+
+    /// Ответит, не передумали ли с этого момента.
+    fn begin(self) -> impl Fn() -> bool {
+        let count = self.0.get_value();
+        let mine = count.load(Ordering::Relaxed);
+        move || count.load(Ordering::Relaxed) == mine
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Power {
     st: St,
@@ -30,8 +54,7 @@ pub struct Power {
     closing: RwSignal<bool>,
     /// Команда переключателя ещё не ответила: новое нажатие не на что опереть.
     pending: RwSignal<bool>,
-    /// Растёт с каждым «передумал»: закрытие программ, начатое раньше, ничего уже не выключает.
-    attempt: StoredValue<u32>,
+    attempt: Attempt,
 }
 
 /// Вызывать в теле компонента; окно с вопросом (`sheet`) ставится на той же странице.
@@ -42,7 +65,7 @@ pub fn use_power() -> Power {
         asking: RwSignal::new(false),
         closing: RwSignal::new(false),
         pending: RwSignal::new(false),
-        attempt: StoredValue::new(0),
+        attempt: Attempt::new(),
     }
 }
 
@@ -82,17 +105,17 @@ impl Power {
     /// «Отмена», Esc, крестик и нажатие мимо листа.
     fn cancel(self) {
         self.asking.set(false);
-        self.attempt.update_value(|n| *n += 1);
+        self.attempt.cancel();
     }
 
     fn close_and_flip(self) {
         let apps = exposed(&self.st.now()).map(|(id, _)| id).collect();
-        let mine = self.attempt.get_value();
+        let wanted = self.attempt.begin();
         self.closing.set(true);
         spawn_local(async move {
             match api::close_apps(apps).await {
                 Ok(()) => {
-                    if self.attempt.try_get_value().is_none_or(|now| now == mine) {
+                    if wanted() {
                         self.asking.try_set(false);
                         self.switch(false);
                     }
@@ -143,5 +166,24 @@ pub fn PowerSwitch(phase: Memo<LinkPhase>, #[prop(into)] pending: Signal<bool>, 
             </i>
             <b aria-hidden="true">"Включить"</b>
         </button>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Было: «Отмена», затем другой раздел, пока программы закрываются, — и защита всё равно выключалась.
+    #[test]
+    fn a_cancel_survives_leaving_the_page() {
+        let page = Owner::new();
+        let attempt = page.with(Attempt::new);
+        let (cancelled, later) = (attempt.begin(), {
+            attempt.cancel();
+            attempt.begin()
+        });
+        page.cleanup();
+        assert!(!cancelled());
+        assert!(later(), "ушли со страницы, не передумав: выключить просили");
     }
 }

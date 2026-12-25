@@ -120,13 +120,8 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
     let frozen = st.pick(move |s| s.guard.frozen.iter().any(|f| f.id == id));
     // программа тоже знает, кто открыт со старыми настройками: и по тем переменам, что сделаны не здесь
     let listed = st.pick(move |s| s.stale.contains(&id));
-    let stale = Memo::new(move |_| listed.get() || store.stale.of(id) && running.get());
-    // закрыли сами: при следующем запуске программа возьмёт новую настройку
-    Effect::new(move |_| {
-        if !running.get() {
-            store.stale.clear(id);
-        }
-    });
+    // закрытой перезапуск не нужен; codex в терминале, у которого те же настройки, назван на главной
+    let stale = Memo::new(move |_| (listed.get() || store.stale.of(id)) && running.get());
 
     let link = st.pick(|s| (s.link.phase, s.guard.protect));
     let own_job = store.installs.job(id.into());

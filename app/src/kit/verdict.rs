@@ -71,8 +71,8 @@ pub fn exception(facts: Facts) -> Option<(Tone, &'static str)> {
 pub fn past_proxy(id: AppId, chosen: bool) -> Option<(&'static str, &'static str)> {
     match id {
         _ if !chosen => None,
-        AppId::ChatGpt => Some(("Голосовой режим", "Идёт по UDP мимо любого HTTP-прокси")),
-        AppId::Cursor => Some(("Плагины и HTTP MCP", "Загрузка плагинов из магазина и HTTP MCP идут мимо прокси Windows")),
+        AppId::ChatGpt => Some(("Голосовой режим", "Обычно идёт по UDP, мимо HTTP-прокси")),
+        AppId::Cursor => Some(("Плагины и HTTP MCP", "По сообщениям пользователей, загрузка плагинов через git и HTTP MCP идут мимо прокси")),
         AppId::Claude | AppId::Antigravity => None,
     }
 }
