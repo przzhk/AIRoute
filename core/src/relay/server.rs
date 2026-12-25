@@ -1,6 +1,6 @@
 //! Приём соединений: CONNECT и обычный HTTP уходят в туннель, остальное — адреса самого релея.
 
-use super::gate::{gated, Report, HOLD};
+use super::gate::{gated, identity, Report, HOLD};
 use super::local::respond;
 use super::streams::{copy_both, End};
 use super::upstream::{send, Stream, TunnelError};
@@ -126,13 +126,15 @@ impl Relay {
             return self.dial(target).await.map(Some);
         }
         let route = self.gate.route();
+        // страна подтверждается ровно у того прокси, через который открывается туннель: выбор мог только что смениться
+        let via = self.active()?;
         let dialing = async {
             let started = Instant::now();
-            let dialed = self.dial(target).await.map_err(Some)?;
+            let dialed = self.dial_by(&via, target).await.map_err(Some)?;
             self.opened(&dialed.1, route, started);
             Ok(dialed)
         };
-        let proof = async { self.gate.proven().await.then_some(()).ok_or(None) };
+        let proof = async { self.gate.proven(identity(&via)).await.then_some(()).ok_or(None) };
         match tokio::try_join!(dialing, proof) {
             Ok((dialed, ())) => Ok(Some(dialed)),
             Err(None) => Ok(None),

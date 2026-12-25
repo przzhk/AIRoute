@@ -1,5 +1,4 @@
 //! Что программа знает о связи через прокси. Эти же данные показывают окно и трей.
-
 //!
 //! `machine` решает, что делать (без времени и сети), `engine` это исполняет: спрашивает прокси и службы, переключает
 //! заслонку релея, замораживает программы. `country` разбирает ответы о стране.
@@ -12,19 +11,19 @@ mod probe;
 mod tests;
 
 pub use airoute_contract::{EventKind, FrozenView, LinkEvent, LinkPhase, LinkView};
-pub use machine::{Activity, Do, Input, Machine, Setup, Timing};
+pub use machine::{Activity, Dear, Do, Hunt, Input, Machine, Seen, Setup, Timing};
 pub use probe::{Source, SourceKind, Targets};
 
 use std::time::Duration;
 
-/// Пауза перед новой пробой молчащего прокси — по тому, сколько длится обрыв. Проба стоит одного соединения, а
-/// программы ждут замороженными: первую минуту спрашиваем каждую секунду, дальше всё реже.
-fn probe_pause(broken_for: Duration) -> Duration {
-    Duration::from_secs(match broken_for.as_secs() {
-        0..=59 => 1,
-        60..=599 => 2,
-        600..=3599 => 5,
-        _ => 15,
+/// Как часто пробовать открыть соединение с молчащим прокси — по тому, сколько длится обрыв. Проба стоит пары сотен байт, а
+/// программы ждут замороженными: первую минуту почти непрерывно, дальше всё реже.
+fn hunt_step(broken_for: Duration) -> Duration {
+    Duration::from_millis(match broken_for.as_secs() {
+        0..=59 => 150,
+        60..=599 => 500,
+        600..=3599 => 2_000,
+        _ => 5_000,
     })
 }
 
