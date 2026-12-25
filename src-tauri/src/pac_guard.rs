@@ -10,10 +10,12 @@ use airoute_core::freeze::rules::Rules;
 use airoute_core::freeze::system_rules;
 use airoute_core::link::Freeze;
 use airoute_core::platform::APPS;
-use airoute_core::relay::{guard_serves, request_quit};
+use airoute_core::relay::{guard_serves, request_quit, stand_in};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const EXE: &str = "airoute-guard.exe";
@@ -32,14 +34,20 @@ fn guard() -> Arc<airoute_core::freeze::GuardClient> {
     GUARD.get_or_init(|| Arc::new(airoute_core::freeze::GuardClient::new(own_dir().join(EXE), vec!["--hidden".into()]))).clone()
 }
 
-/// Запускает сторожа, если он ещё не работает.
-pub(crate) fn keep() {
+/// Запускает сторожа, если он ещё не работает, и называет ему порт релея.
+pub(crate) fn keep(port: u16) {
     /// О неудаче сказано: сторож релея пробует снова каждые пять секунд.
     static FAILED: Mutex<bool> = Mutex::new(false);
     #[cfg(windows)]
-    let started = guard().keep();
+    let started = {
+        guard().set_port(port);
+        guard().keep()
+    };
     #[cfg(not(windows))]
-    let started: Result<(), String> = Ok(());
+    let started: Result<(), String> = {
+        let _ = port;
+        Ok(())
+    };
     let mut failed = lock(&FAILED);
     if let Err(e) = &started {
         if !*failed {
@@ -109,6 +117,43 @@ fn wanted_rules() -> Rules {
             let rules = system_rules(&ids, vec![own_dir().to_string_lossy().into_owned()]);
             *built = Some((Instant::now(), ids, rules.clone()));
             rules
+        }
+    }
+}
+
+/// Замена релея внутри самой программы — та же, что у сторожа: пока релей не поднят, а Windows смотрит на его порт,
+/// PAC кто-то должен отдавать, иначе браузеры идут напрямую. Пока значение живо, порт занят.
+pub(crate) struct StandIn {
+    wanted: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    port: u16,
+    token: String,
+}
+
+impl StandIn {
+    pub(crate) fn start(port: u16, token: String) -> StandIn {
+        let wanted = Arc::new(AtomicBool::new(true));
+        let still = wanted.clone();
+        let thread = std::thread::spawn(move || {
+            // снова, если замену попросил уйти кто-то другой (деинсталлятор) или порт долго был занят
+            while still.load(Ordering::SeqCst) {
+                stand_in(port, || still.load(Ordering::SeqCst));
+            }
+        });
+        StandIn { wanted, thread: Some(thread), port, token }
+    }
+}
+
+impl Drop for StandIn {
+    /// Возвращается, когда порт уже свободен для релея.
+    fn drop(&mut self) {
+        self.wanted.store(false, Ordering::SeqCst);
+        // без просьбы замена замечает это только раз в секунду
+        if guard_serves(self.port) {
+            request_quit(self.port, &self.token);
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }

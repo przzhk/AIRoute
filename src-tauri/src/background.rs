@@ -36,7 +36,7 @@ fn watchdog(app: AppHandle) {
             misses = 0;
             relay_lost(&app, port, "Локальный релей остановился".into());
         } else if relay_alive(port) {
-            pac_guard::keep();
+            pac_guard::keep(port);
             let pac = platform::pac_active(port);
             if last_pac.replace(pac) != Some(pac) {
                 push_state(&app);
