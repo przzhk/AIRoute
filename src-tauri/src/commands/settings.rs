@@ -98,7 +98,7 @@ pub(crate) async fn export_settings(app: AppHandle, path: String, with_passwords
         let body = serde_json::to_vec_pretty(&c.export_json(with_passwords)).map_err(|e| e.to_string())?;
         airoute_core::owned::write_atomic(std::path::Path::new(&path), &body)?;
         Ok(if with_passwords {
-            "Настройки сохранены вместе с паролями и ссылками подключения. Храните файл в надёжном месте.".into()
+            "Настройки сохранены вместе с паролями, ключами и ссылками подключения. Храните файл в надёжном месте.".into()
         } else {
             "Настройки сохранены без паролей и ссылок подключения.".into()
         })

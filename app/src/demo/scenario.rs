@@ -170,7 +170,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
         apps: apps.into(),
         country: String::new(),
         ip: String::new(),
-        version: "2.6.0".into(),
+        version: "2.7.0".into(),
         link: LinkView { since: now, on_backup: has("backup"), ..LinkView::default() },
         guard: GuardView {
             protect: param("protect").as_deref() != Some("0"),
