@@ -149,13 +149,15 @@ fn everything() {
     let target = target_server();
     let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // никто не слушает
 
-    let mut c = Config::default();
-    c.proxies = vec![
-        ProxyEntry { id: "http".into(), name: "HTTP".into(), proxy: parse_proxy(&format!("127.0.0.1:{http}:bob:s3cret")).unwrap() },
-        ProxyEntry { id: "socks".into(), name: "SOCKS".into(), proxy: parse_proxy(&format!("socks5://alice:pw@127.0.0.1:{socks}")).unwrap() },
-    ];
-    c.active = "http".into();
-    c.token = "tok".into();
+    let c = Config {
+        proxies: vec![
+            ProxyEntry { id: "http".into(), name: "HTTP".into(), proxy: parse_proxy(&format!("127.0.0.1:{http}:bob:s3cret")).unwrap() },
+            ProxyEntry { id: "socks".into(), name: "SOCKS".into(), proxy: parse_proxy(&format!("socks5://alice:pw@127.0.0.1:{socks}")).unwrap() },
+        ],
+        active: "http".into(),
+        token: "tok".into(),
+        ..Config::default()
+    };
     c.save().unwrap();
 
     // relay в отдельном runtime

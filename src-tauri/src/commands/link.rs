@@ -7,8 +7,7 @@ use airoute_contract::Applied;
 use airoute_core::link::LinkEvent;
 use tauri::{AppHandle, State};
 
-/// Не ждать назначенной попытки. Связь держит свой замок, пока замораживает программы, а медленный сторож отвечает
-/// до 10 секунд: не в главном потоке, иначе замрут окно и трей.
+/// Не ждать назначенной попытки. Не в главном потоке: окно и трей не должны ждать замка связи.
 #[tauri::command]
 pub(crate) async fn retry_link(app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {

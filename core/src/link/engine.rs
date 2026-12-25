@@ -51,6 +51,9 @@ pub struct Snapshot {
 /// Настройки глазами связи.
 pub fn snapshot_of(c: &Config, ports: Option<Ports>) -> Snapshot {
     let mut order: Vec<ProxyEntry> = c.upstream_order().into_iter().cloned().collect();
+    // запасной с адресом самого релея отвечал бы через активный прокси и казался бы живым
+    let mut first = true;
+    order.retain(|e| std::mem::take(&mut first) || e.proxy.refuse_own_relay(c.relay_port).is_ok());
     let active = order.first();
     let home = c.proxies.iter().find(|e| e.id == c.home_proxy && active.is_some_and(|a| a.id != e.id)).cloned();
     if let Some(home) = &home {
@@ -835,6 +838,10 @@ mod tests {
         assert_eq!((s.setup.enabled, s.setup.backups, s.setup.home.as_deref()), (true, true, Some("C")));
         let off = snapshot_of(&Config { system_pac: false, home_proxy: "b".into(), failover: false, ..c.clone() }, None);
         assert_eq!((off.setup.enabled, off.setup.backups, off.setup.home, off.order.len()), (false, false, None, 1));
+        // запасным не бывает сам релей
+        let mut looped = c.clone();
+        looped.proxies[0].proxy = parse_proxy(&format!("127.0.0.1:{}", c.relay_port)).unwrap();
+        assert_eq!(snapshot_of(&looped, None).order.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
         // другой пароль — уже другой прокси, и сам пароль в ключе не лежит
         let mut changed = c.clone();
         changed.proxies[1].proxy.pass = "secret".into();

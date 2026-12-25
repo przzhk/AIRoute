@@ -42,14 +42,14 @@ fn bitmap_rgba(dc: &ScreenDc, bitmap: HBITMAP, w: i32, h: i32) -> Option<Vec<u8>
     if lines == 0 {
         return None;
     }
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px.swap(0, 2); // BGRA -> RGBA
     }
     Some(buf)
 }
 
 fn transparent(rgba: &[u8]) -> bool {
-    rgba.chunks_exact(4).all(|p| p[3] == 0)
+    rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
 }
 
 /// Точки значка: ширина, высота и RGBA.
@@ -74,7 +74,7 @@ fn icon_rgba(icon: HICON) -> Option<(i32, i32, Vec<u8>)> {
     // старые значки без альфа-канала: прозрачность берём из маски
     if transparent(&rgba) {
         if let Some(mask) = bitmap_rgba(&dc, *mask, w, h) {
-            for (p, m) in rgba.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+            for (p, m) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(mask.as_chunks::<4>().0) {
                 p[3] = if m[0] == 0 { 255 } else { 0 };
             }
         }

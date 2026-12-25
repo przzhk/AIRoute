@@ -43,6 +43,9 @@
 .toast.err{background:var(--danger);color:var(--on-danger)}
 /* пока открыт лист, сообщения рисует он сам; копия под затемнением не нужна */
 :root:has(dialog[open]) .toasts:not(dialog *){visibility:hidden}
+/* пока лист въезжает, он держит сообщение при себе, а не у низа окна: показываем, когда встал */
+.sheet .toast{transition:opacity var(--t-fast) var(--t-mid)}
+@starting-style{.sheet .toast{opacity:0}}
 
 /* важное сообщение под полосой */
 .callout{display:flex;align-items:center;gap:10px;margin:4px var(--gutter) 8px;padding:10px 14px;border-radius:var(--r-ctl);background:var(--danger-bg);color:var(--danger-text);font-weight:600}
