@@ -140,13 +140,13 @@ impl Network {
     fn via_client(&self) -> Option<reqwest::Client> {
         let (entry, ports) = self.via.as_ref()?;
         let p = &entry.proxy;
-        let proxy = match p.kind() {
-            Kind::Vless => reqwest::Proxy::all(format!("http://127.0.0.1:{}", *lock(ports).get(&entry.id)?)).ok()?,
-            Kind::Http | Kind::Https => {
-                let proxy = reqwest::Proxy::all(format!("{}://{}", p.scheme, p.addr())).ok()?;
-                if p.user.is_empty() { proxy } else { proxy.basic_auth(&p.user, &p.pass) }
-            }
-            Kind::Socks5 => return None,
+        let proxy = if p.via_singbox() {
+            reqwest::Proxy::all(format!("http://127.0.0.1:{}", *lock(ports).get(&entry.id)?)).ok()?
+        } else if matches!(p.kind(), Kind::Http | Kind::Https) {
+            let proxy = reqwest::Proxy::all(format!("{}://{}", p.scheme, p.addr())).ok()?;
+            if p.user.is_empty() { proxy } else { proxy.basic_auth(&p.user, &p.pass) }
+        } else {
+            return None;
         };
         builder().proxy(proxy).build().ok()
     }

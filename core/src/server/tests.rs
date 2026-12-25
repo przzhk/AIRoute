@@ -437,8 +437,12 @@ async fn the_whole_way_plans_installs_checks_and_cleans_up() {
     assert!(links[0].url.starts_with("vless://bf000d23-0752-40b4-affe-68f7707a9661@127.0.0.1:443?type=tcp&security=reality"));
     assert!(links[0].url.contains("&sni=dl.google.com&fp=firefox&flow=xtls-rprx-vision"));
     assert!(links[1].url.starts_with("hysteria2://") && links[1].url.contains("obfs=salamander"), "{}", links[1].url);
-    let pin = links[1].url.split_once("&pinSHA256=").unwrap().1;
-    assert!(pin.len() >= 44 && !pin.contains('+') && !pin.contains('/'), "{pin}");
+    // обе ссылки программа понимает, а у запасной закреплён открытый ключ сертификата (значение посчитано openssl)
+    let outbound = |url: &str| crate::proxy::parse_link(url).unwrap().unwrap().outbound;
+    assert_eq!(outbound(&links[0].url)["tls"]["reality"]["short_id"], "0123456789abcdef");
+    let hysteria = outbound(&links[1].url);
+    assert_eq!(hysteria["tls"]["certificate_public_key_sha256"][0], "paP+FJj6tGSEGwgwdE5Q8oU5yz+vimG+R/N07anCoQw=");
+    assert_eq!((hysteria["password"].as_str(), hysteria["obfs"]["password"].as_str()), (Some("a".repeat(32).as_str()), Some("b".repeat(32).as_str())));
     // сперва основной, потом запасной, по очереди
     assert_eq!(lock(&world.checked).iter().map(|u| &u[..5]).collect::<Vec<_>>(), ["vless", "hyste"]);
     let steps: Vec<ServerStep> = lock(&world.steps).iter().map(|s| s.0).collect();
