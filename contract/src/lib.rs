@@ -15,7 +15,7 @@ pub use reputation::{
     exit_address, refused, AiReport, Finding, Gap, NetKind, Network, RepPage, RepSource, Report, Reputation, SourceReport,
 };
 pub use server::{
-    ServerAuth, ServerDone, ServerLogin, ServerPlan, ServerProgress, ServerReply, ServerStep, ServerView, SERVER_CANCELLED,
+    ServerAuth, ServerDone, ServerLogin, ServerPlan, ServerProgress, ServerReply, ServerStep, ServerView, SERVER_CANCELLED, SERVER_CLOSED,
 };
 pub use state::{
     AppId, AppOffer, AppView, FrozenView, Group, GuardView, Installable, LinkPhase, LinkView, ProxyView, State, Theme, Tool, ToolView, ToolsView, Way,

@@ -5,7 +5,7 @@
 use super::{quietly, AppState, Pings, Toasts};
 use crate::ipc::{api, on};
 use airoute_contract::{
-    Applied, ServerAuth, ServerDone, ServerLogin, ServerPlan, ServerProgress, ServerReply, ServerView, SERVER_CANCELLED,
+    Applied, ServerAuth, ServerDone, ServerLogin, ServerPlan, ServerProgress, ServerReply, ServerView, SERVER_CANCELLED, SERVER_CLOSED,
 };
 use leptos::prelude::*;
 use std::future::Future;
@@ -261,18 +261,23 @@ impl ServerSetup {
         }
     }
 
-    /// Убрать поставленное, когда проверка не прошла: вход ещё держит программа.
+    /// Убрать с сервера поставленное или найденное, пока вход ещё держит программа.
     pub fn undo(self) {
         if !self.busy() {
-            self.run(Work::Remove, async { api::server_cancel().await.map(|()| Answer::Undone) });
+            self.run(Work::Remove, async { api::server_cancel(true).await.map(|()| Answer::Undone) });
         }
+    }
+
+    /// Прокси на сервере уже стоит, а в списке этого сервера нет: кроме плана, убрать его неоткуда.
+    pub fn orphan(self, installed: bool, servers: &[ServerView]) -> bool {
+        orphan(installed, self.fields.login().as_ref(), servers)
     }
 
     /// Прервать идущее: ответ придёт от самой команды.
     pub fn cancel(self) {
         if self.busy() && !self.cancelling.get_untracked() {
             self.cancelling.set(true);
-            quietly(api::server_cancel(), |()| {});
+            quietly(api::server_cancel(false), |()| {});
         }
     }
 
@@ -280,7 +285,7 @@ impl ServerSetup {
     pub fn back(self) {
         self.screen.set(Screen::Login);
         self.error.set(None);
-        quietly(api::server_cancel(), |()| {});
+        quietly(api::server_cancel(false), |()| {});
     }
 
     /// Сервера больше нет или трогать его не нужно: прокси и запись о нём уходят из списка.
@@ -359,12 +364,7 @@ impl ServerSetup {
 
     fn failed(self, from: Screen, work: Work, error: String) {
         let cancelled = error == SERVER_CANCELLED || self.cancelling.get_untracked();
-        // вопрос остаётся на месте, чтобы ответить ещё раз; план и проверка без входа бессмысленны: назад к нему
-        let stays = match from {
-            Screen::NewPassword | Screen::KeyLocked => !cancelled,
-            Screen::PortClosed(_) | Screen::Slowed => work == Work::Remove,
-            _ => false,
-        };
+        let stays = stays(&from, work, &error, cancelled);
         self.interrupted.set(!cancelled && !stays && matches!(work, Work::Install | Work::Check));
         self.screen.set(if stays { from } else { Screen::Login });
         if !cancelled {
@@ -401,5 +401,44 @@ impl ServerSetup {
         }
         self.toasts.show_all(&applied.msgs);
         self.close();
+    }
+}
+
+fn orphan(installed: bool, login: Option<&ServerLogin>, servers: &[ServerView]) -> bool {
+    installed && login.is_some_and(|l| !servers.iter().any(|s| s.port == l.port && s.host.eq_ignore_ascii_case(&l.host)))
+}
+
+/// Остаться ли на экране после неудачи. Вопрос остаётся на месте, чтобы ответить ещё раз; план и проверка без
+/// входа бессмысленны, и когда он закрылся сам — тоже: назад ко входу.
+fn stays(from: &Screen, work: Work, error: &str, cancelled: bool) -> bool {
+    error != SERVER_CLOSED
+        && match from {
+            Screen::NewPassword | Screen::KeyLocked => !cancelled,
+            Screen::PortClosed(_) | Screen::Slowed => work == Work::Remove,
+            _ => false,
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_closed_by_idling_leads_back_to_the_login() {
+        for (from, work) in [(Screen::PortClosed(443), Work::Remove), (Screen::Slowed, Work::Remove), (Screen::NewPassword, Work::Connect)] {
+            assert!(stays(&from, work, "Связь с сервером прервалась.", false), "{from:?}");
+            assert!(!stays(&from, work, SERVER_CLOSED, false), "{from:?}");
+        }
+        assert!(!stays(&Screen::PortClosed(443), Work::Check, "Связь с сервером прервалась.", false));
+    }
+
+    #[test]
+    fn removal_from_the_plan_is_offered_only_for_a_server_that_is_not_in_the_list() {
+        let login = ServerLogin { host: "vps.example".into(), port: 22, user: "root".into(), auth: ServerAuth::Password("p".into()) };
+        let listed = |host: &str, port| [ServerView { id: "s".into(), host: host.into(), port, user: "root".into(), proxies: vec![] }];
+        assert!(orphan(true, Some(&login), &[]));
+        assert!(orphan(true, Some(&login), &listed("vps.example", 2222)));
+        assert!(!orphan(true, Some(&login), &listed("VPS.example", 22)));
+        assert!(!orphan(false, Some(&login), &[]) && !orphan(true, None, &[]));
     }
 }

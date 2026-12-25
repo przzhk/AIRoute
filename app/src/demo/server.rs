@@ -96,6 +96,8 @@ async fn proceed() -> Result<ServerReply, JsValue> {
                 "Порт 443 занят программой nginx. Её не трогаем, прокси будет на порту 8443.".into(),
                 "Включён файрвол ufw: программа откроет в нём только свой порт.".into(),
             ]
+        } else if case("nocountry") {
+            vec!["Страну сервера узнать не удалось, поэтому пока неизвестно, открываются ли из неё сервисы ИИ. Проверим ещё раз вместе со связью.".into()]
         } else {
             vec![]
         },
@@ -190,8 +192,9 @@ pub async fn invoke(cmd: &str, args: &JsValue) -> Result<JsValue, JsValue> {
             CANCELLED.set(true);
         } else {
             CANCELLED.set(false);
-            // без идущей команды это «Убрать с сервера» после неудачной проверки
-            step(ServerStep::Remove, None, 900).await?;
+            if get(args, "undo").as_bool() == Some(true) {
+                step(ServerStep::Remove, None, 900).await?;
+            }
         }
         return Ok(JsValue::UNDEFINED);
     }

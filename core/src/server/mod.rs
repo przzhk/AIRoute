@@ -13,7 +13,7 @@ pub use net::Network;
 
 use crate::link::country::{self, Answer, Verdict};
 use crate::relay::Stream;
-use airoute_contract::{ServerAuth, ServerLogin, ServerPlan, ServerProgress, ServerStep, SERVER_CANCELLED};
+use airoute_contract::{ServerAuth, ServerLogin, ServerPlan, ServerProgress, ServerStep, SERVER_CANCELLED, SERVER_CLOSED};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use reply::{Client, Decision, Facts, Reply};
@@ -33,6 +33,8 @@ const SNI: &str = "dl.google.com";
 const SCRIPT: &str = include_str!("setup.sh");
 
 /// Сколько сценарий может молчать: при установке сервер сам скачивает 30 МБ (не дольше 300 с).
+const NO_COUNTRY: &str = "Страну сервера узнать не удалось, поэтому пока неизвестно, открываются ли из неё сервисы ИИ. \
+    Проверим ещё раз вместе со связью.";
 const QUICK: Duration = Duration::from_secs(45);
 const INSTALL: Duration = Duration::from_secs(360);
 
@@ -112,7 +114,7 @@ impl std::fmt::Display for Fail {
             Garbled => "Сервер ответил непонятно. Попробуйте ещё раз или переустановите на нём Debian или Ubuntu.",
             OpenProxy => "Прокси на сервере пускал без пароля, поэтому программа его убрала. Попробуйте ещё раз.",
             Check(why) => return write!(f, "Не получилось проверить прокси: {why}"),
-            Closed => "Связь с сервером уже закрыта: программа не держит пароль дольше нужного. Введите данные ещё раз.",
+            Closed => SERVER_CLOSED,
             Cancelled => SERVER_CANCELLED,
         };
         f.write_str(text)
@@ -413,9 +415,9 @@ impl Server {
         &self.ssh.fingerprint
     }
 
-    /// Стоит ли на сервере то, что в этом входе ставили или нашли и ещё не убрали.
+    /// Стоит ли на сервере то, что в этом входе ставили или нашли при осмотре и ещё не убрали.
     pub fn installed(&self) -> bool {
-        self.installed.is_some()
+        self.installed.is_some() || self.plan.as_ref().is_some_and(|(_, decision)| decision.installed)
     }
 
     /// Выполняет сценарий с правами администратора и разбирает его ответ.
@@ -457,13 +459,17 @@ impl Server {
             Verdict::Allowed(code) => code,
             Verdict::Silent => String::new(),
         };
+        let mut notes = decision.notes.clone();
+        if country.is_empty() {
+            notes.push(NO_COUNTRY.into());
+        }
         let plan = ServerPlan {
             fingerprint: self.fingerprint().to_string(),
             system: facts.system.clone(),
             country,
             port: decision.port,
             installed: decision.installed,
-            notes: decision.notes.clone(),
+            notes,
         };
         self.plan = Some((facts, decision));
         Ok(plan)
@@ -568,7 +574,7 @@ impl Server {
             Err(Fail::NotInstalled) => false,
             Err(e) => return Err(e),
         };
-        self.installed = None;
+        (self.installed, self.plan) = (None, None);
         Ok(removed)
     }
 

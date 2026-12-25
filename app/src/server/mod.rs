@@ -141,6 +141,16 @@ fn forget(server: ServerSetup) {
     });
 }
 
+/// «Убрать с сервера» с плана: прокси там мог ставить другой компьютер, поэтому сначала вопрос.
+fn uninstall(server: ServerSetup) {
+    let question = "Убрать прокси AIRoute с сервера? Если им пользуется другой ваш компьютер, он останется без прокси".to_string();
+    spawn_local(async move {
+        if host::ask(question).await == Ok(true) {
+            server.undo();
+        }
+    });
+}
+
 /// Кнопки текущего экрана; главная отправляет форму.
 #[component]
 pub fn ServerActions(
@@ -152,6 +162,7 @@ pub fn ServerActions(
     let screen = Memo::new(move |_| server.screen.get());
     let removing = Memo::new(move |_| server.removal.with(Option::is_some));
     let fields = server.fields;
+    let listed = Store::get().app.pick(|state| state.map(|state| state.servers.clone()).unwrap_or_default());
     let back = move || view! { <Button variant=Variant::Ghost on:click=move |_| server.back()>"Назад"</Button> };
     let primary = |label: &'static str| view! { <Button kind="submit" variant=Variant::Primary>{label}</Button> };
     move || match screen.get() {
@@ -188,7 +199,13 @@ pub fn ServerActions(
                 .into_any()
         }
         Screen::Plan(plan) => {
-            view! { {back()} {primary(if plan.installed { "Проверить и добавить" } else { "Установить прокси" })} }.into_any()
+            let installed = plan.installed;
+            let remove = move || {
+                listed.with(|servers| server.orphan(installed, servers)).then(|| {
+                    view! { <Button variant=Variant::Ghost on:click=move |_| uninstall(server)>"Убрать с сервера"</Button> }
+                })
+            };
+            view! { {back()} {remove} {primary(if installed { "Проверить и добавить" } else { "Установить прокси" })} }.into_any()
         }
         Screen::NewPassword => {
             let short = Signal::derive(move || fields.fresh.with(|p| p.chars().count() < 8));

@@ -225,6 +225,6 @@ pub async fn server_forget(server: String) -> Answer<Applied> {
     call("server_forget", args([("id", server.into())])).await
 }
 
-pub async fn server_cancel() -> Answer<Done> {
-    call("server_cancel", NONE).await
+pub async fn server_cancel(undo: bool) -> Answer<Done> {
+    call("server_cancel", args([("undo", undo.into())])).await
 }

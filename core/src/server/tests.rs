@@ -716,6 +716,34 @@ async fn a_closed_port_is_checked_again_after_it_is_opened() {
 }
 
 #[tokio::test]
+async fn a_found_install_can_be_removed_right_from_the_plan() {
+    for found in [true, false] {
+        let (machine, port) = machine(State { installed: found, ..Default::default() }).await;
+        let world = Outside::default();
+        let mut server = entered(&world, login(port, PASSWORD), None).await.unwrap();
+        assert!(!server.installed());
+        assert_eq!(server.plan(&world, &world.cancel).await.unwrap().installed, found);
+        assert_eq!(server.installed(), found);
+        if found {
+            assert_eq!(server.remove(&world).await, Ok(true));
+            assert!(!server.installed());
+            assert_eq!((ran(&machine, "setup.sh remove"), ran(&machine, "setup.sh install")), (1, 0));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_country_is_said_in_the_plan() {
+    for (country, told) in [("DE", false), ("", true)] {
+        let (_machine, port) = machine(State { country, ..Default::default() }).await;
+        let world = Outside::default();
+        let mut server = entered(&world, login(port, PASSWORD), None).await.unwrap();
+        let plan = server.plan(&world, &world.cancel).await.unwrap();
+        assert_eq!(plan.notes.iter().any(|note| note.starts_with("Страну сервера узнать не удалось")), told, "{:?}", plan.notes);
+    }
+}
+
+#[tokio::test]
 async fn an_install_that_was_there_before_is_not_removed_for_a_bad_country() {
     let (machine, port) = machine(State { installed: true, ..Default::default() }).await;
     let health = vec![Health::Good(Verdict::Blocked("CN".into())), good()];

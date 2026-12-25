@@ -298,21 +298,29 @@ pub(crate) async fn server_forget(app: AppHandle, id: String) -> Result<Applied,
     .await
 }
 
-/// «Отмена»: прерывает идущее и закрывает вход. Поставленное, но не добавленное в список, при этом убирается.
+/// «Отмена», «Назад» и «Убрать с сервера»: прерывает идущее и закрывает вход. С сервера убирает только по `undo`:
+/// «Назад» не должна стирать найденную там установку, которой может пользоваться другой компьютер.
 #[tauri::command]
-pub(crate) async fn server_cancel(app: AppHandle) -> Result<(), String> {
+pub(crate) async fn server_cancel(app: AppHandle, undo: bool) -> Result<(), String> {
     stop_running();
     let mut held = HELD.lock().await;
     let _window = crate::window::hold();
     match held.take() {
-        Some(Held::Open(mut server)) => {
-            // сервер, прокси которого уже есть в списке, не трогается: им пользуются
-            let used = load()?.servers.iter().any(|s| s.at(&server.login.host, server.login.port));
-            let removed = if server.installed() && !used { server.remove(&world(&app)).await.map(drop) } else { Ok(()) };
+        Some(Held::Open(mut server)) if undo && server.installed() => {
+            // сервер, прокси которого уже есть в списке, отсюда не трогается: им пользуются
+            if load()?.servers.iter().any(|s| s.at(&server.login.host, server.login.port)) {
+                *held = Some(Held::Open(server));
+                idle(&held);
+                return Err("Прокси этого сервера уже в списке: уберите его с сервера в разделе «Прокси».".into());
+            }
+            let removed = server.remove(&world(&app)).await.map(drop);
             server.close().await;
             removed.map_err(|e| e.to_string())
         }
-        Some(Held::Expired { .. }) => Ok(()),
-        None => Err(Fail::Closed.to_string()),
+        None if undo => Err(Fail::Closed.to_string()),
+        other => {
+            close(other).await;
+            Ok(())
+        }
     }
 }
