@@ -29,7 +29,7 @@ fn words(state: &State) -> String {
         return "Выключить можно в любой момент: прежние настройки Windows вернутся".into();
     }
     let proxy = state.proxies.iter().find(|p| p.active).map_or("", |p| p.name.as_str());
-    explain(&Facts { phase: state.link.phase, reason: &state.link.reason, proxy, home: None, released: state.guard.released, open: &[] })
+    explain(&Facts { phase: state.link.phase, reason: &state.link.reason, proxy, home: None, released: state.guard.released, protect: state.guard.protect, open: &[] })
 }
 
 #[component]

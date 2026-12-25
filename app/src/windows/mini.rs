@@ -27,7 +27,7 @@ fn Under(phase: Memo<LinkPhase>) -> impl IntoView {
     };
     let second = move || match phase.get() {
         LinkPhase::Online => latency.with(|points| points.last().and_then(|p| p.1)).map(|ms| format!("{ms} мс")),
-        LinkPhase::Reconnecting => left.get().filter(|&s| s > 0).map(|s| format!("ещё {s} с")),
+        LinkPhase::Reconnecting => Some(left.get().filter(|&s| s > 0).map_or_else(|| "ищу прокси…".into(), |s| format!("ещё {s} с"))),
         _ => None,
     };
     view! { <p class="under"><span>{first}</span><span class="muted" aria-hidden="true">{second}</span></p> }

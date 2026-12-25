@@ -6,6 +6,7 @@ use crate::components::latency_chart::LatencyChart;
 use crate::components::sheet::Sheet;
 use crate::components::switch::Switch;
 use crate::kit::latency::visible_latency;
+use crate::kit::verdict::UNPROTECTED;
 use crate::store::{St, Store};
 use airoute_contract::{LinkPhase, OptionName};
 use leptos::prelude::*;
@@ -56,7 +57,7 @@ pub fn GuardCard() -> impl IntoView {
                 </span>
             </div>
             <Show when=move || !protect.get()>
-                <p class="note">"Защита выключена: при обрыве сайты увидят ваш адрес"</p>
+                <p class="note">"Защита выключена: "{UNPROTECTED}</p>
             </Show>
             <Show when=move || any.get() fallback=|| view! { <p class="quiet">"Обрывов не было"</p> }>
                 <EventList events=recent />

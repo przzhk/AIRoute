@@ -171,6 +171,7 @@ pub fn NowCard(
     let entry = use_entry(id);
     let st = St::get();
     let phase = st.pick(|s| s.link.phase);
+    let protect = st.pick(|s| s.guard.protect);
     let country = use_exit();
     let latency = entry.store.latency;
     let ping = entry.ping();
@@ -180,7 +181,8 @@ pub fn NowCard(
     let place = Memo::new(move |_| match phase.get() {
         LinkPhase::Reconnecting => "Не отвечает".into(),
         LinkPhase::Offline => "Нет интернета".into(),
-        LinkPhase::Blocked => format!("{}: ИИ-сервисы закрыты", country.with(|c| country_name(c))),
+        LinkPhase::Blocked if protect.get() => format!("{}: ИИ-сервисы закрыты", country.with(|c| country_name(c))),
+        LinkPhase::Blocked => format!("{}: закрытая страна", country.with(|c| country_name(c))),
         _ => home.get().map_or_else(|| country.with(|c| country_name(c)), |home| format!("Временно вместо «{home}»")),
     });
     // пока всё работает, число берётся с графика; иначе — из разовой проверки

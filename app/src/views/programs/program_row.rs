@@ -7,6 +7,7 @@ use crate::components::app_icon::AppIcon;
 use crate::components::button::{Button, Size};
 use crate::components::ico::{Ico, Icon};
 use crate::components::info::Info;
+use crate::components::restart_sheet::RestartSheet;
 use crate::components::switch::Switch;
 use crate::ipc::api;
 use crate::kit::disclosure::use_disclosure;
@@ -14,7 +15,7 @@ use crate::kit::format::fmt_bytes;
 use crate::kit::list_traffic::Traffic;
 use crate::kit::routing::{is_installed, is_routed};
 use crate::kit::tools::tool_of;
-use crate::kit::verdict::{exception, Facts, Tone};
+use crate::kit::verdict::{exception, past_proxy, Facts, Tone};
 use crate::store::{Job, St, Store};
 use crate::views::sites::{Addresses, SiteTable};
 use airoute_contract::{AppId, Installable, OptionName, Stage, Tool};
@@ -27,12 +28,12 @@ const APPEARS: Duration = Duration::from_secs(5);
 
 /// Перезапустить открытую программу или запустить закрытую.
 #[component]
-fn Start(id: AppId, running: Memo<bool>) -> impl IntoView {
+fn Start(id: AppId, running: Memo<bool>, name: Memo<String>) -> impl IntoView {
     let store = Store::get();
     let busy = RwSignal::new(false);
-    let start = move |_| {
+    let asking = RwSignal::new(false);
+    let go = move |open: bool| {
         busy.set(true);
-        let open = running.get_untracked();
         spawn_local(async move {
             let done = store.announce(async move { if open { api::restart_app(id).await } else { api::launch_app(id).await } }).await;
             if done {
@@ -42,7 +43,28 @@ fn Start(id: AppId, running: Memo<bool>) -> impl IntoView {
             busy.try_set(false);
         });
     };
-    view! { <Button size=Size::Small busy=busy on:click=start>{move || if running.get() { "Перезапустить" } else { "Запустить" }}</Button> }
+    let start = move |_| if running.get_untracked() { asking.set(true) } else { go(false) };
+    view! {
+        <Button size=Size::Small busy=busy on:click=start>{move || if running.get() { "Перезапустить" } else { "Запустить" }}</Button>
+        <RestartSheet open=asking name=name on_confirm=move |()| go(true) />
+    }
+}
+
+/// Помощник Antigravity не читает прокси Windows: без переменных он ходит напрямую.
+#[component]
+fn Variables(chosen: Memo<bool>) -> impl IntoView {
+    let store = Store::get();
+    let without = St::get().pick(|s| s.on && !s.env_vars);
+    let needed = move || chosen.get() && without.get();
+    view! {
+        <Show when=needed>
+            <p class="why warn">
+                "Помощнику нужны переменные Windows. "
+                <button type="button" class="link" title="Задать HTTP_PROXY и HTTPS_PROXY: весь трафик программ, которые их читают, пойдёт через прокси"
+                    on:click=move |_| store.set_option(OptionName::EnvVars, true)>"Включить"</button>
+            </p>
+        </Show>
+    }
 }
 
 /// Установка видна и в свёрнутой строке: самой программы — без названия, инструмента для терминала — с ним.
@@ -96,7 +118,9 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
     let installed = store.native.installed();
     let here = Memo::new(move |_| dest.with(|d| d.app.as_ref().is_none_or(|a| installed.with(|i| is_installed(a, i)))));
     let frozen = st.pick(move |s| s.guard.frozen.iter().any(|f| f.id == id));
-    let stale = Memo::new(move |_| store.stale.of(id) && running.get());
+    // программа тоже знает, кто открыт со старыми настройками: и по тем переменам, что сделаны не здесь
+    let listed = st.pick(move |s| s.restart.iter().any(|r| r == id.as_str()));
+    let stale = Memo::new(move |_| listed.get() || store.stale.of(id) && running.get());
     // закрыли сами: при следующем запуске программа возьмёт новую настройку
     Effect::new(move |_| {
         if !running.get() {
@@ -130,10 +154,14 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
     let domains = Memo::new(move |_| dest.with(|d| d.domains.clone()));
     let shown = RwSignal::new(open);
     let choose = move |value| {
-        if running.get_untracked() {
-            store.stale.flip(id);
-        }
-        store.set_option(option.clone(), value);
+        let (before, open) = (chosen.get_untracked(), running.get_untracked());
+        let command = api::set_option(option.clone(), value);
+        spawn_local(async move {
+            // пометка только за прошедшей командой: при отказе программа работает по-прежнему
+            if store.run(command).await.is_some() && open {
+                store.stale.switched(id, before, value);
+            }
+        });
     };
 
     let disclosure = use_disclosure(shown.into());
@@ -164,8 +192,9 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
                 <div class="who">
                     <strong title=move || name.get()>{move || name.get()}</strong>
                     {move || why.get().map(|(tone, text)| view! { <p class=why_class(tone)>{text}</p> })}
+                    {(id == AppId::Antigravity).then(|| view! { <Variables chosen=chosen /> })}
                 </div>
-                <Show when=move || stale.get() && !frozen.get()><Start id=id running=running /></Show>
+                <Show when=move || stale.get() && running.get() && !frozen.get()><Start id=id running=running name=name /></Show>
                 <Show when=move || offered.get()><InstallButton target=Installable::App(id) started=Callback::new(move |()| shown.set(true)) /></Show>
                 <span class="amt" title="Трафик с запуска AIRoute">{move || Some(bytes.get()).filter(|b| *b > 0).map(fmt_bytes)}</span>
                 <Switch label=Signal::derive(move || format!("{} через прокси", name.get())) on=chosen on_change=choose />
@@ -178,11 +207,12 @@ pub fn ProgramRow(first: Dest, id: AppId, dests: Memo<Vec<Dest>>, traffic: Memo<
             <Show when=move || mounted.get()>
                 <div class="more" id=body.clone() node_ref=node>
                     <div>
-                        <Show when=move || offered.get() fallback=move || view! { <Part title=state action=move || view! { <Start id=id running=running /> } /> }>
+                        <Show when=move || offered.get() fallback=move || view! { <Part title=state action=move || view! { <Start id=id running=running name=name /> } /> }>
                             <InstallBlock target=Installable::App(id) title=install_title program=name chosen=chosen bare=true />
                         </Show>
                         {tool.map(|tool| view! { <InstallBlock target=Installable::Tool(tool) title=tool.name().to_string() program=name chosen=chosen /> })}
                         {(id == AppId::Antigravity).then(|| view! { <AntigravityIde /> })}
+                        {move || past_proxy(id, chosen.get()).map(|(title, text)| view! { <Part title=title><p>{text}</p></Part> })}
                     </div>
                     <div class="sites-all">
                         <Show when=move || any_hosts.get()><SiteTable hosts=hosts /></Show>
