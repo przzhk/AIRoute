@@ -14,7 +14,9 @@ pub use replies::{Applied, CheckItem, ConnLog, Decision, HostStat, LatencyPoint,
 pub use reputation::{
     exit_address, refused, AiReport, Finding, Gap, NetKind, Network, RepPage, RepSource, Report, Reputation, SourceReport,
 };
-pub use server::{ServerAuth, ServerDone, ServerLogin, ServerPlan, ServerReply, ServerStep, ServerView};
+pub use server::{
+    ServerAuth, ServerDone, ServerLogin, ServerPlan, ServerProgress, ServerReply, ServerStep, ServerView, SERVER_CANCELLED,
+};
 pub use state::{
     AppId, AppOffer, AppView, FrozenView, Group, GuardView, Installable, LinkPhase, LinkView, ProxyView, State, Theme, Tool, ToolView, ToolsView, Way,
     MAX_CHECK_MIN,

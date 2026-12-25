@@ -42,6 +42,8 @@ pub enum ServerReply {
     KeyLocked,
     /// Отпечаток не тот, что запомнен в прошлый раз.
     KeyChanged { fingerprint: String },
+    /// Только для `server_remove`: с сервера убрано, прокси из списка тоже.
+    Removed(Box<Applied>),
 }
 
 /// Что будет сделано на сервере.
@@ -57,6 +59,17 @@ pub struct ServerPlan {
     pub installed: bool,
     /// Что стоит знать до установки, готовыми фразами.
     pub notes: Vec<String>,
+}
+
+/// Ошибка команды, которую прервали кнопкой: окно отличает её от неудачи.
+pub const SERVER_CANCELLED: &str = "Отменено.";
+
+/// Событие "server".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerProgress {
+    pub step: ServerStep,
+    /// Есть только там, где известно, сколько передать: архив прокси.
+    pub percent: Option<u8>,
 }
 
 /// "server": ход настройки.
@@ -119,5 +132,6 @@ mod tests {
         roundtrip([ServerDone::PortClosed { port: 443 }, ServerDone::Slowed], json!([{"kind": "portClosed", "port": 443}, {"kind": "slowed"}]));
         use ServerStep::*;
         roundtrip([Connect, Inspect, Download, Install, Check, Remove], json!(["connect", "inspect", "download", "install", "check", "remove"]));
+        roundtrip(ServerProgress { step: Download, percent: Some(40) }, json!({"step": "download", "percent": 40}));
     }
 }
