@@ -216,8 +216,17 @@ fn failed_start_is_reported_to_the_relay() {
         let sb = SingBox::with_dir(bin, d.path().join("sb"));
         sb.sync(std::slice::from_ref(&e), &r.singbox_ports);
         let t = std::time::Instant::now();
-        let error = tokio::runtime::Runtime::new().unwrap().block_on(r.tunnel("x.test:1")).err().unwrap();
-        assert_eq!(error, "Прокси ещё не запущен (sing-box не стартовал)");
+        let reply = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = ln.local_addr().unwrap().port();
+            tokio::spawn(r.serve(ln));
+            let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            client.write_all(b"CONNECT x.test:1 HTTP/1.1\r\n\r\n").await.unwrap();
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).await.unwrap();
+            reply
+        });
+        assert!(reply.ends_with("Прокси ещё не запущен (sing-box не стартовал)"), "{reply}");
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     }
 }

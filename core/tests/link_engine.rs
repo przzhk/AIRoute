@@ -606,7 +606,7 @@ fn a_proxy_that_refuses_new_connections_is_lost_though_the_kept_one_answers() {
         // пока новых никто не просит, открытое соединение отвечает
         thread::sleep(SECS(1));
         assert_eq!((Config::load().unwrap().active.as_str(), w.phase()), ("p0", LinkPhase::Online));
-        assert!(w.connect("api.anthropic.com:443").1.contains(&code.to_string()));
+        assert!(w.connect("api.anthropic.com:443").1.starts_with("HTTP/1.1 502 "), "{code}");
         eventually("переход на запасной", || Config::load().unwrap().active == "p1");
         w.wait(LinkPhase::Online, SECS(10));
         assert!(w.kinds().contains(&"Lost".to_string()), "{:?}", w.kinds());

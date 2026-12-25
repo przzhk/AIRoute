@@ -31,6 +31,8 @@ pub const GROUPS: &[Group] = &[
         domains: &[
             "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com", "claudemcpcontent.com",
             "claude.site", "claude.app", "clau.de", "claude.new", "claude.dev", "claudepages.dev",
+            // запросы к модели у Claude Desktop через Google Cloud
+            "claude.googleapis.com",
         ],
         blocked: &[
             // рамки, внутри которых claude.ai и claude.com грузят рекламные пиксели: без рамки те не запускаются
@@ -81,6 +83,8 @@ pub const GROUPS: &[Group] = &[
             "aicode-webchannel.googleapis.com",
             "generativelanguage.googleapis.com",
             "aiplatform.googleapis.com",
+            "aiplatform.us.rep.googleapis.com",
+            "aiplatform.eu.rep.googleapis.com",
             "businessaicode.googleapis.com",
             "cloudaicompanion.googleapis.com",
             "alkalimakersuiteapplets.pa.googleapis.com",

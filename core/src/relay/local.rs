@@ -48,6 +48,7 @@ pub(super) async fn respond(client: &mut TcpStream, code: u16, body: &str) -> Re
         403 => "Forbidden",
         404 => "Not Found",
         407 => "Proxy Authentication Required",
+        503 => "Service Unavailable",
         _ => "Bad Gateway",
     };
     let auth = if code == 407 { "Proxy-Authenticate: Basic realm=\"upstream\"\r\n" } else { "" };

@@ -51,7 +51,7 @@ impl Relay {
 
     async fn handle(&self, sock: TcpStream) -> Result<(), String> {
         let mut client = BufReader::new(sock);
-        let head = read_head(&mut client).await?;
+        let Some(head) = read_head(&mut client).await? else { return Ok(()) };
         let mut headers = [httparse::EMPTY_HEADER; 64];
         let mut req = httparse::Request::new(&mut headers);
         req.parse(&head).map_err(|e| format!("плохой запрос: {e}"))?;
@@ -90,7 +90,7 @@ impl Relay {
             }
             Err(e) => {
                 self.logf(format!("CONNECT {target}: {e}"));
-                self.refuse(client.get_mut(), target, e, started).await
+                self.refuse(client.get_mut(), target, e, started, own).await
             }
         }
     }
@@ -102,7 +102,8 @@ impl Relay {
         if self.blocks(&host_port) {
             return self.deny(client.get_mut(), &host_port).await;
         }
-        let guard = (!self.own_probe(req) && self.gated(&host_port)).then(|| self.gate.mark());
+        let own = self.own_probe(req);
+        let guard = (!own && self.gated(&host_port)).then(|| self.gate.mark());
         if guard.is_some() && !self.admit().await {
             return self.hold_back(client.get_mut(), &host_port).await;
         }
@@ -115,7 +116,7 @@ impl Relay {
                 }
                 self.pipe(client, up, request, (&host_port, &via.name), started, guard.map(|mark| (mark, route))).await
             }
-            Err(e) => self.refuse(client.get_mut(), &host_port, e, started).await,
+            Err(e) => self.refuse(client.get_mut(), &host_port, e, started, own).await,
         }
     }
 
@@ -186,17 +187,20 @@ impl Relay {
     }
 
     /// Туннель не открылся: строка в статистику и ответ клиенту.
-    async fn refuse(&self, client: &mut TcpStream, target: &str, e: TunnelError, started: Instant) -> Result<(), String> {
+    async fn refuse(&self, client: &mut TcpStream, target: &str, e: TunnelError, started: Instant, own: bool) -> Result<(), String> {
         let text = e.to_string();
+        // 407 — только своим проверкам: браузер принял бы его за вопрос самого релея и спросил бы логин для 127.0.0.1
+        let code = if own { e.status() } else { 502 };
         self.stats.record(target, "", 0, 0, started.elapsed(), Some(text.clone()));
-        respond(client, e.status(), &text).await
+        reject(client, code, &text).await;
+        Ok(())
     }
 
     /// Досылает прокси `first` и то, что клиент прислал вместе с заголовком, гоняет байты в обе стороны
     /// и записывает итог в статистику.
     async fn pipe(
         &self,
-        client: BufReader<TcpStream>,
+        mut client: BufReader<TcpStream>,
         mut up: Box<dyn Stream>,
         mut first: Vec<u8>,
         // куда и через какой прокси
@@ -205,11 +209,20 @@ impl Relay {
         // для соединения с сервисом ИИ: отметка заслонки и номер прокси
         guard: Option<(u64, u64)>,
     ) -> Result<(), String> {
+        // обычный HTTP: клиенту ещё не отвечено (CONNECT своё «200» уже получил)
+        let plain = !first.is_empty();
         first.extend_from_slice(client.buffer());
         if !first.is_empty() {
-            send(&mut up, &first).await.map_err(|e| e.to_string())?;
+            if let Err(e) = send(&mut up, &first).await {
+                self.stats.record(target, via, 0, 0, started.elapsed(), Some(e.to_string()));
+                if plain {
+                    reject(client.get_mut(), 502, &e.to_string()).await;
+                }
+                return Err(format!("{target}: {e}"));
+            }
         }
-        let open = self.stats.open();
+        let open = self.stats.open(target);
+        open.add(first.len() as u64, 0);
         // ошибка здесь — обычный обрыв со стороны клиента или прокси: не пишется, но трафик считается
         let closed = async {
             match guard {
@@ -223,15 +236,15 @@ impl Relay {
                 self.gate.received(route);
             }
         };
-        let (sent, received, end) = copy_both(&mut client.into_inner(), up, closed, heard).await;
-        drop((open, held));
+        let (sent, received, end) = copy_both(&mut client.into_inner(), up, closed, heard, |up, down| open.add(up, down)).await;
+        drop(held);
         // открытое соединение оборвалось со стороны прокси — повод проверить связь сразу
         match end {
             End::Broken => self.gate.report(Report::Failure),
             End::ByProxy if guard.is_some() => self.gate.ended_by_proxy(),
             _ => {}
         }
-        self.stats.record(target, via, first.len() as u64 + sent, received, started.elapsed(), None);
+        open.close(target, via, first.len() as u64 + sent, received, started.elapsed());
         Ok(())
     }
 }
@@ -270,22 +283,24 @@ fn forward_request(req: &httparse::Request<'_, '_>, target: &str) -> Result<(Str
 }
 
 /// Заголовок запроса до пустой строки. Всё, что пришло следом, остаётся в буфере `r`.
-async fn read_head<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Result<Vec<u8>, String> {
+/// None — клиент не прислал ни байта: браузеры открывают соединения впрок, и это не событие для журнала.
+async fn read_head<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Result<Option<Vec<u8>>, String> {
     let mut head = Vec::with_capacity(1024);
     loop {
         // ограничено само чтение, а не только проверка после него: строка без конца не должна копиться в памяти;
         // +2 — на закрывающую пустую строку после заголовка ровно в предел
         let room = (HEAD_LIMIT + 2 - head.len()) as u64;
         let mut limited = (&mut *r).take(room);
-        let n = tokio::time::timeout(Duration::from_secs(30), limited.read_until(b'\n', &mut head))
-            .await
-            .map_err(|_| "клиент молчит".to_string())?
-            .map_err(|e| e.to_string())?;
+        let read = tokio::time::timeout(Duration::from_secs(30), limited.read_until(b'\n', &mut head)).await;
+        if head.is_empty() {
+            return Ok(None);
+        }
+        let n = read.map_err(|_| "клиент молчит".to_string())?.map_err(|e| e.to_string())?;
         if n == 0 {
             return Err("соединение закрыто".into());
         }
         if head.ends_with(b"\r\n\r\n") || head.ends_with(b"\n\n") {
-            return Ok(head);
+            return Ok(Some(head));
         }
         if head.len() > HEAD_LIMIT {
             return Err("слишком длинный заголовок".into());
@@ -307,8 +322,8 @@ mod tests {
         }
     }
 
-    async fn head_of(input: &[u8]) -> Result<usize, String> {
-        read_head(&mut BufReader::new(input)).await.map(|h| h.len())
+    async fn head_of(input: &[u8]) -> Result<Option<usize>, String> {
+        read_head(&mut BufReader::new(input)).await.map(|h| h.map(|h| h.len()))
     }
 
     #[tokio::test]
@@ -320,10 +335,11 @@ mod tests {
             v.extend_from_slice(b"\r\n");
             v
         };
-        assert_eq!(head_of(&fill(HEAD_LIMIT)).await, Ok(HEAD_LIMIT + 2));
+        assert_eq!(head_of(&fill(HEAD_LIMIT)).await, Ok(Some(HEAD_LIMIT + 2)));
         assert_eq!(head_of(&fill(HEAD_LIMIT + 1)).await, Err("слишком длинный заголовок".into()));
         assert_eq!(head_of(&vec![b'a'; 3 * HEAD_LIMIT]).await, Err("слишком длинный заголовок".into()));
         assert_eq!(head_of(b"GET / HTTP/1.1\r\n").await, Err("соединение закрыто".into()));
-        assert_eq!(head_of(b"a\n\nrest").await, Ok(3));
+        assert_eq!(head_of(b"a\n\nrest").await, Ok(Some(3)));
+        assert_eq!(head_of(b"").await, Ok(None));
     }
 }

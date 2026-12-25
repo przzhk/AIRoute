@@ -6,7 +6,7 @@ use airoute_contract::{ConnLog, HostStat, Stats};
 use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Сколько последних соединений помнит журнал: столько показывает окно.
@@ -19,7 +19,7 @@ fn row_now(target: &str) -> ConnLog {
 
 #[derive(Default)]
 pub struct Counters {
-    hosts: Mutex<HashMap<String, HostStat>>,
+    hosts: Mutex<HashMap<String, Arc<Site>>>,
     log: Mutex<VecDeque<ConnLog>>,
     pub active: AtomicU64,
     pub total_up: AtomicU64,
@@ -27,11 +27,38 @@ pub struct Counters {
     revision: AtomicU64,
 }
 
-pub struct OpenGuard<'a>(&'a Counters);
+/// Числа по одному сайту. Атомики: открытое соединение досчитывает байты без замка на каждую порцию.
+#[derive(Default)]
+struct Site {
+    up: AtomicU64,
+    down: AtomicU64,
+    conns: AtomicU64,
+    errors: AtomicU64,
+}
+
+/// Открытое соединение: считает его трафик, пока оно живо.
+pub struct OpenGuard<'a> {
+    counters: &'a Counters,
+    site: Arc<Site>,
+}
+
+impl OpenGuard<'_> {
+    pub fn add(&self, up: u64, down: u64) {
+        self.counters.add(&self.site, up, down);
+    }
+
+    /// Соединение закрылось: строка в журнал. `up` и `down` — за всё соединение, они уже посчитаны через `add`.
+    pub fn close(self, target: &str, via: &str, up: u64, down: u64, dur: Duration) {
+        let counters = self.counters;
+        drop(self);
+        counters.journal(target, via, up, down, dur, None);
+    }
+}
+
 impl Drop for OpenGuard<'_> {
     fn drop(&mut self) {
-        self.0.active.fetch_sub(1, Ordering::Relaxed);
-        self.0.changed();
+        self.counters.active.fetch_sub(1, Ordering::Relaxed);
+        self.counters.changed();
     }
 }
 
@@ -74,16 +101,37 @@ impl Counters {
         self.revision.fetch_add(1, Ordering::Release);
     }
 
-    pub fn open(&self) -> OpenGuard<'_> {
+    pub fn open(&self, target: &str) -> OpenGuard<'_> {
+        let site = self.site(target);
+        site.conns.fetch_add(1, Ordering::Relaxed);
         self.active.fetch_add(1, Ordering::Relaxed);
         self.changed();
-        OpenGuard(self)
+        OpenGuard { counters: self, site }
     }
 
+    /// Соединение, о котором всё известно сразу: в основном не открывшееся.
     pub fn record(&self, target: &str, via: &str, up: u64, down: u64, dur: Duration, error: Option<String>) {
+        let site = self.site(target);
+        site.conns.fetch_add(1, Ordering::Relaxed);
+        site.errors.fetch_add(u64::from(error.is_some()), Ordering::Relaxed);
+        self.add(&site, up, down);
+        self.journal(target, via, up, down, dur, error);
+    }
+
+    fn site(&self, target: &str) -> Arc<Site> {
+        let name = site_of(target);
+        lock(&self.hosts).entry(name).or_default().clone()
+    }
+
+    fn add(&self, site: &Site, up: u64, down: u64) {
+        site.up.fetch_add(up, Ordering::Relaxed);
+        site.down.fetch_add(down, Ordering::Relaxed);
         self.total_up.fetch_add(up, Ordering::Relaxed);
         self.total_down.fetch_add(down, Ordering::Relaxed);
-        self.count_site(site_of(target), up, down, error.is_some());
+        self.changed();
+    }
+
+    fn journal(&self, target: &str, via: &str, up: u64, down: u64, dur: Duration, error: Option<String>) {
         // строка собирается до блокировки: под ней только вставка
         let row = ConnLog { via: via.to_string(), up, down, ms: dur.as_millis() as u64, error, ..row_now(target) };
         self.add_row(&mut lock(&self.log), row);
@@ -104,17 +152,10 @@ impl Counters {
         self.changed();
     }
 
-    fn count_site(&self, site: String, up: u64, down: u64, failed: bool) {
-        let mut hosts = lock(&self.hosts);
-        let e = hosts.entry(site.clone()).or_insert_with(|| HostStat { host: site, ..Default::default() });
-        e.up += up;
-        e.down += down;
-        e.conns += 1;
-        e.errors += u64::from(failed);
-    }
-
     pub fn snapshot(&self) -> Stats {
-        let mut hosts: Vec<HostStat> = lock(&self.hosts).values().cloned().collect();
+        let read = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        let row = |(host, s): (&String, &Arc<Site>)| HostStat { host: host.clone(), up: read(&s.up), down: read(&s.down), conns: read(&s.conns), errors: read(&s.errors) };
+        let mut hosts: Vec<HostStat> = lock(&self.hosts).iter().map(row).collect();
         hosts.sort_by_key(|h| Reverse(h.up + h.down));
         Stats {
             active: self.active.load(Ordering::Relaxed),
@@ -126,7 +167,14 @@ impl Counters {
     }
 
     pub fn reset(&self) {
-        lock(&self.hosts).clear();
+        // строки открытых соединений остаются: они досчитывают в них дальше
+        lock(&self.hosts).retain(|_, site| {
+            let open = Arc::strong_count(site) as u64 - 1;
+            for (n, value) in [(&site.up, 0), (&site.down, 0), (&site.errors, 0), (&site.conns, open)] {
+                n.store(value, Ordering::Relaxed);
+            }
+            open > 0
+        });
         lock(&self.log).clear();
         self.total_up.store(0, Ordering::Relaxed);
         self.total_down.store(0, Ordering::Relaxed);
