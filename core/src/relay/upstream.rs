@@ -5,7 +5,7 @@ use crate::lock;
 use crate::proxy::{Kind, Proxy};
 use std::collections::HashMap;
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -124,38 +124,71 @@ pub(crate) async fn tls(stream: Box<dyn Stream>, host: &str) -> Result<Box<dyn S
     Ok(Box::new(tls.map_err(|e| e.to_string())?))
 }
 
-tokio::task_local! {
-    /// Проба связи: отказ в соединении нужен сразу.
-    static PROBE: ();
+/// Кому отказ в соединении нужен раньше, чем о нём скажет Windows: та после отказа (порт закрыт) пробует ещё две секунды.
+#[derive(Clone)]
+enum Hurry {
+    /// Проба связи: ждать этого ей нельзя, отказ и есть ответ.
+    Probe,
+    /// Соединение программы: связь узнаёт об отказе сразу, а само оно дожидается обычных повторов.
+    Tell(Arc<dyn Fn() + Send + Sync>),
 }
 
-/// Туннель для пробы связи. Windows после отказа (порт закрыт) пробует ещё две секунды и только потом говорит о нём;
-/// пробе этого ждать нельзя.
+tokio::task_local! {
+    static HURRY: Hurry;
+}
+
+/// Туннель для пробы связи.
 pub(crate) async fn probe_tunnel(p: &Proxy, singbox_ports: &Mutex<HashMap<String, u16>>, id: &str, target: &str, timeout: Duration) -> Result<Box<dyn Stream>, TunnelError> {
-    PROBE.scope((), open(p, singbox_ports, id, target, timeout)).await
+    HURRY.scope(Hurry::Probe, open(p, singbox_ports, id, target, timeout)).await
 }
 
 /// Соединение, отказ в котором виден сразу: для пустого соединения связи с прокси.
 pub(crate) async fn probe_connect(host: &str, port: u16) -> std::io::Result<TcpStream> {
-    PROBE.scope((), connect(host, port)).await
+    HURRY.scope(Hurry::Probe, connect(host, port)).await
+}
+
+/// Выполняет `opening`; если прокси отказал в соединении, `refused` зовётся тут же, не дожидаясь повторов.
+pub(crate) async fn telling<T>(refused: Arc<dyn Fn() + Send + Sync>, opening: impl std::future::Future<Output = T>) -> T {
+    HURRY.scope(Hurry::Tell(refused), opening).await
 }
 
 async fn connect(host: &str, port: u16) -> std::io::Result<TcpStream> {
-    if PROBE.try_with(|_| ()).is_ok() {
-        for addr in tokio::net::lookup_host((host, port)).await? {
-            let socket = if addr.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
-            if !refuse_at_once(&socket) {
-                break;
-            }
-            match socket.connect(addr).await {
-                Ok(stream) => return Ok(stream),
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Err(e),
-                // потерялся пакет или этот адрес недоступен: обычным путём, с повторами
-                Err(_) => {}
-            }
+    if let Ok(hurry) = HURRY.try_with(Hurry::clone) {
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+        match (connect_once(&addrs).await, hurry) {
+            (Once::Open(stream), _) => return Ok(stream),
+            (Once::Refused(e), Hurry::Probe) => return Err(e),
+            (Once::Refused(_), Hurry::Tell(refused)) => refused(),
+            (Once::Unclear, _) => {}
         }
     }
     TcpStream::connect((host, port)).await
+}
+
+enum Once {
+    Open(TcpStream),
+    /// Отказали все адреса.
+    Refused(std::io::Error),
+    /// Потерялся пакет, адрес недоступен или Windows не умеет не повторять: нужен обычный путь, с повторами.
+    Unclear,
+}
+
+/// По одной попытке на каждый адрес, без повторов.
+async fn connect_once(addrs: &[SocketAddr]) -> Once {
+    let mut refused = None;
+    let mut unclear = false;
+    for &addr in addrs {
+        let Ok(socket) = (if addr.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }) else { return Once::Unclear };
+        if !refuse_at_once(&socket) {
+            return Once::Unclear;
+        }
+        match socket.connect(addr).await {
+            Ok(stream) => return Once::Open(stream),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => refused = Some(e),
+            Err(_) => unclear = true,
+        }
+    }
+    refused.filter(|_| !unclear).map_or(Once::Unclear, Once::Refused)
 }
 
 /// Просит Windows не повторять попытку соединиться. false — не умеет.
@@ -321,4 +354,45 @@ async fn socks5_reply(s: &mut TcpStream) -> Result<(), TunnelError> {
     // адрес и порт
     s.read_exact(&mut vec![0u8; address + 2]).await.map_err(io_text)?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    fn closed() -> SocketAddr {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    }
+
+    /// Было: связь узнавала об отказе через две секунды, когда Windows заканчивала повторы.
+    #[tokio::test]
+    async fn a_refusal_is_told_at_once_and_the_program_still_gets_the_retries() {
+        let addr = closed();
+        let (started, told) = (Instant::now(), Arc::new(AtomicU64::new(0)));
+        let hear = {
+            let told = told.clone();
+            Arc::new(move || told.store(1 + started.elapsed().as_millis() as u64, Ordering::SeqCst))
+        };
+        // порт откроется, пока Windows повторяет попытки
+        let opens = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+            listener.accept().await.map(drop)
+        });
+        telling(hear, connect("127.0.0.1", addr.port())).await.unwrap();
+        opens.await.unwrap().unwrap();
+        let told = told.load(Ordering::SeqCst);
+        assert!((1..250).contains(&told), "отказ услышан через {told} мс");
+    }
+
+    /// Было: хватало отказа первого адреса. localhost — это ::1 и 127.0.0.1, а прокси на этом компьютере слушает обычно один.
+    #[tokio::test]
+    async fn one_refusing_address_of_two_is_not_a_refusal() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open = listener.local_addr().unwrap();
+        assert!(matches!(connect_once(&[closed(), open]).await, Once::Open(_)));
+        assert!(matches!(connect_once(&[closed(), closed()]).await, Once::Refused(_)));
+    }
 }

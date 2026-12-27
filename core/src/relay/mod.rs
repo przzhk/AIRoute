@@ -95,7 +95,12 @@ impl Relay {
         if e.proxy.via_singbox() {
             self.singbox_started(&e.id).await;
         }
-        match upstream::open(&e.proxy, &self.singbox_ports, &e.id, target, PRIMARY_WAIT.saturating_sub(started.elapsed())).await {
+        let refused = {
+            let gate = self.gate.clone();
+            Arc::new(move || gate.report(Report::Failure))
+        };
+        let opening = upstream::open(&e.proxy, &self.singbox_ports, &e.id, target, PRIMARY_WAIT.saturating_sub(started.elapsed()));
+        match upstream::telling(refused, opening).await {
             Ok(s) => Ok((s, e.clone())),
             Err(err) => {
                 self.gate.report(Report::Failure);
