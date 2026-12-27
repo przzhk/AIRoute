@@ -956,6 +956,21 @@ fn an_answer_asked_before_the_alarm_does_not_lift_it() {
     assert_eq!(r.m.phase(), LinkPhase::Blocked);
 }
 
+/// Опоздавший взгляд проверяется пробой, а сам повторяется скоро, не дожидаясь расписания.
+#[test]
+fn a_late_glance_is_checked_and_soon_repeated() {
+    let looks = |seen: Seen| {
+        let mut r = Run::online(setup());
+        assert!(matches!(r.glance(seen)[..], [Do::Live { hunt: None, .. }]));
+        r.alive(Ok(()));
+        r.now += Timing::default().confirm;
+        assert_eq!(r.m.phase(), LinkPhase::Online);
+        r.feed(Input::Tick { activity: Activity::Running, heard: None }).iter().any(|d| matches!(d, Do::Glance { .. }))
+    };
+    assert!(looks(Seen::Late));
+    assert!(!looks(Seen::Refused));
+}
+
 /// Прокси держит старые соединения, а новым отказывает.
 #[test]
 fn refused_new_connections_are_checked_at_once() {

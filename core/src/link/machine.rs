@@ -147,6 +147,8 @@ pub enum Seen {
     Nothing,
     /// Новый туннель не открылся.
     Refused,
+    /// Ответ не успел за срок: отказ это или канал забит, покажет следующий взгляд.
+    Late,
 }
 
 /// Пользуются ли сейчас сервисами ИИ.
@@ -856,6 +858,10 @@ impl Machine {
             Seen::Exit { country, ip } => (country, ip),
             Seen::Nothing => return self.unseen = self.unseen.max(self.unseen.saturating_add(1).min(2)),
             Seen::Refused => return self.live(now, out),
+            Seen::Late => {
+                self.next_glance = now + self.timing.confirm;
+                return self.live(now, out);
+            }
         };
         if self.blind() || self.rotating {
             return;

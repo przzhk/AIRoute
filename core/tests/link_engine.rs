@@ -51,6 +51,8 @@ struct Seen {
     no_ip: AtomicBool,
     /// Чем отказывать новым туннелям (407, 502), не трогая открытых; 0 — не отказывать.
     refuse_new: AtomicUsize,
+    /// Сколько мс молчать, прежде чем открыть новый туннель.
+    queue_new: AtomicUsize,
 }
 
 struct Proxy {
@@ -157,6 +159,7 @@ async fn connection(mut socket: tokio::net::TcpStream, mode: tokio::sync::watch:
         let asked = first_head(&mut socket, &seen).await?;
         let pause = Duration::from_millis(ROUND_TRIP.load(Ordering::SeqCst) as u64);
         tokio::time::sleep(pause * 2).await;
+        tokio::time::sleep(Duration::from_millis(seen.queue_new.load(Ordering::SeqCst) as u64)).await;
         let target = asked.split_whitespace().nth(1)?.to_string();
         seen.asked.lock().unwrap().push(target.clone());
         let now = *mode.borrow();
@@ -628,6 +631,18 @@ fn new_connections_are_tried_now_and_then_even_if_nobody_asks() {
     assert_eq!((w.phase(), w.kinds().len()), (LinkPhase::Online, 0));
     main.seen.refuse_new.store(407, Ordering::SeqCst);
     eventually("переход на запасной", || Config::load().unwrap().active == "p1");
+}
+
+/// Прокси принимает новые соединения и молчит, а открытое отвечает: одного опоздания мало, двух подряд хватает.
+#[test]
+fn a_proxy_that_is_silent_to_new_connections_is_lost_though_the_kept_one_answers() {
+    let _home = home();
+    let proxy = Proxy::start(Mode::Up("DE"));
+    let w = start(&[&proxy], Timing { glance_running: 500, ..no_country_schedule() });
+    w.wait(LinkPhase::Online, SECS(10));
+    eventually("удар по открытому соединению", || proxy.seen.beats.load(Ordering::SeqCst) > 2);
+    proxy.seen.queue_new.store(60_000, Ordering::SeqCst);
+    w.wait(LinkPhase::Reconnecting, SECS(20));
 }
 
 #[test]

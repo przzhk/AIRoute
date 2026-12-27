@@ -8,7 +8,7 @@ use crate::config::{Config, ProxyEntry};
 use crate::relay::{identity, probe_connect, Gate, Report, TRAFFIC};
 use crate::singbox::Ports;
 use crate::{lock, platform};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -220,14 +220,28 @@ impl Hands {
 struct Delays {
     beat: Rhythm,
     open: Rhythm,
+    /// Последний замер пути туда и обратно, мс.
+    last: u64,
 }
 
 impl Delays {
+    fn beat(&mut self, ms: u64) {
+        self.beat.note(ms);
+        self.last = ms;
+    }
+
+    /// Новому туннелю с ответом нужны два пути.
+    fn opened(&mut self, ms: u64) {
+        self.open.note(ms);
+        self.last = ms / 2;
+    }
+
     /// Сколько ждать ответа. Обычный — один путь туда и обратно по открытому соединению, а новому туннелю второй пробы
     /// нужно два-три.
     fn limit(&self) -> Duration {
         let usual = if self.beat.usual() > 0 { self.beat.usual() } else { self.open.usual() / 2 };
-        Duration::from_millis((usual * 6).clamp(LIVE_TIMEOUT, LIVE_TIMEOUT_MAX))
+        // канал забивается внезапно, а обычная задержка догоняет замеры медленно
+        Duration::from_millis((usual.max(self.last) * 6).clamp(LIVE_TIMEOUT, LIVE_TIMEOUT_MAX))
     }
 
     fn patience(&self, hunt: Option<Hunt>) -> Patience {
@@ -258,6 +272,8 @@ struct Core {
     queue: Mutex<Option<UnboundedReceiver<Do>>>,
     kept: Kept,
     delays: Mutex<Delays>,
+    /// Прошлый взгляд опоздал.
+    late: AtomicBool,
     /// Туннель, которым нашёлся оживший прокси, и когда он открыт: по нему сразу спросят о стране.
     ready: Mutex<Option<(u64, Ready)>>,
     /// Настройки читаются и применяются по очереди: иначе прежние могли бы лечь поверх новых.
@@ -314,6 +330,7 @@ impl Link {
             queue: Mutex::new(Some(queue)),
             kept: Kept::default(),
             delays: Default::default(),
+            late: Default::default(),
             ready: Default::default(),
             refreshing: Default::default(),
             turn: AtomicUsize::new(0),
@@ -365,6 +382,7 @@ impl Link {
                 // адрес выхода и задержки — прежнего прокси
                 state.ip.clear();
                 *lock(&self.core.delays) = Delays::default();
+                self.core.late.store(false, Ordering::Relaxed);
             }
             state.snapshot = snapshot;
         }
@@ -698,14 +716,14 @@ impl Link {
         let mut delays = lock(&core.delays);
         let ms = match result {
             Ok(Reply::Beat(ms)) => {
-                delays.beat.note(ms);
+                delays.beat(ms);
                 ms
             }
             Ok(Reply::Opened(ms, ready)) => {
                 if hunting {
                     *lock(&core.ready) = ready.map(|r| (core.gate.now().saturating_sub(ms), r));
                 } else {
-                    delays.open.note(ms);
+                    delays.opened(ms);
                 }
                 ms
             }
@@ -743,10 +761,15 @@ impl Link {
             Do::Glance { epoch } => {
                 let limit = lock(&self.core.delays).limit();
                 // куда прокси не пускает, туда и не смотреть
-                let seen = match self.core.kept.dear(&active.proxy) {
+                let mut seen = match self.core.kept.dear(&active.proxy) {
                     Dear::Always => Seen::Nothing,
                     _ => glance(&way(active), &self.core.targets.glance, limit).await,
                 };
+                // одно опоздание проверит открытое соединение, а второе подряд — это уже отказ новым
+                if self.core.late.swap(seen == Seen::Late, Ordering::Relaxed) && seen == Seen::Late {
+                    self.core.late.store(false, Ordering::Relaxed);
+                    seen = Seen::Refused;
+                }
                 if seen == Seen::Refused {
                     // открытое соединение отказа новым не увидит: проба пойдёт по новому
                     self.core.kept.forget();
@@ -848,5 +871,25 @@ mod tests {
         let after = snapshot_of(&changed, None).setup.proxy;
         assert_ne!(after, s.setup.proxy);
         assert!(!after.contains("secret"), "{after}");
+    }
+
+    /// Было: срок считался по обычной задержке. На внезапно забитом канале новый туннель с ответом (два пути) и вторая
+    /// проба (сомнение и ещё путь) в него не укладывались, и живой прокси объявлялся пропавшим.
+    #[test]
+    fn the_wait_follows_a_path_that_suddenly_became_slow() {
+        let mut d = Delays::default();
+        (0..50).for_each(|_| d.beat(80));
+        assert_eq!(d.limit(), Duration::from_millis(LIVE_TIMEOUT));
+        d.beat(1_600);
+        let patience = d.patience(None);
+        let trip = Duration::from_millis(1_600);
+        assert!(patience.limit > trip * 2 && patience.limit > patience.late_open + trip * 2, "{patience:?}");
+        d.beat(80);
+        assert_eq!(d.limit(), Duration::from_millis(LIVE_TIMEOUT), "канал освободился — срок прежний");
+        // то же по новому туннелю, когда открытого соединения нет
+        let mut d = Delays::default();
+        (0..50).for_each(|_| d.opened(160));
+        d.opened(3_200);
+        assert!(d.limit() > trip * 2, "{:?}", d.limit());
     }
 }

@@ -457,7 +457,7 @@ pub async fn glance(way: &Way, source: &Source, timeout: Duration) -> Seen {
             None => Seen::Nothing,
         }
     };
-    tokio::time::timeout(timeout, asked).await.unwrap_or(Seen::Refused)
+    tokio::time::timeout(timeout, asked).await.unwrap_or(Seen::Late)
 }
 
 async fn head_of(stream: &mut Box<dyn Stream>, request: &str) -> Result<String, String> {
