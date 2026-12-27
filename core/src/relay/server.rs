@@ -79,10 +79,9 @@ impl Relay {
             return self.hold_back(client.get_mut(), target).await;
         }
         let started = Instant::now();
-        let route = self.gate.route();
         match self.dial_proven(target, guard.is_some()).await {
             Ok(None) => self.hold_back(client.get_mut(), target).await,
-            Ok(Some((up, via))) => {
+            Ok(Some((up, via, route))) => {
                 if !self.still_open(guard).await {
                     return self.hold_back(client.get_mut(), target).await;
                 }
@@ -108,10 +107,9 @@ impl Relay {
         if guard.is_some() && !self.admit().await {
             return self.hold_back(client.get_mut(), &host_port).await;
         }
-        let route = self.gate.route();
         match self.dial_proven(&host_port, guard.is_some()).await {
             Ok(None) => self.hold_back(client.get_mut(), &host_port).await,
-            Ok(Some((up, via))) => {
+            Ok(Some((up, via, route))) => {
                 if !self.still_open(guard).await {
                     return self.hold_back(client.get_mut(), &host_port).await;
                 }
@@ -123,10 +121,11 @@ impl Relay {
 
     /// Туннель; для сервиса ИИ — вместе с ответом о стране выхода. Спрашивается одновременно, но пока ответа нет, от
     /// клиента в туннель не уходит ни байта. None — страна не подтверждена. Если за это время выбрали другой прокси,
-    /// туннель открывается заново, уже через него.
-    async fn dial_proven(&self, target: &str, ai: bool) -> Result<Option<(Box<dyn Stream>, ProxyEntry)>, TunnelError> {
+    /// туннель открывается заново, уже через него. Вместе с туннелем — номер, под которым прокси знает заслонка.
+    async fn dial_proven(&self, target: &str, ai: bool) -> Result<Option<(Box<dyn Stream>, ProxyEntry, u64)>, TunnelError> {
         if !ai {
-            return self.dial(target).await.map(Some);
+            let route = self.gate.route();
+            return self.dial(target).await.map(|(up, via)| Some((up, via, route)));
         }
         loop {
             let route = self.gate.route();
@@ -139,17 +138,22 @@ impl Relay {
                 self.opened(&dialed.1, route, started);
                 Ok(dialed)
             };
-            let proof = async { self.gate.proven(of).await.then_some(()).ok_or(None) };
-            let mut got = tokio::try_join!(dialing, proof).map(|(dialed, ())| dialed);
-            // туннель открывался долго: ответ о стране успел устареть
-            if got.is_ok() && started.elapsed() > SLOW_DIAL && !self.gate.proven(of).await {
-                got = Err(None);
-            }
-            if self.active().is_ok_and(|now| identity(&now) != of) {
+            let proof = async { self.gate.proven(of).await.then(Instant::now).ok_or(None) };
+            let got = tokio::try_join!(dialing, proof);
+            let moved = || self.active().is_ok_and(|now| identity(&now) != of);
+            if moved() {
                 continue;
             }
+            // туннель открывался долго: ответ о стране успел устареть
+            let aged = got.as_ref().is_ok_and(|(_, proven)| proven.elapsed() > SLOW_DIAL);
+            if aged && !self.gate.proven(of).await {
+                if moved() {
+                    continue;
+                }
+                return Ok(None);
+            }
             return match got {
-                Ok(dialed) => Ok(Some(dialed)),
+                Ok(((up, via), _)) => Ok(Some((up, via, route))),
                 Err(None) => Ok(None),
                 Err(Some(e)) => Err(e),
             };

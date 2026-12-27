@@ -514,6 +514,8 @@ pub fn stop_codex_daemon() {
     let Some(exe) = tools::find(Tool::CodexCli, &tools::Places::system()) else { return };
     let mut command = std::process::Command::new(exe);
     command.args(["app-server", "daemon", "stop"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // служба своя у каждой папки настроек, а унаследованной CODEX_HOME у AIRoute нет
+    command.env("CODEX_HOME", codex_home());
     platform::hide_console(&mut command);
     if let Ok(mut child) = command.spawn() {
         std::thread::spawn(move || child.wait());

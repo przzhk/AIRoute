@@ -2,6 +2,7 @@
 //! Подписки на события оформляются один раз и не снимаются: окно либо живёт, либо убрано из памяти целиком.
 
 mod app_state;
+mod attempt;
 mod checks;
 mod clock;
 mod countries;
@@ -17,6 +18,7 @@ mod toasts;
 mod update;
 
 pub use app_state::{AppState, St};
+pub use attempt::Attempt;
 pub use checks::Checks;
 pub use clock::Clock;
 pub use countries::Countries;
@@ -58,6 +60,7 @@ pub struct Store {
     pub pings: Pings,
     pub reputation: Reputations,
     pub stale: Stale,
+    pub attempt: Attempt,
     pub server: ServerSetup,
     pub speed: Speed,
 }
@@ -79,6 +82,7 @@ impl Store {
             pings,
             reputation: Reputations::new(toasts),
             stale: Stale::new(),
+            attempt: Attempt::new(),
             server: ServerSetup::new(app, toasts, pings),
             speed: Speed::new(toasts),
         };

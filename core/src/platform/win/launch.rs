@@ -32,10 +32,11 @@ pub fn open_path(p: &Path) {
     let _ = Command::new("explorer.exe").arg(p).spawn();
 }
 
-/// Переменные прокси для запускаемой программы — как в реестре сейчас. У самой AIRoute они с её запуска: тогда
-/// их могло ещё не быть (она пишет их позже), а убранные с тех пор остались.
+/// Переменные прокси и папки настроек для запускаемой программы — как в реестре сейчас. У самой AIRoute они с её запуска:
+/// тогда их могло ещё не быть (она пишет их позже), а убранные с тех пор остались. Папок у неё нет совсем
+/// (`forget_inherited_folders`), а без них Claude Code и Codex внутри программы читали бы чужие настройки, без прокси.
 fn proxy_env(command: &mut Command, user: impl Fn(&str) -> Result<Option<String>, String>, machine: impl Fn(&str) -> Option<String>) {
-    for name in ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"] {
+    for name in ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
         // реестр не прочитался — оставляем как есть
         let Ok(own) = user(name) else { continue };
         // без своей у программы, открытой из Windows, была бы общая переменная компьютера
@@ -236,16 +237,17 @@ mod tests {
         let mut command = Command::new("x.exe");
         let user = |name: &str| match name {
             "HTTPS_PROXY" => Ok(Some("http://127.0.0.1:1".to_string())),
+            "CODEX_HOME" => Ok(Some(r"D:\codex".to_string())),
             _ => Ok(None),
         };
-        proxy_env(&mut command, user, |name| (name != "HTTP_PROXY").then(|| "общая".to_string()));
-        let want = [("HTTPS_PROXY", Some("http://127.0.0.1:1")), ("HTTP_PROXY", None), ("NO_PROXY", Some("общая"))];
+        proxy_env(&mut command, user, |name| (name == "NO_PROXY").then(|| "общая".to_string()));
+        let want = [("HTTPS_PROXY", Some("http://127.0.0.1:1")), ("HTTP_PROXY", None), ("NO_PROXY", Some("общая")), ("CLAUDE_CONFIG_DIR", None), ("CODEX_HOME", Some(r"D:\codex"))];
         assert_eq!(envs(&command), want.map(|(k, v)| (k.to_string(), v.map(str::to_string))).into());
         let mut unread = Command::new("x.exe");
         proxy_env(&mut unread, |_| Err("реестр не читается".into()), |_| None);
         assert!(envs(&unread).is_empty());
-        // настоящий запуск задаёт все три: значение или удаление
-        assert_eq!(envs(&detached(Path::new("x.exe"))).len(), 3);
+        // настоящий запуск задаёт все: значение или удаление
+        assert_eq!(envs(&detached(Path::new("x.exe"))).len(), 5);
     }
 
     /// Только чтение: печатает пункты «Пуска» и выбранные для известных программ, ничего не запуская.

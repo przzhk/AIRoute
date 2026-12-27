@@ -32,14 +32,16 @@ impl Stale {
     /// Программу перезапустили или закрыли — пометка больше не нужна, на какой бы странице ни был человек.
     pub(super) fn watch(self, app: AppState) {
         let seen = app.pick(|s| s.map(running).unwrap_or_default());
-        let listed = app.pick(|s| s.map(|s| s.stale.clone()).unwrap_or_default());
-        Effect::new(move |before: Option<Vec<AppId>>| {
-            let (running, now, before) = (seen.get(), listed.get(), before.unwrap_or_default());
+        let listed = app.pick(|s| s.map(|s| (s.stale.clone(), s.env_vars)).unwrap_or_default());
+        Effect::new(move |last: Option<(Vec<AppId>, bool)>| {
+            let (running, (now, vars), last) = (seen.get(), listed.get(), last.unwrap_or_default());
+            // переменные выключили — список опустел сам, без перезапуска
+            let before = if last.1 == vars { last.0 } else { vec![] };
             let gone = |id: &AppId| restarted(*id, &before, &now, &running);
             if self.0.with_untracked(|all| all.keys().any(gone)) {
                 self.0.update(|all| all.retain(|id, _| !gone(id)));
             }
-            now.clone()
+            (now.clone(), vars)
         });
     }
 }
