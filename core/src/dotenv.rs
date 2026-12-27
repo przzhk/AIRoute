@@ -5,9 +5,7 @@
 //! Строки разбираются так же, как в dotenvy 0.15, которым файл читает Codex: иначе текст внутри многострочного
 //! значения в кавычках сошёл бы за присвоение, а дописанное в конец могло бы в такое значение попасть.
 
-use crate::owned::Store;
-use crate::platform;
-use std::io::Write;
+use crate::owned::{write_foreign, Store};
 use std::path::PathBuf;
 
 const MARK: &str = " # AIRoute";
@@ -222,20 +220,6 @@ impl DotenvStore {
         }
     }
 
-    /// Атомарно и с прежними правами доступа. Папку не создаёт: без .codex Codex на компьютере нет.
-    fn write(&self, body: &str) -> Result<(), String> {
-        // ссылку на файл (dotfiles) не подменяем обычным файлом
-        let path = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
-        let tmp = path.with_extension(format!("airoute{}", std::process::id()));
-        let written = std::fs::File::create(&tmp).and_then(|mut f| {
-            f.write_all(body.as_bytes())?;
-            f.sync_all()
-        });
-        written.and_then(|()| platform::replace_file(&tmp, &path)).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("не удалось записать {}: {e}", self.path.display())
-        })
-    }
 }
 
 /// Похоже на значение, которое ставит AIRoute: адрес релея без пароля или список исключений.
@@ -279,7 +263,8 @@ impl Store for DotenvStore {
         } else if old.as_ref() == Some(&text) {
             Ok(())
         } else {
-            self.write(&text)
+            // папку не создаёт: без .codex Codex на компьютере нет
+            write_foreign(&self.path, text.as_bytes())
         }
     }
 

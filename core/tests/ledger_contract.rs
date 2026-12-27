@@ -87,8 +87,8 @@ fn written_shape() {
     let text = std::fs::read_to_string(l.path()).unwrap();
     assert!(text.starts_with("{\n  \"version\": 0,\n  \"entries\": {\n    \"env:A\": {\n      \"original\": null,\n      \"applied\": \""), "{text}");
     assert_eq!(v["entries"]["env:A"].as_object().unwrap().keys().collect::<Vec<_>>(), ["original", "applied"]);
-    let applied = v["entries"]["env:A"]["applied"].as_str().unwrap();
-    assert_eq!(applied.starts_with("dpapi:"), cfg!(windows));
+    // своё значение — не секрет и читается без DPAPI
+    assert_eq!(v["entries"]["env:A"]["applied"], "ours");
     // после неудачной записи в систему остаётся previous
     s.fail.set(true);
     assert_eq!(l.apply(&s, "A", "next").unwrap_err(), "запись запрещена");
@@ -96,6 +96,29 @@ fn written_shape() {
     s.fail.set(false);
     l.apply(&s, "A", "next").unwrap();
     assert!(file(&l)["entries"]["env:A"].get("previous").is_none());
+}
+
+/// Windows разучилась расшифровывать: там, где исходного значения не было, своё всё равно снимается.
+#[cfg(windows)]
+#[test]
+fn a_value_that_was_absent_is_removed_without_dpapi() {
+    let (_d, l) = ledger();
+    let s = Mem::new(&[("K", "W")]);
+    std::fs::write(l.path(), r#"{"entries":{"env:K":{"original":null,"applied":"W"}}}"#).unwrap();
+    assert_eq!(l.release(&s, "K").unwrap(), Released::Restored);
+    assert_eq!(s.val("K"), None);
+}
+
+/// Зашифрованное прежними версиями один раз переписывается открытым.
+#[cfg(windows)]
+#[test]
+fn an_encrypted_own_value_is_rewritten_in_clear() {
+    let (_d, l) = ledger();
+    let s = Mem::new(&[("K", "W")]);
+    let old = airoute_core::platform::try_protect("W").unwrap();
+    std::fs::write(l.path(), format!(r#"{{"entries":{{"env:K":{{"original":null,"applied":"{old}"}}}}}}"#)).unwrap();
+    l.apply(&s, "K", "W").unwrap();
+    assert_eq!(file(&l)["entries"]["env:K"]["applied"], "W");
 }
 
 #[test]

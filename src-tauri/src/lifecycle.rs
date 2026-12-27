@@ -1,6 +1,6 @@
 //! Закрытие программы и удаление: настройки Windows и программ возвращаются на место.
 
-use crate::diag::{log_line, startup_log};
+use crate::diag::{log_line, startup_log, startup_log_path};
 use crate::link_host::link;
 use crate::pac_guard;
 use crate::relay_host::{bring_up, stop_listener};
@@ -8,18 +8,46 @@ use crate::state::{apply_guard, load, AppState, RelayState};
 use airoute_core::apply::suspend;
 use airoute_core::config::Config;
 use airoute_core::platform;
-use airoute_core::relay::request_quit;
+use airoute_core::relay::{guard_serves, request_quit};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, RunEvent};
+use tauri_plugin_autostart::ManagerExt as _;
 
 /// Программа закрывается: пора вернуть настройки. При выходе из Windows и выключении компьютера приходит только Exit.
 pub(crate) fn closes(event: &RunEvent) -> bool {
     matches!(event, RunEvent::Exit | RunEvent::ExitRequested { code: Some(_), .. })
 }
 
+/// Зачем останавливается программа.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stop {
+    Exit,
+    Update,
+}
+
+/// Возвращает ли эта остановка настройки Windows и программ. Обновление с защитой их оставляет: пока идёт установка,
+/// порт вместо программы держит сторож, и никто не идёт напрямую.
+fn returns_settings(why: Stop, c: &Config) -> bool {
+    why == Stop::Exit || !(c.protect && c.system_pac)
+}
+
+/// Пока настройки применены, а автозапуска нет, после перезагрузки без штатного выхода (сбой питания, синий экран)
+/// вернуть их некому: Windows один раз запустит AIRoute сама.
+pub(crate) fn keep_run_once(app: &AppHandle, c: &Config, applied: bool) {
+    let autostart = app.autolaunch().is_enabled().unwrap_or(c.autostart);
+    if let Err(e) = platform::keep_run_once(applied && !autostart) {
+        log_line(&format!("запуск после перезагрузки: {e}"));
+    }
+}
+
 /// Вернуть настройки, остановить релей и sing-box. Повторный вызов ничего не делает: ответ false.
 pub(crate) fn shutdown(app: &AppHandle) -> bool {
+    stop(app, Stop::Exit)
+}
+
+fn stop(app: &AppHandle, why: Stop) -> bool {
     let _guard = apply_guard();
     let st = app.state::<AppState>();
     if st.stopped() {
@@ -33,12 +61,22 @@ pub(crate) fn shutdown(app: &AppHandle) -> bool {
     pac_guard::thaw();
     let c = load().unwrap_or_else(|e| {
         log_line(&format!("при закрытии настройки не прочитаны: {e}"));
-        Config::default()
+        // защита была включена — обновление не должно ничего снимать
+        let protect = st.protect.load(Ordering::SeqCst);
+        Config { protect, system_pac: protect, ..Config::default() }
     });
-    // порядок важен: сначала Windows перестаёт указывать на релей, и только потом он закрывает порт. Запасного
-    // DIRECT в PAC нет, и при обратном порядке сайты из списка в этот промежуток показывали бы ошибку прокси
-    for m in suspend(&c) {
-        log_line(&format!("при закрытии: {m}"));
+    if returns_settings(why, &c) {
+        // порядок важен: сначала Windows перестаёт указывать на релей, и только потом он закрывает порт. Запасного
+        // DIRECT в PAC нет, и при обратном порядке сайты из списка в этот промежуток показывали бы ошибку прокси
+        let left = suspend(&c);
+        for m in &left {
+            log_line(&format!("при закрытии: {m}"));
+        }
+        // не вернулось — после перезагрузки AIRoute попробует снова
+        keep_run_once(app, &c, !left.is_empty());
+    } else {
+        // порт займёт сторож: он должен работать, даже если релей так и не поднялся
+        pac_guard::keep(c.relay_port);
     }
     stop_listener(app);
     pac_guard::dismiss();
@@ -78,7 +116,7 @@ fn close_menu() {
 /// Последний шаг перед запуском установщика обновления: после него программа сразу завершается.
 /// Окна и значок не удаляются, как в штатной очистке Tauri: если установщик не запустится, они понадобятся.
 pub(crate) fn stop_for_update(app: &AppHandle) {
-    let stopped = shutdown(app);
+    let stopped = stop(app, Stop::Update);
     app.state::<AppState>().stopped_for_update.store(stopped, Ordering::SeqCst);
     // иначе у завершённой программы значок остался бы в трее, пока на него не наведут мышь
     show_tray(app, false);
@@ -92,8 +130,11 @@ pub(crate) fn resume_after_update(app: &AppHandle) {
     log_line("обновление не установилось, программа продолжает работу");
     show_tray(app, true);
     let port = load().map(|c| c.relay_port).unwrap_or_default();
-    // прежний слушатель мог ещё не отпустить порт, а сменится порт — сменятся и настройки программ
-    pac_guard::wait_port(port);
+    // прежний слушатель мог ещё не отпустить порт, а сменится порт — сменятся и настройки программ. Сторожа,
+    // занявшего порт, попросит сам запуск релея
+    if !guard_serves(port) {
+        pac_guard::wait_port(port);
+    }
     if let Some(link) = link(app) {
         link.start_again();
     }
@@ -106,9 +147,16 @@ fn show_tray(app: &AppHandle, visible: bool) {
     }
 }
 
+/// Что показать деинсталлятору, когда вернулось не всё. NSIS читает UTF-16LE.
+fn report(left: &[String], log: &str) -> Vec<u8> {
+    let text = format!("AIRoute не смог вернуть часть настроек, проверьте их вручную.\r\n\r\n{}\r\n\r\nЖурнал: {log}\r\n", left.join("\r\n"));
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
 /// Режим --uninstall: деинсталлятор вызывает его перед удалением файлов. Закрывает работающую копию
 /// и возвращает настройки Windows и программ. Окон не показывает: удаление может идти без пользователя.
-pub fn release_system() {
+/// Ответ — код выхода: не 0, если что-то вернуть не удалось; список тогда пишется в `report_to`.
+pub fn release_system(report_to: Option<PathBuf>) -> i32 {
     let c = load().unwrap_or_else(|e| {
         startup_log(&format!("при удалении настройки не прочитаны: {e}"));
         Config::default()
@@ -118,16 +166,47 @@ pub fn release_system() {
     let closed = platform::wait_own_copies(wait);
     startup_log(&format!("удаление: просьба закрыться принята={asked}, закрылась сама={closed}"));
     // после штатного закрытия возвращать уже нечего, а после аварийного это сделает только этот вызов
-    for m in suspend(&c) {
+    let left = suspend(&c);
+    for m in &left {
         startup_log(&format!("при удалении: {m}"));
+    }
+    // программы скоро не станет, запускать после перезагрузки будет нечего
+    if let Err(e) = platform::keep_run_once(false) {
+        startup_log(&format!("при удалении: запуск после перезагрузки: {e}"));
     }
     // PAC больше не наш: сторож уходит сам в течение секунды
     pac_guard::wait_gone(Duration::from_secs(5));
+    if left.is_empty() {
+        return 0;
+    }
+    if let Some(path) = report_to {
+        if let Err(e) = std::fs::write(path, report(&left, &startup_log_path())) {
+            startup_log(&format!("при удалении: список не записан: {e}"));
+        }
+    }
+    1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_under_protection_leaves_the_settings_in_place() {
+        let on = Config { protect: true, system_pac: true, ..Config::default() };
+        assert!(!returns_settings(Stop::Update, &on));
+        assert!(returns_settings(Stop::Exit, &on), "выход по просьбе человека возвращает всё");
+        for off in [Config { protect: false, ..on.clone() }, Config { system_pac: false, ..on.clone() }] {
+            assert!(returns_settings(Stop::Update, &off));
+        }
+    }
+
+    #[test]
+    fn the_uninstaller_is_told_what_was_not_returned() {
+        let bytes = report(&["Claude Code: нет доступа".into(), "Codex CLI: занят".into()], "журнал.log");
+        let text = String::from_utf16(&bytes.chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>()).unwrap();
+        assert!(text.contains("\r\nClaude Code: нет доступа\r\nCodex CLI: занят\r\n") && text.contains("журнал.log"), "{text}");
+    }
 
     /// Было: при выходе из Windows и выключении компьютера настройки не возвращались. Тогда ExitRequested не приходит:
     /// на WM_ENDSESSION окно отвечает только событием Exit, и процесс сразу завершается.

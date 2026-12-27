@@ -4,8 +4,8 @@ use super::sites::SiteTable;
 use crate::components::button::Button;
 use crate::components::seg::Seg;
 use crate::ipc::api;
-use crate::kit::format::{country_name, fmt_bytes};
-use crate::store::{quietly, St, Store};
+use crate::kit::format::fmt_bytes;
+use crate::store::Store;
 use airoute_contract::{ConnLog, Stats};
 use leptos::prelude::*;
 
@@ -60,13 +60,12 @@ pub fn Traffic() -> impl IntoView {
     let hosts = Memo::new(move |_| stats.with(|s| s.as_ref().map(|s| s.hosts.clone()).unwrap_or_default()));
     let empty = Memo::new(move |_| log.with(Vec::is_empty) && hosts.with(Vec::is_empty));
     let by_site = RwSignal::new(false);
-    let country = St::get().pick(|s| country_name(&s.country));
-    let reset = move |_| quietly(api::reset_stats(), move |()| store.reload_stats());
+    let reset = move |_| store.press(api::reset_stats(), move |()| store.reload_stats());
     view! {
         <dl class="figs">
             <div><dt>"Скачано"</dt><dd>{move || fmt_bytes(total(|s| s.total_down))}</dd></div>
             <div><dt>"Отправлено"</dt><dd>{move || fmt_bytes(total(|s| s.total_up))}</dd></div>
-            <div title=move || country.get()><dt>"Открыто сейчас"</dt><dd>{move || total(|s| s.active)}</dd></div>
+            <div><dt>"Открыто сейчас"</dt><dd>{move || total(|s| s.active)}</dd></div>
         </dl>
         <Show when=move || !empty.get() fallback=|| view! { <p class="muted">"Здесь появятся сайты, которые откроют ваши программы"</p> }>
             <Seg label="Что показать" value=by_site options=[(false, "Соединения"), (true, "Сайты")] on_change=move |v| by_site.set(v) />

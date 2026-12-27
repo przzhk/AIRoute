@@ -27,7 +27,7 @@ fn Under(phase: Memo<LinkPhase>) -> impl IntoView {
     };
     let second = move || match phase.get() {
         LinkPhase::Online => latency.with(|points| points.last().and_then(|p| p.1)).map(|ms| format!("{ms} мс")),
-        LinkPhase::Reconnecting => left.get().filter(|&s| s > 0).map(|s| format!("ещё {s} с")),
+        LinkPhase::Reconnecting => Some(left.get().filter(|&s| s > 0).map_or_else(|| "ищу прокси…".into(), |s| format!("ещё {s} с"))),
         _ => None,
     };
     view! { <p class="under"><span>{first}</span><span class="muted" aria-hidden="true">{second}</span></p> }
@@ -54,7 +54,7 @@ fn Panel() -> impl IntoView {
                 fallback=move || view! { <p class="mini-empty">"Прокси пока нет"</p><footer><Button variant=Variant::Primary on:click=open>"Добавить прокси"</Button></footer> }>
                 <div class="route tint" data-tauri-drag-region="true">
                     <RouteLine phase=phase place=Place::Mini />
-                    <PowerSwitch phase=phase on_toggle=move |()| power.toggle() />
+                    <PowerSwitch phase=phase pending=power.pending() on_toggle=move |()| power.toggle() />
                     <div class="country"><CountryNode phase=phase /></div>
                 </div>
                 <Under phase=phase />

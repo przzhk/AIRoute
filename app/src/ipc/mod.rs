@@ -4,4 +4,4 @@ pub mod api;
 pub mod host;
 mod tauri;
 
-pub use tauri::on;
+pub use tauri::{listen, on};

@@ -146,6 +146,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
         failover: true,
         relay_port: 17890,
         relay_error: if has("relay") { "Порт 17890 занят другой программой." } else { "" }.into(),
+        apply_errors: vec![],
         on: false,
         on_since: 0,
         antigravity: false,
@@ -170,7 +171,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
         apps: apps.into(),
         country: String::new(),
         ip: String::new(),
-        version: "2.7.0".into(),
+        version: "2.8.0".into(),
         link: LinkView { since: now, on_backup: has("backup"), ..LinkView::default() },
         guard: GuardView {
             protect: param("protect").as_deref() != Some("0"),
@@ -185,6 +186,7 @@ pub fn scenario(param: impl Fn(&str) -> Option<String>, now: i64) -> Scenario {
             .into_iter()
             .collect(),
         last_update_check: Some(now - 42 * 60_000),
+        stale: if has("restart") { vec![AppId::ChatGpt, AppId::Antigravity] } else { vec![] },
     };
     Scenario { state: with_phase(&base, if empty { LinkPhase::Off } else { phase }, now), installed, running }
 }

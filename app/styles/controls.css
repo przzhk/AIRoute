@@ -6,9 +6,10 @@
 .btn.ghost{background:transparent;color:var(--text-2)}
 .btn.danger{background:var(--danger-bg);color:var(--danger-text)}
 .btn.small{height:34px;padding:0 12px;border-radius:10px;font-size:13px}
-.btn:active:not(:disabled){transform:scale(.98)}
-.btn:disabled:not([aria-busy]){background:var(--raised);color:var(--text-2);opacity:.7}
-.btn[aria-busy] .btn-label{visibility:hidden}
+.btn:active:not(:disabled,[aria-busy]){transform:scale(.98)}
+.btn:disabled{background:var(--raised);color:var(--text-2);opacity:.7}
+.btn[aria-busy]{cursor:default}
+.btn[aria-busy] .btn-label{opacity:0}
 .btn>.spin{position:absolute;inset:0;margin:auto}
 .ib{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:10px;color:var(--text-2);transition:background var(--t-fast),color var(--t-fast)}
 .ib[aria-expanded=true]{background:var(--raised);color:var(--text)}
@@ -64,10 +65,10 @@ input[type=checkbox]:checked{box-shadow:inset 0 0 0 1.5px var(--route-case);back
 .prog.wait i{width:34%;animation:wait 1200ms ease-in-out infinite alternate}
 
 @media (hover:hover) and (pointer:fine){
-  .btn:hover:not(:disabled){background:var(--hover)}
-  .btn.primary:hover:not(:disabled){background:var(--lime-hi)}
-  .btn.ghost:hover:not(:disabled){background:var(--raised);color:var(--text)}
-  .btn.danger:hover:not(:disabled){background:var(--danger-bg);box-shadow:inset 0 0 0 2px var(--danger-text)}
+  .btn:hover:not(:disabled,[aria-busy]){background:var(--hover)}
+  .btn.primary:hover:not(:disabled,[aria-busy]){background:var(--lime-hi)}
+  .btn.ghost:hover:not(:disabled,[aria-busy]){background:var(--raised);color:var(--text)}
+  .btn.danger:hover:not(:disabled,[aria-busy]){background:var(--danger-bg);box-shadow:inset 0 0 0 2px var(--danger-text)}
   .ib:hover{background:var(--raised);color:var(--text)}
   .info:hover,.tabs button:hover{color:var(--text)}
   .link:hover:not(:disabled){text-decoration-color:currentColor}

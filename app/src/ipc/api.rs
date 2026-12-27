@@ -58,7 +58,7 @@ pub async fn ping(id: String) -> Answer<u64> {
     call("ping_proxy", args([("id", id.into())])).await
 }
 
-/// Изменить настройку; для togglePower значение — JsValue::NULL.
+/// Изменить настройку.
 pub async fn set_option(name: OptionName, value: impl Into<JsValue>) -> Answer<Applied> {
     call("set_option", args([("name", name.to_string().into()), ("value", value.into())])).await
 }

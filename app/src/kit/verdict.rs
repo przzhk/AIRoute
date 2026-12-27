@@ -1,6 +1,6 @@
 //! Слова о маршруте: что идёт через прокси, что нет и почему. Без DOM: проверяется тестами.
 
-use airoute_contract::{Decision, LinkPhase, RouteOf};
+use airoute_contract::{AppId, Decision, LinkPhase, RouteOf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -38,6 +38,10 @@ pub struct Facts {
     pub stale: bool,
 }
 
+/// Что меняет выключенная защита. Напрямую при обрыве ничего не идёт, пока работает AIRoute: нет только
+/// заморозки, закрытой заслонки и отказа по стране.
+pub const UNPROTECTED: &str = "при обрыве программы не замирают, а в закрытой стране ИИ-сервисы открыты";
+
 /// Что сказать под названием программы. Обычное — включена, выключена — и так видно по переключателю.
 pub fn exception(facts: Facts) -> Option<(Tone, &'static str)> {
     let Facts { chosen, phase, frozen, protect, here, stale } = facts;
@@ -51,10 +55,25 @@ pub fn exception(facts: Facts) -> Option<(Tone, &'static str)> {
         return Some((Tone::Warn, "Нужен перезапуск"));
     }
     match phase {
-        LinkPhase::Reconnecting | LinkPhase::Offline | LinkPhase::Blocked if chosen => {
-            Some((Tone::Warn, if protect { "Выход закрыт" } else { "Может выйти напрямую" }))
-        }
+        LinkPhase::Reconnecting | LinkPhase::Offline | LinkPhase::Blocked if chosen => Some((
+            Tone::Warn,
+            match (protect, phase) {
+                (true, _) => "Выход закрыт",
+                (false, LinkPhase::Blocked) => "Прокси в закрытой стране",
+                (false, _) => "Нет связи с прокси",
+            },
+        )),
         _ => None,
+    }
+}
+
+/// Что у программы идёт мимо прокси, даже когда она через него: заголовок и пояснение в раскрытой строке.
+pub fn past_proxy(id: AppId, chosen: bool) -> Option<(&'static str, &'static str)> {
+    match id {
+        _ if !chosen => None,
+        AppId::ChatGpt => Some(("Голосовой режим", "Обычно идёт по UDP, мимо HTTP-прокси")),
+        AppId::Cursor => Some(("Плагины и HTTP MCP", "По сообщениям пользователей, загрузка плагинов через git и HTTP MCP идут мимо прокси")),
+        AppId::Claude | AppId::Antigravity => None,
     }
 }
 
@@ -71,6 +90,7 @@ pub struct Answer {
 pub struct Where<'a> {
     pub on: bool,
     pub phase: LinkPhase,
+    pub protect: bool,
     /// Выключенный список, в котором этот адрес всё же есть.
     pub off_list: Option<&'a str>,
 }
@@ -81,7 +101,7 @@ fn answer(tone: Tone, title: &'static str, text: impl Into<String>) -> Answer {
 
 /// Ответ на «Куда идёт адрес?». Программа отвечает по спискам, а включено ли всё и есть ли связь — добавляем здесь.
 pub fn route_answer(route: &RouteOf, at: Where) -> Answer {
-    let Where { on, phase, off_list } = at;
+    let Where { on, phase, protect, off_list } = at;
     let direct = |text: String| answer(Tone::Idle, "Идёт напрямую", text);
     match route.route {
         Decision::Blocked if on => answer(Tone::Danger, "Не открывается", "Это слежка или реклама, AIRoute её не пропускает"),
@@ -96,6 +116,7 @@ pub fn route_answer(route: &RouteOf, at: Where) -> Answer {
             LinkPhase::Starting | LinkPhase::Checking | LinkPhase::Off => {
                 answer(Tone::Idle, "Подключается", "Пойдёт через прокси, как только проверим связь")
             }
+            LinkPhase::Blocked if !protect => answer(Tone::Danger, "Идёт через прокси", "Прокси в закрытой стране, а защита выключена"),
             _ => answer(Tone::Danger, "Сейчас закрыт", "Связи с прокси нет, а напрямую он не выйдет"),
         },
     }
@@ -115,9 +136,19 @@ mod tests {
         assert_eq!(word(Facts { stale: true, ..calm }), Some("Нужен перезапуск"));
         let lost = Facts { phase: LinkPhase::Reconnecting, ..calm };
         assert_eq!(word(lost), Some("Выход закрыт"));
-        assert_eq!(word(Facts { protect: false, ..lost }), Some("Может выйти напрямую"));
+        assert_eq!(word(Facts { protect: false, ..lost }), Some("Нет связи с прокси"));
+        assert_eq!(word(Facts { protect: false, phase: LinkPhase::Blocked, ..calm }), Some("Прокси в закрытой стране"));
         assert_eq!(word(Facts { chosen: false, ..lost }), None);
         assert_eq!(word(Facts { frozen: true, stale: true, ..lost }), Some("Заморожен, ждёт связь"));
+    }
+
+    #[test]
+    fn a_routed_program_says_what_still_goes_past_the_proxy() {
+        let title = |id, chosen| past_proxy(id, chosen).map(|(title, _)| title);
+        assert_eq!(title(AppId::ChatGpt, true), Some("Голосовой режим"));
+        assert_eq!(title(AppId::Cursor, true), Some("Плагины и HTTP MCP"));
+        assert_eq!(title(AppId::ChatGpt, false), None);
+        assert_eq!(title(AppId::Claude, true), None);
     }
 
     fn route(host: &str, route: Decision, group: Option<&str>) -> RouteOf {
@@ -127,10 +158,15 @@ mod tests {
     #[test]
     fn the_route_answer_counts_the_switch_and_the_link_not_only_the_lists() {
         let claude = route("claude.ai", Decision::Proxy, Some("claude"));
-        let at = Where { on: true, phase: LinkPhase::Online, off_list: None };
+        let at = Where { on: true, phase: LinkPhase::Online, protect: true, off_list: None };
         assert_eq!(route_answer(&claude, at).title, "Идёт через прокси");
         assert_eq!(route_answer(&claude, Where { on: false, phase: LinkPhase::Off, ..at }).title, "Идёт напрямую");
         assert_eq!(route_answer(&claude, Where { phase: LinkPhase::Reconnecting, ..at }).title, "Сейчас закрыт");
+        // без защиты строка программы и ответ про адрес говорят одно: связи нет, напрямую не идёт
+        let open = Where { protect: false, phase: LinkPhase::Reconnecting, ..at };
+        assert!(route_answer(&claude, open).text.contains("напрямую он не выйдет"));
+        assert!(!UNPROTECTED.contains("ваш адрес"));
+        assert_eq!(route_answer(&claude, Where { phase: LinkPhase::Blocked, ..open }).title, "Идёт через прокси");
 
         let unknown = route_answer(&route("x.ru", Decision::Direct, None), Where { ..at });
         assert!(unknown.text.contains("настоящий адрес"));

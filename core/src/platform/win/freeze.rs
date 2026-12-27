@@ -351,10 +351,8 @@ pub fn awake_ms() -> u64 {
 pub fn install_dirs(app: &KnownApp) -> Vec<PathBuf> {
     let entries = entries();
     let local = local_app_data();
-    let named = |exe: &PathBuf| exe.file_name().is_some_and(|n| app.exes.iter().any(|x| n.to_string_lossy().eq_ignore_ascii_case(x)));
     let mut dirs: Vec<PathBuf> = candidates(app, std::iter::empty(), &local, &entries)
-        .filter_map(|path| launchable(&path))
-        .filter(named)
+        .filter_map(|path| launchable(app, &path))
         .filter_map(|exe| exe.parent().map(PathBuf::from))
         .collect();
     dirs.extend(store_logo_dirs(app));

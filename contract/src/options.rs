@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// Имя настройки. Значение у всех да/нет, кроме TogglePower (пусто), AutoCheckMin (минуты) и Theme.
+/// Имя настройки. Значение у всех да/нет, кроме AutoCheckMin (минуты) и Theme. TogglePower без значения переключает.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OptionName {
     TogglePower,

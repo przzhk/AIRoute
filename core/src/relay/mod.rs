@@ -8,10 +8,11 @@ mod server;
 mod streams;
 mod upstream;
 
+pub(crate) use gate::identity;
 pub use gate::{Gate, GateState, Report, TRAFFIC};
 pub use guard::stand_in;
 pub use local::{guard_serves, relay_alive, request_quit};
-pub(crate) use upstream::{probe_connect, probe_tunnel, tls};
+pub(crate) use upstream::{probe_connect, probe_tunnel, tls, TunnelError};
 pub use upstream::{open_tunnel, Stream};
 
 use crate::config::{config_path, Config, ProxyEntry};
@@ -22,7 +23,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::net::TcpListener;
-use upstream::TunnelError;
 
 pub type Callback = LogFn;
 
@@ -77,22 +77,30 @@ impl Relay {
         }
     }
 
-    /// Открывает туннель до target через активный прокси.
-    pub async fn tunnel(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), String> {
-        self.dial(target).await.map_err(|e| e.to_string())
+    /// Открывает туннель до target через активный прокси. Вид ошибки решает, что ответить клиенту.
+    async fn dial(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), TunnelError> {
+        self.dial_by(&self.active()?, target).await
     }
 
-    /// То же, но с видом ошибки: от него зависит код ответа клиенту.
-    async fn dial(&self, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), TunnelError> {
-        let cfg = self.config();
-        let Some(e) = cfg.active_proxy() else { return Err("Прокси ещё не сохранён".into()) };
+    fn active(&self) -> Result<ProxyEntry, TunnelError> {
+        self.config().active_proxy().cloned().ok_or_else(|| "Прокси ещё не сохранён".into())
+    }
+
+    async fn dial_by(&self, e: &ProxyEntry, target: &str) -> Result<(Box<dyn Stream>, ProxyEntry), TunnelError> {
+        // такой прокси мог попасть из файла, и порт релея мог смениться уже после сохранения
+        e.proxy.refuse_own_relay(self.port)?;
         // на запасной релей не переходит: его страна не проверена, а сбой одного сайта — не сбой прокси.
         // Переходит связь, спросив страну через сам запасной.
         let started = Instant::now();
         if e.proxy.via_singbox() {
             self.singbox_started(&e.id).await;
         }
-        match upstream::open(&e.proxy, &self.singbox_ports, &e.id, target, PRIMARY_WAIT.saturating_sub(started.elapsed())).await {
+        let refused = {
+            let gate = self.gate.clone();
+            Arc::new(move || gate.report(Report::Failure))
+        };
+        let opening = upstream::open(&e.proxy, &self.singbox_ports, &e.id, target, PRIMARY_WAIT.saturating_sub(started.elapsed()));
+        match upstream::telling(refused, opening).await {
             Ok(s) => Ok((s, e.clone())),
             Err(err) => {
                 self.gate.report(Report::Failure);

@@ -63,7 +63,7 @@ fn detach(task: impl Future<Output = Result<(), JsValue>> + 'static) {
 
 /// Ответ команды, которая меняет настройки.
 fn applied(patch: &Object, msgs: &[String]) -> JsValue {
-    object([("state", state::next(patch)), ("msgs", to_js(&msgs))]).into()
+    object([("state", state::next(patch)), ("msgs", to_js(&msgs)), ("errors", js_sys::Array::new().into())]).into()
 }
 
 /// Копия объекта с одним заменённым полем.
@@ -77,7 +77,11 @@ fn set_option(name: &str, value: JsValue) -> Answer {
     let current = state::current();
     let patch = match name.parse() {
         Ok(OptionName::TogglePower) => {
-            detach(toggle_power()?);
+            let on = match value.as_bool() {
+                Some(on) => on,
+                None => !state::read()?.on,
+            };
+            detach(power(on)?);
             object([])
         }
         Ok(OptionName::Protect | OptionName::Freeze) => {

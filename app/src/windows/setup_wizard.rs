@@ -1,7 +1,6 @@
 //! Когда показан мастер первой настройки. Сам он открывается только при первом запуске.
 
-use crate::ipc::api;
-use crate::store::{quietly, Store};
+use crate::store::Store;
 use airoute_contract::OptionName;
 use leptos::prelude::*;
 
@@ -19,8 +18,7 @@ impl SetupWizard {
 
     pub fn close(self) {
         self.chosen.set(Some(false));
-        let app = self.store.app;
-        quietly(api::set_option(OptionName::SetupDone, true), move |applied| app.publish(applied.state));
+        self.store.set_option(OptionName::SetupDone, true);
     }
 }
 

@@ -1,15 +1,16 @@
 //! Вопросы к прокси и службам. Всё идёт прямо через выбранный прокси, мимо релея и его заслонки.
 
 use super::country::{code, Answer};
+use super::{Dear, Seen};
 use crate::config::ProxyEntry;
 use crate::lock;
 use crate::proxy::Proxy;
-use crate::relay::{probe_tunnel, tls, Stream};
+use crate::relay::{probe_tunnel, tls, Stream, TunnelError};
 use crate::singbox::Ports;
 use std::future::Future;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinSet;
 
 const AGENT: &str = "Mozilla/5.0 (AIRoute)";
@@ -55,6 +56,9 @@ pub struct Targets {
     pub ai: Vec<Source>,
     /// Запасные и независимые службы: спрашиваются по одной и только когда сервисы ИИ не назвали страну.
     pub others: Vec<Source>,
+    /// Та же страница на адресе сервиса ИИ, но без TLS: втрое дешевле, поэтому спрашивается часто. Ответ никем не
+    /// заверен, так что он может только встревожить; «можно» говорят лишь службы выше.
+    pub glance: Source,
 }
 
 impl Default for Targets {
@@ -70,7 +74,34 @@ impl Default for Targets {
                 Source::https("ipinfo.io", "/country", Text),
                 Source::https("ipwho.is", "/", Json),
             ],
+            glance: Source { host: "api.anthropic.com".into(), port: 80, path: "/cdn-cgi/trace".into(), tls: false, kind: Trace },
         }
+    }
+}
+
+/// Почему проба не удалась.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub why: String,
+    /// Прокси ответил сам (407, 502), а не пропал.
+    pub answered: bool,
+}
+
+impl From<TunnelError> for Refusal {
+    fn from(e: TunnelError) -> Self {
+        Refusal { answered: e.answered(), why: e.to_string() }
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(why: &str) -> Self {
+        Refusal { why: why.into(), answered: false }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Refusal { why, answered: false }
     }
 }
 
@@ -82,11 +113,11 @@ pub struct Way {
 }
 
 impl Way {
-    async fn tunnel(&self, host: &str, port: u16, timeout: Duration) -> Result<Box<dyn Stream>, String> {
+    async fn tunnel(&self, host: &str, port: u16, timeout: Duration) -> Result<Box<dyn Stream>, Refusal> {
         if self.entry.proxy.via_singbox() {
             self.ports.wait_start(&self.entry.id, Duration::from_secs(10)).await;
         }
-        probe_tunnel(&self.entry.proxy, &self.ports, &self.entry.id, &format!("{host}:{port}"), timeout).await
+        probe_tunnel(&self.entry.proxy, &self.ports, &self.entry.id, &format!("{host}:{port}"), timeout).await.map_err(Refusal::from)
     }
 }
 
@@ -95,7 +126,7 @@ impl Way {
 #[derive(Default)]
 pub struct Kept(std::sync::Mutex<Memory>);
 
-/// Открытое соединение и когда оно открыто.
+/// Открытое соединение и когда по нему ответили в последний раз.
 type Open = (Box<dyn Stream>, Instant);
 
 #[derive(Default)]
@@ -103,14 +134,43 @@ struct Memory {
     /// Растёт, когда прежнее соединение больше не годится: проба, начатая раньше, своё не оставит.
     generation: u64,
     stream: Option<Open>,
-    /// О каком прокси то, что ниже: отвечал ли он по порту 80 и сколько раз подряд не ответил там, где туннель открылся.
+    /// О каком прокси то, что ниже.
     proxy: Option<Proxy>,
+    /// Отвечал ли он по порту 80 и сколько раз подряд не ответил там, где туннель открылся.
     answered: bool,
     refusals: u8,
+    /// Сколько раз подряд молчавшее соединение оказалось закрытым.
+    slept: u8,
 }
 
 /// Одна потеря пакета ещё не отказ прокси от порта 80.
 const REFUSALS: u8 = 2;
+/// Прокси закрывает простаивающие соединения: каждый редкий удар открывает новое.
+const SLEPT: u8 = 3;
+
+impl Memory {
+    fn about(&mut self, proxy: &Proxy) {
+        if self.proxy.as_ref() != Some(proxy) {
+            self.proxy = Some(proxy.clone());
+            (self.answered, self.refusals, self.slept) = (false, 0, 0);
+        }
+    }
+
+    /// Соединение простояло `idle`, а прокси его закрыл.
+    fn slept(&mut self, idle: Duration) {
+        if idle >= Duration::from_secs(1) {
+            self.slept = self.slept.saturating_add(1);
+        }
+    }
+}
+
+/// Закрыл ли прокси простаивающее соединение (или прислал то, о чём не просили).
+fn ended(stream: &mut Box<dyn Stream>) -> bool {
+    let mut byte = [0];
+    let mut read = tokio::io::ReadBuf::new(&mut byte);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    std::pin::Pin::new(stream).poll_read(&mut cx, &mut read).is_ready()
+}
 
 impl Kept {
     /// Другой прокси, другая сеть, сон, обрыв: открытое соединение закрывается.
@@ -120,54 +180,55 @@ impl Kept {
         memory.stream = None;
     }
 
-    fn take(&self) -> (u64, Option<Open>) {
+    /// Открытое соединение, если прокси его ещё не закрыл.
+    fn take(&self, proxy: &Proxy) -> (u64, Option<Open>) {
         let mut memory = lock(&self.0);
-        (memory.generation, memory.stream.take())
+        let Some((mut stream, used)) = memory.stream.take() else { return (memory.generation, None) };
+        if !ended(&mut stream) {
+            return (memory.generation, Some((stream, used)));
+        }
+        memory.about(proxy);
+        memory.slept(used.elapsed());
+        (memory.generation, None)
     }
 
-    fn put(&self, generation: u64, stream: Box<dyn Stream>, born: Instant) {
+    fn put(&self, generation: u64, stream: Box<dyn Stream>) {
         let mut memory = lock(&self.0);
         if memory.generation == generation {
-            memory.stream = Some((stream, born));
+            memory.stream = Some((stream, Instant::now()));
         }
     }
 
-    fn open(&self) -> bool {
-        lock(&self.0).stream.is_some()
-    }
-
-    /// Открытое соединение отвечает и тогда, когда новые прокси уже не пускает (407, 502): раз в `age`
-    /// открываем взамен новое. false — новое не открылось.
-    pub async fn renew(&self, way: &Way, (host, port, _): &(String, u16, String), age: Duration, timeout: Duration) -> bool {
-        let generation = {
-            let mut memory = lock(&self.0);
-            let generation = memory.generation;
-            match &mut memory.stream {
-                // срок отсчитывается заново сразу: вторая такая же попытка рядом не нужна
-                Some((_, born)) if born.elapsed() >= age => *born = Instant::now(),
-                _ => return true,
-            }
-            generation
-        };
-        let Ok(stream) = way.tunnel(host, *port, timeout).await else { return false };
-        self.put(generation, stream, Instant::now());
-        true
-    }
-
-    /// Прокси не пускает на порт 80: пробы идут туннелями.
-    pub fn refuses(&self, proxy: &Proxy) -> bool {
+    /// Во сколько обходится проба этому прокси.
+    pub fn dear(&self, proxy: &Proxy) -> Dear {
         let memory = lock(&self.0);
-        memory.proxy.as_ref() == Some(proxy) && memory.refusals >= REFUSALS
+        if memory.proxy.as_ref() != Some(proxy) {
+            Dear::Never
+        } else if memory.refusals >= REFUSALS {
+            Dear::Always
+        } else if memory.slept >= SLEPT {
+            Dear::Rare
+        } else {
+            Dear::Never
+        }
+    }
+
+    /// Соединение простояло `idle` и ответило или оказалось закрытым.
+    fn slept(&self, proxy: &Proxy, idle: Duration, answered: bool) {
+        let mut memory = lock(&self.0);
+        memory.about(proxy);
+        if answered {
+            memory.slept = 0;
+        } else {
+            memory.slept(idle);
+        }
     }
 
     /// Туннель открылся, а удар сердца: ответил (`Some(true)`), получил отказ или всё ещё молчит (`None`). Молчание
     /// прокси, который по порту 80 уже отвечал, — задержка, а не отказ.
     fn note(&self, proxy: &Proxy, beat: Option<bool>) {
         let mut memory = lock(&self.0);
-        if memory.proxy.as_ref() != Some(proxy) {
-            memory.proxy = Some(proxy.clone());
-            (memory.answered, memory.refusals) = (false, 0);
-        }
+        memory.about(proxy);
         match beat {
             Some(true) => (memory.answered, memory.refusals) = (true, 0),
             None if memory.answered => {}
@@ -176,104 +237,227 @@ impl Kept {
     }
 }
 
-/// Проверка живости. Если первая проба молчит дольше `hedge` или отказала, зовёт `doubt` и начинает вторую, по новому
-/// туннелю к другому адресу: отказ одного сайта — не отказ прокси. Срок `timeout` у них общий. Ответ — за сколько
-/// миллисекунд ответили.
+/// Как ведёт себя задержка: сглаженное значение и разброс (RFC 6298). По ним видно, какое молчание ещё обычно.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rhythm {
+    usual: f64,
+    spread: f64,
+    seen: bool,
+}
+
+/// Пока задержка не измерена, мс.
+const UNKNOWN: u64 = 500;
+/// Меньше этого запаса не бывает: столько добавляют таймеры Windows и просыпающийся Wi-Fi, мс.
+const SLACK: f64 = 80.0;
+const LATE_MAX: f64 = 1_500.0;
+
+impl Rhythm {
+    pub fn note(&mut self, ms: u64) {
+        let ms = ms as f64;
+        if self.seen {
+            self.spread += ((self.usual - ms).abs() - self.spread) / 4.0;
+            self.usual += (ms - self.usual) / 8.0;
+        } else {
+            *self = Rhythm { usual: ms, spread: ms / 2.0, seen: true };
+        }
+    }
+
+    pub fn usual(&self) -> u64 {
+        self.usual as u64
+    }
+
+    /// Через сколько молчание становится подозрительным.
+    pub fn late(&self) -> Duration {
+        if !self.seen {
+            return Duration::from_millis(UNKNOWN);
+        }
+        Duration::from_millis((self.usual + (4.0 * self.spread).max(self.usual / 2.0).max(SLACK)).min(LATE_MAX) as u64)
+    }
+}
+
+/// Сколько терпеть.
+#[derive(Clone, Copy, Debug)]
+pub struct Patience {
+    /// После скольких молчания первой пробы сомневаться и начинать следующую: по открытому соединению (один круг) и по
+    /// новому.
+    pub late: Duration,
+    pub late_open: Duration,
+    /// Шаг следующих проб: они идут, не дожидаясь прежних, поэтому оживший прокси виден сразу.
+    pub again: Duration,
+    /// Срок на все пробы вместе.
+    pub limit: Duration,
+    /// Столько отказы не считаются ответом: сеть только поднимается или прокси ещё запускается.
+    pub forgive: Duration,
+}
+
+/// Что ответило на проверку живости.
+pub enum Reply {
+    /// Прежнее открытое соединение, за столько миллисекунд.
+    Beat(u64),
+    /// Новый туннель. Он уже открыт до службы, которую всё равно спрашивать о стране.
+    Opened(u64, Option<Ready>),
+    /// Пробы молчали, но настоящие соединения что-то получали.
+    Heard,
+}
+
+/// Туннель, открытый пробой, и куда он ведёт.
+pub struct Ready {
+    stream: Box<dyn Stream>,
+    host: String,
+    port: u16,
+}
+
+/// Отказавший прокси отвечает (407, 502): так часто, как закрытый порт, его не спрашивать.
+const ANSWERED_AGAIN: Duration = Duration::from_secs(1);
+
+/// Проверка живости: первая проба, а если она задумалась или отказала — `doubt` и следующие, по новым туннелям к разным
+/// адресам. Живым прокси делает любой ответ; мёртвым — отказ двух разных адресов (отказ одного сайта — не отказ
+/// прокси) или общее молчание до `limit`.
 ///
 /// С `kept` (активный прокси) первая проба — маленький запрос по открытому соединению. Без него, а также когда прокси не
 /// пускает на порт 80, — туннель; через sing-box туннель «открывается» ещё до связи с сервером, там запрос всегда.
-pub async fn alive(way: &Way, targets: &Targets, kept: Option<&Kept>, timeout: Duration, hedge: Duration, doubt: impl FnOnce()) -> Result<u64, String> {
-    let singbox = way.entry.proxy.via_singbox();
-    let kept = kept.filter(|k| singbox || !k.refuses(&way.entry.proxy));
-    // задержки меряются по открытому соединению (один круг), а новому нужно три
-    let hedge = if kept.is_some_and(|k| !singbox && !k.open()) { hedge + hedge / 2 } else { hedge };
-    let deadline = Instant::now() + timeout;
-    let beat = OnceLock::new();
-    let beat = &beat;
-    let one = |i: usize| async move {
+/// `hunting` — прежние соединения ни при чём, прокси ищут: пробы идут туда, куда всё равно нужен туннель.
+/// `heard` — получали ли настоящие соединения что-то после этого момента.
+pub async fn alive(way: &Way, targets: &Targets, kept: Option<&Kept>, hunting: bool, patience: Patience, doubt: impl FnOnce(), heard: impl Fn(Instant) -> bool) -> Result<Reply, Refusal> {
+    let proxy = &way.entry.proxy;
+    let singbox = proxy.via_singbox();
+    let kept = kept.filter(|k| singbox || !hunting && k.dear(proxy) != Dear::Always);
+    let open = kept.filter(|_| !hunting).map(|k| k.take(proxy));
+    let late = if open.as_ref().is_some_and(|(_, stream)| stream.is_some()) { patience.late } else { patience.late_open };
+    let open = std::sync::Mutex::new(open);
+    let (beat, open) = (&OnceLock::new(), &open);
+    let deadline = Instant::now() + patience.limit;
+    let probe = |i: usize| async move {
         let started = Instant::now();
         let left = deadline.saturating_duration_since(started);
-        let asked = async {
-            match kept {
-                Some(kept) if i == 0 => {
-                    let answer = pulse(way, &targets.plain[0], Some(kept), left).await;
-                    // по истечении срока это молчание, а не отказ
-                    if answer.is_ok() || Instant::now() < deadline {
-                        let _ = beat.set(answer.is_ok());
-                    }
-                    answer
+        let ms = || started.elapsed().as_millis() as u64;
+        match kept {
+            Some(kept) if i == 0 => {
+                let held = lock(open).take().map(|open| (kept, open));
+                let answer = pulse(way, &targets.plain[0], held, left).await;
+                // по истечении срока это молчание, а не отказ
+                if answer.is_ok() || Instant::now() < deadline {
+                    let _ = beat.set(answer.is_ok());
                 }
-                _ if singbox => pulse(way, &targets.plain[i], None, left).await,
-                _ => {
-                    // после удара сердца вторая проба — первый туннель: у него и удара разные адреса
-                    let (host, port) = &targets.live[if kept.is_some() { 0 } else { i }];
-                    way.tunnel(host, *port, left).await.map(drop)
-                }
+                answer.map(|again| if again { Reply::Beat(ms()) } else { Reply::Opened(ms(), None) })
             }
-        };
-        asked.await.map(|()| started.elapsed().as_millis() as u64)
+            _ if singbox => pulse(way, &targets.plain[i % 2], None, left).await.map(|_| Reply::Opened(ms(), None)),
+            _ => {
+                // в поиске чаще туда, где потом спросят о стране: этим же туннелем
+                let second = if hunting { i % 3 == 2 } else { (i + usize::from(kept.is_some())) % 2 == 1 };
+                let (host, port) = &targets.live[usize::from(second)];
+                let stream = way.tunnel(host, *port, left).await?;
+                Ok(Reply::Opened(ms(), Some(Ready { stream, host: host.clone(), port: *port })))
+            }
+        }
     };
-    let result = either(one(0), || one(1), hedge, doubt).await;
+    let result = race(probe, Patience { late, ..patience }, doubt, heard).await;
     if let Some(kept) = kept.filter(|_| !singbox && result.is_ok()) {
-        kept.note(&way.entry.proxy, beat.get().copied());
+        kept.note(proxy, beat.get().copied());
     }
     result
 }
 
-/// Первый удачный из двух: второй начинается, когда первый отказал или задумался.
-async fn either<B: Future<Output = Result<u64, String>>>(
-    first: impl Future<Output = Result<u64, String>>,
-    second: impl FnOnce() -> B,
-    hedge: Duration,
-    doubt: impl FnOnce(),
-) -> Result<u64, String> {
-    let mut first = std::pin::pin!(first);
-    match tokio::time::timeout(hedge, &mut first).await {
-        Ok(Ok(ms)) => Ok(ms),
-        Ok(Err(why)) => {
-            doubt();
-            second().await.map_err(|_| why)
+/// Пробы одна за другой, не дожидаясь прежних; первая удачная заканчивает всё.
+async fn race<F: Future<Output = Result<Reply, Refusal>>>(probe: impl Fn(usize) -> F, patience: Patience, doubt: impl FnOnce(), heard: impl Fn(Instant) -> bool) -> Result<Reply, Refusal> {
+    let started = tokio::time::Instant::now();
+    let deadline = started + patience.limit;
+    let (mut doubt, mut why, mut refused) = (Some(doubt), None, 0);
+    let mut asking = vec![Box::pin(probe(0))];
+    let (mut asked, mut next) = (1, started + patience.late);
+    loop {
+        let answer = tokio::select! {
+            answer = first(&mut asking), if !asking.is_empty() => Some(answer),
+            () = tokio::time::sleep_until(next.min(deadline)) => None,
+        };
+        let now = tokio::time::Instant::now();
+        match answer {
+            Some(Ok(reply)) => return Ok(reply),
+            Some(Err(e)) => {
+                refused += 1;
+                let forgiven = now < started + patience.forgive;
+                // вторая проба после первого отказа — сразу; дальше с шагом
+                next = if refused == 1 && !forgiven { now } else { now + if e.answered { patience.again.max(ANSWERED_AGAIN) } else { patience.again } };
+                why.get_or_insert(e);
+                // молчит только прежнее соединение, а новым отказывают раз за разом — ждать его незачем
+                let over = refused >= 2 && (asking.is_empty() || refused > 2) || asking.is_empty() && next >= deadline;
+                if over && !forgiven {
+                    break;
+                }
+            }
+            None if now >= deadline => break,
+            // программы прямо сейчас что-то получают: задумалась проба, а не прокси
+            None if refused == 0 && heard(started.into_std()) => next = now + patience.late,
+            None => {
+                asking.push(Box::pin(probe(asked)));
+                asked += 1;
+                next = now + patience.again;
+            }
         }
-        Err(_) => {
-            doubt();
-            let mut second = std::pin::pin!(second());
-            tokio::select! {
-                a = &mut first => match a {
-                    Ok(ms) => Ok(ms),
-                    Err(why) => second.await.map_err(|_| why),
-                },
-                b = &mut second => match b {
-                    Ok(ms) => Ok(ms),
-                    Err(_) => first.await,
-                },
+        if refused > 0 || asked > 1 {
+            if let Some(doubt) = doubt.take() {
+                doubt();
             }
         }
     }
+    if refused == 0 && heard(started.into_std()) {
+        return Ok(Reply::Heard);
+    }
+    Err(why.unwrap_or_else(|| "Прокси не ответил вовремя".into()))
 }
 
-/// Маленький запрос по открытому соединению из `kept`, а если его нет или оно оборвалось — по новому.
-async fn pulse(way: &Way, (host, port, path): &(String, u16, String), kept: Option<&Kept>, timeout: Duration) -> Result<(), String> {
-    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {AGENT}\r\n\r\n");
-    let asked = async {
-        let (generation, open) = kept.map_or((0, None), Kept::take);
-        if let Some((mut stream, born)) = open {
-            if head_of(&mut stream, &request).await.is_ok() {
-                if let Some(kept) = kept {
-                    kept.put(generation, stream, born);
-                }
-                return Ok(());
+/// Ждёт первую из проб; закончившаяся из списка убирается.
+async fn first<F: Future>(asking: &mut Vec<std::pin::Pin<Box<F>>>) -> F::Output {
+    std::future::poll_fn(|cx| {
+        for i in 0..asking.len() {
+            if let std::task::Poll::Ready(answer) = asking[i].as_mut().poll(cx) {
+                drop(asking.swap_remove(i));
+                return std::task::Poll::Ready(answer);
             }
         }
-        let born = Instant::now();
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+/// Маленький запрос по открытому соединению (`true`), а если его нет или оно оборвалось — по новому. Соединение остаётся
+/// в `Kept`; без него — закрывается.
+async fn pulse(way: &Way, (host, port, path): &(String, u16, String), kept: Option<(&Kept, (u64, Option<Open>))>, timeout: Duration) -> Result<bool, Refusal> {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let asked = async {
+        let mut keep = None;
+        if let Some((kept, (generation, open))) = kept {
+            keep = Some((kept, generation));
+            if let Some((mut stream, used)) = open {
+                let answered = head_of(&mut stream, &request).await.is_ok();
+                kept.slept(&way.entry.proxy, used.elapsed(), answered);
+                if answered {
+                    kept.put(generation, stream);
+                    return Ok(true);
+                }
+            }
+        }
         let mut stream = way.tunnel(host, *port, timeout).await?;
         let head = head_of(&mut stream, &request).await?;
         // ответ с телом оставил бы его в соединении
-        if let Some(kept) = kept.filter(|_| head.starts_with("HTTP/1.1 204")) {
-            kept.put(generation, stream, born);
+        if let Some((kept, generation)) = keep.filter(|_| head.starts_with("HTTP/1.1 204")) {
+            kept.put(generation, stream);
         }
-        Ok(())
+        Ok(false)
     };
-    tokio::time::timeout(timeout, asked).await.map_err(|_| "Прокси не ответил вовремя".to_string())?
+    tokio::time::timeout(timeout, asked).await.unwrap_or_else(|_| Err("Прокси не ответил вовремя".into()))
+}
+
+/// Взгляд на выход прокси: новое соединение, страна и адрес без TLS.
+pub async fn glance(way: &Way, source: &Source, timeout: Duration) -> Seen {
+    let asked = async {
+        let Ok(stream) = way.tunnel(&source.host, source.port, timeout).await else { return Seen::Refused };
+        match question(stream, source, true).await {
+            Some(Answer { country, ip, .. }) => Seen::Exit { country, ip },
+            None => Seen::Nothing,
+        }
+    };
+    tokio::time::timeout(timeout, asked).await.unwrap_or(Seen::Late)
 }
 
 async fn head_of(stream: &mut Box<dyn Stream>, request: &str) -> Result<String, String> {
@@ -290,20 +474,27 @@ async fn head_of(stream: &mut Box<dyn Stream>, request: &str) -> Result<String, 
     head.starts_with("HTTP/1.").then_some(head).ok_or_else(|| "Прокси прислал странный ответ".into())
 }
 
-/// Один вопрос о стране.
-async fn ask(way: Way, source: Source, ai: bool, timeout: Duration) -> Option<Answer> {
+/// Один вопрос о стране, по туннелю `ready`, если он уже открыт.
+async fn ask(way: Way, source: Source, ai: bool, ready: Option<Ready>, timeout: Duration) -> Option<Answer> {
     let asked = async {
-        let mut stream = way.tunnel(&source.host, source.port, timeout).await.ok()?;
-        if source.tls {
-            stream = tls(stream, &source.host).await.ok()?;
-        }
-        let request = format!("GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {AGENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n", source.path, source.host);
-        stream.write_all(request.as_bytes()).await.ok()?;
-        stream.flush().await.ok()?;
-        let reply = read_reply(&mut stream).await;
-        parse(source.kind, &String::from_utf8_lossy(&reply), ai, &source.host)
+        let stream = match ready {
+            Some(ready) => ready.stream,
+            None => way.tunnel(&source.host, source.port, timeout).await.ok()?,
+        };
+        question(stream, &source, ai).await
     };
     tokio::time::timeout(timeout, asked).await.ok().flatten()
+}
+
+async fn question(mut stream: Box<dyn Stream>, source: &Source, ai: bool) -> Option<Answer> {
+    if source.tls {
+        stream = tls(stream, &source.host).await.ok()?;
+    }
+    let request = format!("GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {AGENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n", source.path, source.host);
+    stream.write_all(request.as_bytes()).await.ok()?;
+    stream.flush().await.ok()?;
+    let reply = read_reply(&mut stream).await;
+    parse(source.kind, &String::from_utf8_lossy(&reply), ai, &source.host)
 }
 
 /// Ответ до закрытия соединения, но не длиннее заголовков и `BODY_LIMIT` тела.
@@ -357,17 +548,18 @@ fn dechunk(mut body: &str) -> String {
 /// Сколько ждать одну службу, прежде чем спросить и вторую.
 const ASK_ANOTHER: Duration = Duration::from_millis(1200);
 
-/// Опрос о стране, каждый раз по новому соединению. Дешёвый (`full` = false) — одна служба на адресе сервиса ИИ,
-/// по очереди, а если она задумалась или не ответила, то и вторая. Полный — обе сразу (после первого ответа вторую ждём недолго), а если не назвала ни одна, то
-/// остальные по одной до первого ответа.
-pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, timeout: Duration) -> Vec<Answer> {
+/// Опрос о стране, каждый раз по новому соединению (`ready` только что открыла проба). Дешёвый (`full` = false) — одна
+/// служба на адресе сервиса ИИ, по очереди, а если она задумалась или не ответила, то и вторая. Полный — обе сразу (после
+/// первого ответа вторую ждём недолго), а если не назвала ни одна, то остальные по одной до первого ответа.
+pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, mut ready: Option<Ready>, timeout: Duration) -> Vec<Answer> {
     let mut asking = JoinSet::new();
     let ai: Vec<&Source> = match (full, targets.ai.len()) {
         (false, n) if n > 0 => vec![&targets.ai[turn % n]],
         _ => targets.ai.iter().collect(),
     };
     for source in ai {
-        asking.spawn(ask(way.clone(), source.clone(), true, timeout));
+        let ready = ready.take_if(|r| source.tls && r.host == source.host && r.port == source.port);
+        asking.spawn(ask(way.clone(), source.clone(), true, ready, timeout));
     }
     if !full {
         // нужен один ответ, и поскорее: его ждёт новое соединение
@@ -376,7 +568,7 @@ pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, timeo
             return vec![answer];
         }
         if targets.ai.len() > 1 {
-            asking.spawn(ask(way.clone(), targets.ai[(turn + 1) % targets.ai.len()].clone(), true, timeout));
+            asking.spawn(ask(way.clone(), targets.ai[(turn + 1) % targets.ai.len()].clone(), true, None, timeout));
         }
         while let Some(next) = asking.join_next().await {
             if let Ok(Some(answer)) = next {
@@ -403,7 +595,7 @@ pub async fn survey(way: &Way, targets: &Targets, full: bool, turn: usize, timeo
     }
     if answers.is_empty() {
         for source in &targets.others {
-            if let Some(answer) = ask(way.clone(), source.clone(), false, timeout).await {
+            if let Some(answer) = ask(way.clone(), source.clone(), false, None, timeout).await {
                 answers.push(answer);
                 break;
             }
@@ -435,21 +627,85 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_second_target_saves_a_silent_or_refused_first_one() {
-        let after = |ms: u64, result: Result<u64, &'static str>| async move {
-            tokio::time::sleep(Duration::from_millis(ms)).await;
-            result.map_err(String::from)
+    /// Пробы с заданными ответами: через сколько мс и что. Возвращает итог, сколько раз засомневались и сколько мс это заняло.
+    async fn run(answers: &[(u64, Result<u64, bool>)], patience: Patience, heard: bool) -> (Result<u64, String>, u32, u64) {
+        let (doubts, started) = (std::cell::Cell::new(0), tokio::time::Instant::now());
+        let probe = |i: usize| {
+            let (ms, answer) = answers[i.min(answers.len() - 1)];
+            async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                answer.map(|id| Reply::Opened(id, None)).map_err(|answered| Refusal { why: format!("отказ {i}"), answered })
+            }
         };
-        let hedge = Duration::from_millis(50);
-        let mut doubts = 0;
-        assert_eq!(either(after(0, Ok(1)), || after(0, Ok(2)), hedge, || doubts += 1).await, Ok(1));
-        assert_eq!(doubts, 0);
-        assert_eq!(either(after(0, Err("a")), || after(0, Ok(2)), hedge, || doubts += 1).await, Ok(2));
-        assert_eq!(either(after(5_000, Ok(1)), || after(0, Ok(2)), hedge, || doubts += 1).await, Ok(2));
-        assert_eq!(either(after(100, Ok(1)), || after(0, Err("b")), hedge, || doubts += 1).await, Ok(1));
-        assert_eq!(either(after(100, Err("a")), || after(0, Err("b")), hedge, || doubts += 1).await, Err("a".into()));
-        assert_eq!(doubts, 4);
+        let result = race(probe, patience, || doubts.set(doubts.get() + 1), |_| heard).await;
+        let id = result.map(|r| if let Reply::Opened(id, _) = r { id } else { 0 }).map_err(|e| e.why);
+        (id, doubts.get(), started.elapsed().as_millis() as u64)
+    }
+
+    fn patience(late: u64, again: u64, limit: u64, forgive: u64) -> Patience {
+        let ms = Duration::from_millis;
+        Patience { late: ms(late), late_open: ms(late), again: ms(again), limit: ms(limit), forgive: ms(forgive) }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_second_probe_saves_a_silent_or_refused_first_one() {
+        const NEVER: u64 = 60_000;
+        let p = patience(50, 100, 1_000, 0);
+        let (id, doubts, _) = run(&[(0, Ok(1))], p, false).await;
+        assert_eq!((id, doubts), (Ok(1), 0));
+        let (id, doubts, took) = run(&[(0, Err(false)), (0, Ok(2))], p, false).await;
+        assert_eq!((id, doubts), (Ok(2), 1));
+        assert!(took < 50, "вторая проба после отказа — сразу: {took}");
+        let (id, doubts, took) = run(&[(NEVER, Ok(1)), (0, Ok(2))], p, false).await;
+        assert_eq!((id, doubts), (Ok(2), 1));
+        assert!((50..150).contains(&took), "{took}");
+        // первая задумалась, вторая отказана, а ответила всё-таки первая
+        assert_eq!(run(&[(120, Ok(1)), (0, Err(false)), (NEVER, Ok(3))], p, false).await.0, Ok(1));
+        // отказ двух адресов — это отказ прокси, и ждать срока незачем
+        let (id, _, took) = run(&[(0, Err(false)), (0, Err(true))], p, false).await;
+        assert_eq!(id, Err("отказ 0".into()));
+        assert!(took < 50, "{took}");
+        let (id, _, took) = run(&[(NEVER, Ok(1))], patience(50, 100, 300, 0), false).await;
+        assert!(id.is_err() && (300..450).contains(&took), "общее молчание — до срока: {took}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hunt_keeps_trying_until_the_proxy_is_back() {
+        // порт закрыт, прокси поднимается к пятой попытке
+        let refused = (0, Err(false));
+        let (id, _, took) = run(&[refused, refused, refused, refused, (0, Ok(5))], patience(50, 50, 1_000, 1_000), false).await;
+        assert_eq!(id, Ok(5));
+        assert!((180..500).contains(&took), "{took}");
+        // прокси отвечает отказом сам: так часто его не спрашивать
+        let count = std::cell::Cell::new(0);
+        let probe = |_| {
+            count.set(count.get() + 1);
+            async { Err(Refusal { why: "407".into(), answered: true }) }
+        };
+        assert!(race(probe, patience(50, 50, 500, 500), || {}, |_| false).await.is_err());
+        assert_eq!(count.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn data_of_real_connections_answers_for_a_slow_probe() {
+        let (id, doubts, _) = run(&[(60_000, Ok(1))], patience(50, 50, 200, 0), true).await;
+        assert_eq!((id, doubts), (Ok(0), 0));
+        // а отказ остаётся отказом
+        assert!(run(&[(0, Err(false))], patience(50, 50, 200, 0), true).await.0.is_err());
+    }
+
+    #[test]
+    fn suspicion_follows_the_usual_delay_and_its_spread() {
+        let mut r = Rhythm::default();
+        assert_eq!(r.late(), Duration::from_millis(500), "пока не измерено");
+        (0..50).for_each(|_| r.note(20));
+        assert_eq!(r.late(), Duration::from_millis(100));
+        let mut r = Rhythm::default();
+        (0..50).for_each(|_| r.note(250));
+        assert_eq!(r.late(), Duration::from_millis(375));
+        let mut r = Rhythm::default();
+        (0..50).for_each(|i| r.note(if i % 2 == 0 { 50 } else { 250 }));
+        assert!(r.late() > Duration::from_millis(400), "{:?}", r.late());
     }
 
     #[test]
@@ -459,17 +715,22 @@ mod tests {
         let kept = Kept::default();
         // по порту 80 ещё не отвечал: и молчание, и отказ в счёт, но не с одного раза
         kept.note(&a, None);
-        assert!(!kept.refuses(&a));
+        assert_eq!(kept.dear(&a), Dear::Never);
         kept.note(&a, Some(false));
-        assert!(kept.refuses(&a) && !kept.refuses(&b));
+        assert_eq!((kept.dear(&a), kept.dear(&b)), (Dear::Always, Dear::Never));
         // другой прокси начинает с чистого листа; ответивший однажды может и задуматься
         kept.note(&b, Some(true));
         kept.note(&b, None);
         kept.note(&b, None);
-        assert!(!kept.refuses(&b) && !kept.refuses(&a));
+        assert_eq!((kept.dear(&b), kept.dear(&a)), (Dear::Never, Dear::Never));
         kept.note(&b, Some(false));
         kept.note(&b, Some(false));
-        assert!(kept.refuses(&b), "а отказ остаётся отказом");
+        assert_eq!(kept.dear(&b), Dear::Always, "а отказ остаётся отказом");
+        // закрывает простаивающие: дорого, только когда пробы редкие
+        (0..3).for_each(|_| kept.slept(&a, Duration::from_secs(5), false));
+        assert_eq!(kept.dear(&a), Dear::Rare);
+        kept.slept(&a, Duration::from_secs(5), true);
+        assert_eq!(kept.dear(&a), Dear::Never);
     }
 
     /// Настоящие службы через настоящий прокси. Адрес выхода не печатается.
@@ -483,7 +744,7 @@ mod tests {
         let mut silent = vec![];
         for source in targets.ai.iter().chain(&targets.others) {
             let started = Instant::now();
-            let answer = ask(way.clone(), source.clone(), true, Duration::from_secs(10)).await;
+            let answer = ask(way.clone(), source.clone(), true, None, Duration::from_secs(10)).await;
             println!("{:22} {:?} {} мс", source.host, answer.as_ref().map(|a| &a.country), started.elapsed().as_millis());
             if answer.is_none() {
                 silent.push(&source.host);
@@ -494,12 +755,14 @@ mod tests {
             let started = Instant::now();
             let timed = |ms: Instant| ms.elapsed().as_millis();
             let tunnel = async { way.tunnel("api.anthropic.com", 443, Duration::from_secs(10)).await.map(|_| timed(started)) };
-            let country = async { (survey(&way, &targets, false, turn, Duration::from_secs(6)).await.len(), timed(started)) };
+            let country = async { (survey(&way, &targets, false, turn, None, Duration::from_secs(6)).await.len(), timed(started)) };
             println!("туннель и страна, мс: {:?}", tokio::join!(tunnel, country));
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         for _ in 0..3 {
-            println!("живость {:?}", alive(&way, &targets, Some(&Kept::default()), Duration::from_secs(5), Duration::from_millis(500), || {}).await);
+            let started = Instant::now();
+            let seen = glance(&way, &targets.glance, Duration::from_secs(5)).await;
+            println!("взгляд {:?} {} мс", matches!(seen, Seen::Exit { .. }), started.elapsed().as_millis());
         }
         assert!(silent.is_empty(), "не ответили: {silent:?}");
     }

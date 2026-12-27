@@ -72,6 +72,8 @@ fn rest(state: &State) -> Option<Station> {
             LinkPhase::Off => "Напрямую",
             LinkPhase::Online => "Через прокси",
             _ if waits(phase) => "Ждёт проверки",
+            // без защиты страна никого не останавливает
+            LinkPhase::Blocked if !state.guard.protect => "Через прокси",
             _ if count == 1 => "Закрыт",
             _ => "Закрыты",
         },
@@ -139,6 +141,7 @@ mod tests {
             failover: true,
             relay_port: 17890,
             relay_error: String::new(),
+            apply_errors: vec![],
             on: true,
             on_since: 0,
             antigravity: false,
@@ -169,6 +172,7 @@ mod tests {
             tools: ToolsView::default(),
             servers: vec![],
             last_update_check: None,
+            stale: vec![],
         }
     }
 

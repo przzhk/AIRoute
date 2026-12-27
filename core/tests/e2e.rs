@@ -149,13 +149,15 @@ fn everything() {
     let target = target_server();
     let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // никто не слушает
 
-    let mut c = Config::default();
-    c.proxies = vec![
-        ProxyEntry { id: "http".into(), name: "HTTP".into(), proxy: parse_proxy(&format!("127.0.0.1:{http}:bob:s3cret")).unwrap() },
-        ProxyEntry { id: "socks".into(), name: "SOCKS".into(), proxy: parse_proxy(&format!("socks5://alice:pw@127.0.0.1:{socks}")).unwrap() },
-    ];
-    c.active = "http".into();
-    c.token = "tok".into();
+    let c = Config {
+        proxies: vec![
+            ProxyEntry { id: "http".into(), name: "HTTP".into(), proxy: parse_proxy(&format!("127.0.0.1:{http}:bob:s3cret")).unwrap() },
+            ProxyEntry { id: "socks".into(), name: "SOCKS".into(), proxy: parse_proxy(&format!("socks5://alice:pw@127.0.0.1:{socks}")).unwrap() },
+        ],
+        active: "http".into(),
+        token: "tok".into(),
+        ..Config::default()
+    };
     c.save().unwrap();
 
     // relay в отдельном runtime
@@ -195,7 +197,7 @@ fn everything() {
     c4.save().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(30));
     let e = get_via(rport, &format!("http://127.0.0.1:{target}/x")).unwrap_err();
-    assert!(e.contains("407") && e.contains("логин"), "{e}");
+    assert!(e.starts_with("502: ") && e.contains("логин"), "{e}");
 
     // 4. PAC и статистика
     let pac = get_plain(rport, "/proxy.pac");
@@ -228,12 +230,14 @@ fn integrations() {
     std::env::set_var("AIROUTE_HOME", dir.path());
     std::env::set_var("USERPROFILE", dir.path());
     std::env::set_var("APPDATA", dir.path());
+    // переменная из окружения пользователя не должна увести тест в настоящую папку Claude Code
+    std::env::set_var("CLAUDE_CONFIG_DIR", dir.path().join(".claude"));
     let p = claude_settings_path();
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(&p, r#"{"model":"opus","env":{"FOO":"1"}}"#).unwrap();
     set_claude_code(true, 18765).unwrap();
     let s = std::fs::read_to_string(&p).unwrap();
-    assert!(s.contains("\"HTTPS_PROXY\": \"http://127.0.0.1:18765\"") && s.contains("\"FOO\": \"1\"") && s.contains("opus"), "{s}");
+    assert!(s.contains("\"HTTPS_PROXY\": \"http://127.0.0.1:18765\"") && s.contains("\"FOO\":\"1\"") && s.contains("opus"), "{s}");
     set_claude_code(false, 18765).unwrap();
     let s = std::fs::read_to_string(&p).unwrap();
     assert!(!s.contains("PROXY") && s.contains("FOO"), "{s}");

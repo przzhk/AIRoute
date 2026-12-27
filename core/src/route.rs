@@ -39,7 +39,7 @@ impl Rules {
         r.shared.extend(groups.iter().flat_map(|g| g.blocked).map(|d| (d.to_string(), Route::Block)));
         r.relay_only.extend(groups.iter().flat_map(|g| g.blocked_in_relay).map(|d| d.to_string()));
         // свой адрес главнее всего: идёт через прокси и снимает встроенные запреты на себе и ниже
-        for own in own.iter().filter_map(|d| normalize_domain(d)) {
+        for own in own_domains(own) {
             r.shared.retain(|host, route| *route == Route::Proxy || !within(host, &own));
             r.relay_only.retain(|host| !within(host, &own));
             r.shared.insert(own, Route::Proxy);
@@ -74,6 +74,13 @@ impl Rules {
     }
 }
 
+/// Свои адреса так, как их пришлют браузер и клиенты: национальные домены — в punycode, а в окне остаются как введены.
+/// Повторная проверка — после перевода: некоторые знаки превращаются в кавычки и ломали бы PAC.
+fn own_domains(own: &[String]) -> impl Iterator<Item = String> + '_ {
+    let ascii = |d: &String| url::Host::parse(&normalize_domain(d)?).ok().map(|h| h.to_string());
+    own.iter().filter_map(ascii).filter(|d| looks_like_host(d))
+}
+
 /// Включённые наборы адресов: сначала основные группы, потом готовые наборы.
 fn enabled(c: &Config) -> Vec<&'static Group> {
     let on = |flags: &BTreeMap<String, bool>, g: &Group| flags.get(g.id) == Some(&true);
@@ -86,7 +93,7 @@ fn enabled(c: &Config) -> Vec<&'static Group> {
 /// включённом наборе.
 pub fn route_of(c: &Config, address: &str) -> Result<RouteOf, String> {
     let host = typed_host(address).ok_or("Это не похоже на адрес. Введите, например, claude.ai.")?;
-    let own: Vec<String> = c.extra_domains.iter().filter_map(|d| normalize_domain(d)).collect();
+    let own: Vec<String> = own_domains(&c.extra_domains).collect();
     let decided = Rules::new(c).entry(&host);
     let group = decided.as_ref().filter(|(name, _)| !own.contains(name)).and_then(|(name, route)| {
         let holds = |g: &&&Group| {
@@ -137,7 +144,8 @@ pub fn host_of(target: &str) -> &str {
 /// одинаковый текст: по нему решается, заставлять ли Windows перечитывать файл.
 pub fn build_pac(rules: &Rules, port: u16) -> String {
     // объект здесь — множество адресов: в ES3 другого нет
-    let table = rules.shared.keys().map(|host| format!("{}:1", js_string(host)));
+    // в адресах только ASCII без кавычек и обратной черты (см. own_domains), поэтому пишутся как есть
+    let table = rules.shared.keys().map(|host| format!("\"{host}\":1"));
     let table = table.collect::<Vec<_>>().join(", ");
     format!(
         r#"// AIRoute: адреса из списка идут только в релей (телеметрию и рекламу он отклоняет), остальное напрямую.
@@ -155,16 +163,6 @@ function FindProxyForURL(url, host) {{
 }}
 "#
     )
-}
-
-/// Строка для ES3. Кавычек и обратной черты в адресе не бывает (их отсекает normalize_domain),
-/// а всё не из ASCII пишется кодами: кодировку файла движок угадывает по-своему.
-fn js_string(s: &str) -> String {
-    let body: String = s.encode_utf16().map(|u| match u8::try_from(u) {
-        Ok(b) if b.is_ascii_graphic() => char::from(b).to_string(),
-        _ => format!("\\u{u:04x}"),
-    }).collect();
-    format!("\"{body}\"")
 }
 
 #[cfg(test)]
@@ -221,6 +219,7 @@ mod tests {
             ("user:pass@docs.claude.ai.", "docs.claude.ai", Proxy, Some("claude")),
             ("*.perplexity.ai", "perplexity.ai", Proxy, Some("perplexity")),
             ("api.claude.ai", "api.claude.ai", Proxy, None),
+            ("пример.рф", "xn--e1afmkfd.xn--p1ai", Proxy, None),
             ("a.example.com/path", "a.example.com", Proxy, None),
             ("a.claude.ai", "a.claude.ai", Blocked, Some("claude")),
             ("http-intake.logs.us5.datadoghq.com", "http-intake.logs.us5.datadoghq.com", Blocked, Some("claude")),
@@ -236,7 +235,6 @@ mod tests {
         for typed in ["", "  ", "claude", "два слова", "https://", "a b.com", "http://[zz]/"] {
             assert!(route_of(&c, typed).is_err(), "{typed}");
         }
-        assert_eq!(route_of(&c, "пример.рф").unwrap().host, "xn--e1afmkfd.xn--p1ai");
     }
 
     /// Ответ совпадает с тем, что делают PAC (есть ли адрес в таблице) и релей (отклоняет ли он его).
@@ -270,7 +268,7 @@ mod tests {
         let r = Rules::build(&[&ONE], &["b.example".into(), "пример.рф".into()]);
         let want = r#"// AIRoute: адреса из списка идут только в релей (телеметрию и рекламу он отклоняет), остальное напрямую.
 // Если релей не отвечает, адреса из списка не открываются: напрямую сервис увидел бы настоящий IP.
-var R = {"a.example":1, "b.example":1, "bad.a.example":1, "quiet.example":1, "same.example":1, "\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444":1};
+var R = {"a.example":1, "b.example":1, "bad.a.example":1, "quiet.example":1, "same.example":1, "xn--e1afmkfd.xn--p1ai":1};
 function FindProxyForURL(url, host) {
   var h = host.toLowerCase();
   if (h.charAt(h.length - 1) === ".") h = h.substring(0, h.length - 1);

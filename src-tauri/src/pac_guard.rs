@@ -2,7 +2,7 @@
 //! замораживает программы ИИ; если она пропала (сбой, «Снять задачу»), отпускает их, отдаёт PAC вместо неё и после
 //! сбоя запускает её снова. Здесь — один на программу клиент и то, что с ним делают при запуске и выходе.
 
-use crate::diag::{log_line, startup_log};
+use crate::diag::{log_line, startup_log, GUARDED};
 use crate::state::{load, lock};
 use airoute_contract::{AppId, OptionName};
 use airoute_core::config::Config;
@@ -10,10 +10,12 @@ use airoute_core::freeze::rules::Rules;
 use airoute_core::freeze::system_rules;
 use airoute_core::link::Freeze;
 use airoute_core::platform::APPS;
-use airoute_core::relay::{guard_serves, request_quit};
+use airoute_core::relay::{guard_serves, request_quit, stand_in};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const EXE: &str = "airoute-guard.exe";
@@ -32,14 +34,23 @@ fn guard() -> Arc<airoute_core::freeze::GuardClient> {
     GUARD.get_or_init(|| Arc::new(airoute_core::freeze::GuardClient::new(own_dir().join(EXE), vec!["--hidden".into()]))).clone()
 }
 
-/// Запускает сторожа, если он ещё не работает.
-pub(crate) fn keep() {
+/// Запускает сторожа, если он ещё не работает, и называет ему порт релея.
+pub(crate) fn keep(port: u16) {
+    if port == 0 {
+        return;
+    }
     /// О неудаче сказано: сторож релея пробует снова каждые пять секунд.
     static FAILED: Mutex<bool> = Mutex::new(false);
     #[cfg(windows)]
-    let started = guard().keep();
+    let started = {
+        guard().set_port(port);
+        guard().keep()
+    };
     #[cfg(not(windows))]
-    let started: Result<(), String> = Ok(());
+    let started: Result<(), String> = {
+        let _ = port;
+        Ok(())
+    };
     let mut failed = lock(&FAILED);
     if let Err(e) = &started {
         if !*failed {
@@ -47,8 +58,8 @@ pub(crate) fn keep() {
         }
     }
     *failed = started.is_err();
-    // правила нужны будут сразу, например перед сном: собираем заранее
-    std::thread::spawn(|| drop(wanted_rules()));
+    GUARDED.store(started.is_ok(), Ordering::SeqCst);
+    warm();
 }
 
 /// Отпустить замороженное, не дожидаясь остального выхода.
@@ -82,9 +93,33 @@ pub(crate) fn freezer() -> Arc<dyn Freeze> {
 }
 
 /// Замораживаются только программы, включённые в настройках: выключенная ходит мимо прокси по воле человека.
-fn wanted_ids() -> Vec<&'static str> {
-    let c = load().unwrap_or_default();
-    APPS.iter().filter(|a| routed(&c, a.app_id())).map(|a| a.id).collect()
+fn wanted_ids(c: &Config) -> Vec<&'static str> {
+    APPS.iter().filter(|a| routed(c, a.app_id())).map(|a| a.id).collect()
+}
+
+/// Для каких программ держать правила наготове; None — заморозка не нужна.
+static WARM: Mutex<Option<Vec<&'static str>>> = Mutex::new(None);
+
+/// Правила нужны будут сразу, например перед сном, поэтому собираются заранее — но только при включённой заморозке.
+pub(crate) fn settings_changed(c: &Config) {
+    *lock(&WARM) = (c.freeze && c.system_pac).then(|| wanted_ids(c));
+    warm();
+}
+
+/// Собрать правила в стороне, если нужны и устарели.
+fn warm() {
+    let Some(ids) = lock(&WARM).clone() else { return };
+    // занято — их как раз собирают
+    let Ok(built) = BUILT.try_lock() else { return };
+    if stale(built.as_ref().map(|(at, of, _)| (at.elapsed(), of.as_slice())), &ids) {
+        drop(built);
+        std::thread::spawn(move || drop(rules_for(ids)));
+    }
+}
+
+/// `built` — возраст собранных правил и для каких программ они.
+fn stale(built: Option<(Duration, &[&str])>, ids: &[&str]) -> bool {
+    built.is_none_or(|(age, of)| of != ids || age >= RULES_AGE)
 }
 
 /// Включён ли набор адресов, который отвечает за маршрут программы.
@@ -97,18 +132,61 @@ fn routed(c: &Config, app: AppId) -> bool {
     sets.get(&set) == Some(&true)
 }
 
-/// Правила для включённых программ. Настоящие — только в выпускной сборке (см. `system_rules`).
+/// Когда собраны, для каких программ и сами правила.
+type Built = (Instant, Vec<&'static str>, Rules);
+static BUILT: Mutex<Option<Built>> = Mutex::new(None);
+
+/// Правила для включённых программ: для заморозки.
 fn wanted_rules() -> Rules {
-    type Built = (Instant, Vec<&'static str>, Rules);
-    static BUILT: Mutex<Option<Built>> = Mutex::new(None);
-    let ids = wanted_ids();
+    rules_for(wanted_ids(&load().unwrap_or_default()))
+}
+
+/// Настоящие — только в выпускной сборке (см. `system_rules`).
+fn rules_for(ids: Vec<&'static str>) -> Rules {
     let mut built = lock(&BUILT);
     match built.as_ref() {
-        Some((at, of, rules)) if *of == ids && at.elapsed() < RULES_AGE => rules.clone(),
+        Some((at, of, rules)) if !stale(Some((at.elapsed(), of)), &ids) => rules.clone(),
         _ => {
             let rules = system_rules(&ids, vec![own_dir().to_string_lossy().into_owned()]);
             *built = Some((Instant::now(), ids, rules.clone()));
             rules
+        }
+    }
+}
+
+/// Замена релея внутри самой программы — та же, что у сторожа: пока релей не поднят, а Windows смотрит на его порт,
+/// PAC кто-то должен отдавать, иначе браузеры идут напрямую. Пока значение живо, порт занят.
+pub(crate) struct StandIn {
+    wanted: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    port: u16,
+    token: String,
+}
+
+impl StandIn {
+    pub(crate) fn start(port: u16, token: String) -> StandIn {
+        let wanted = Arc::new(AtomicBool::new(true));
+        let still = wanted.clone();
+        let thread = std::thread::spawn(move || {
+            // снова, если замену попросил уйти кто-то другой (деинсталлятор) или порт долго был занят
+            while still.load(Ordering::SeqCst) {
+                stand_in(port, || still.load(Ordering::SeqCst));
+            }
+        });
+        StandIn { wanted, thread: Some(thread), port, token }
+    }
+}
+
+impl Drop for StandIn {
+    /// Возвращается, когда порт уже свободен для релея.
+    fn drop(&mut self) {
+        self.wanted.store(false, Ordering::SeqCst);
+        // без просьбы замена замечает это только раз в секунду
+        if guard_serves(self.port) {
+            request_quit(self.port, &self.token);
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -130,5 +208,24 @@ pub(crate) fn wait_port(port: u16) {
     let started = Instant::now();
     while port > 0 && !port_free(port) && started.elapsed() < Duration::from_secs(2) {
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Было: правила собирались каждые пять секунд и при выключенной заморозке.
+    #[test]
+    fn rules_are_kept_warm_only_while_freezing_is_on() {
+        let on = Config { freeze: true, system_pac: true, ..Config::default() };
+        for off in [Config { freeze: false, ..on.clone() }, Config { system_pac: false, ..on.clone() }] {
+            settings_changed(&off);
+            assert!(lock(&WARM).is_none() && lock(&BUILT).is_none());
+        }
+        assert!(stale(None, &["claude"]), "ещё не собирали");
+        assert!(!stale(Some((Duration::from_secs(5), &["claude"])), &["claude"]));
+        assert!(stale(Some((RULES_AGE, &["claude"])), &["claude"]));
+        assert!(stale(Some((Duration::ZERO, &["claude"])), &["claude", "codex"]));
     }
 }

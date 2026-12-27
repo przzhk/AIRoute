@@ -136,15 +136,24 @@ pub async fn ip_and_country(port: u16) -> Result<(String, String), String> {
 
 /// Скорость скачивания через прокси, Мбит/с.
 pub async fn speed(port: u16) -> Result<f64, String> {
+    download_speed(port, "https://speed.cloudflare.com/__down?bytes=25000000").await
+}
+
+async fn download_speed(port: u16, url: &str) -> Result<f64, String> {
     let cl = client_via_relay(port, Duration::from_secs(40));
     let t = Instant::now();
-    let mut r = cl.get("https://speed.cloudflare.com/__down?bytes=25000000").send().await.map_err(|e| explain(&e))?;
+    let mut r = cl.get(url).send().await.map_err(|e| explain(&e))?;
     if !r.status().is_success() {
         return Err(format!("сервер скорости ответил {}", r.status()));
     }
     let mut total = 0u64;
-    while let Ok(Some(chunk)) = r.chunk().await {
-        total += chunk.len() as u64;
+    loop {
+        match r.chunk().await {
+            Ok(Some(chunk)) => total += chunk.len() as u64,
+            // обрыв до первого байта — это ошибка, а не скорость 0 Мбит/с
+            Err(e) if total == 0 => return Err(explain(&e)),
+            _ => break,
+        }
         if t.elapsed() > Duration::from_secs(12) {
             break;
         }
@@ -268,6 +277,13 @@ mod tests {
         assert_eq!((got.items.len(), got.ip, got.country), (1, None, None));
         let v = serde_json::to_value(&got.items[0]).unwrap();
         assert_eq!((v["id"].as_str(), v["name"].as_str(), v["status"].as_str(), v["ms"].is_null()), (Some("conn"), Some("Связь с прокси"), Some("fail"), true));
+    }
+
+    #[tokio::test]
+    async fn a_download_broken_before_the_first_byte_is_an_error_not_zero_speed() {
+        let port = fake_relay("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n", Duration::ZERO).await;
+        let got = download_speed(port, "http://speed.test/").await;
+        assert!(got.is_err(), "{got:?}");
     }
 
     /// C4: на 407 от своего релея hyper-util пишет «proxy authorization required» — это тоже про пароль.

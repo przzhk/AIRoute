@@ -2,7 +2,7 @@
 
 use super::super::{KnownApp, APPS};
 use super::env::expand_vars;
-use super::process::{image_path, Snapshot};
+use super::process::{image_path, is_desktop, Snapshot};
 use super::util::on_com_thread;
 use std::cell::LazyCell;
 use std::collections::HashMap;
@@ -88,12 +88,15 @@ pub(super) fn split_icon_spec(raw: &str) -> (&str, i32) {
     (path.trim().trim_matches('"'), index)
 }
 
-/// Существующий exe программы из строки кандидата.
-/// Деинсталляторы и файлы из WindowsApps не подходят: их нельзя запустить напрямую.
-pub(super) fn launchable(raw: &str) -> Option<PathBuf> {
+/// Существующий exe именно этой программы из строки кандидата. Файлы из WindowsApps не подходят: их нельзя
+/// запустить напрямую. Остальное отсекает имя: запись winget «Claude Code» начинается так же, как «Claude».
+pub(super) fn launchable(app: &KnownApp, raw: &str) -> Option<PathBuf> {
     let p = expand_vars(split_icon_spec(raw).0);
-    let low = p.to_lowercase();
-    (low.ends_with(".exe") && !low.contains("\\windowsapps\\") && !low.contains("unins") && Path::new(&p).is_file()).then(|| p.into())
+    let path = Path::new(&p);
+    let named = path.file_name().is_some_and(|n| app.exes.iter().any(|x| n.to_string_lossy().eq_ignore_ascii_case(x)));
+    // у тёзки программы для терминала рядом лежат файлы окна; заглушка установщика держит их в папке версии
+    let window = || !app.cli_namesake || is_desktop(&p) || p.eq_ignore_ascii_case(&expand_vars(app.stub));
+    (named && !p.to_lowercase().contains("\\windowsapps\\") && path.is_file() && window()).then(|| p.into())
 }
 
 // ---------- Microsoft Store ----------
@@ -143,6 +146,15 @@ fn in_store(names: &[String], app: &KnownApp) -> bool {
     app.appx.iter().any(|part| names.iter().any(|n| name_contains(n, part)))
 }
 
+/// Стоит ли программа из Store — по списку пакетов пользователя в реестре. Это одно чтение ключа без обхода самих
+/// пакетов, поэтому годится для опроса раз в несколько секунд.
+pub fn package_registered(id: &str) -> bool {
+    const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(PACKAGES) else { return false };
+    let names: Vec<String> = key.enum_keys().flatten().collect();
+    APPS.iter().any(|a| a.id == id && in_store(&names, a))
+}
+
 /// PATH всего компьютера: установщики «для всех» пишут туда.
 pub fn machine_path() -> String {
     let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
@@ -163,7 +175,7 @@ pub fn installed_apps() -> HashMap<String, bool> {
     let local = local_app_data();
     APPS.iter()
         .map(|a| {
-            let on_disk = || candidates(a, std::iter::empty(), &local, &entries).any(|p| launchable(&p).is_some());
+            let on_disk = || candidates(a, std::iter::empty(), &local, &entries).any(|p| launchable(a, &p).is_some());
             (a.id.to_string(), snapshot.runs(a) || on_disk() || in_store(&store, a))
         })
         .collect()
@@ -173,31 +185,36 @@ pub fn installed_apps() -> HashMap<String, bool> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn launchable_needs_a_real_exe() {
-        let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("Cursor.exe");
-        assert!(launchable(exe.to_str().unwrap()).is_none(), "ярлык на удалённую программу");
-        for n in ["Cursor.exe", "unins000.exe", "app.ico"] {
-            std::fs::write(d.path().join(n), b"x").unwrap();
-        }
-        assert_eq!(launchable(&format!("\"{}\",0", exe.display())), Some(exe));
-        assert!(launchable(d.path().join("unins000.exe").to_str().unwrap()).is_none());
-        assert!(launchable(d.path().join("app.ico").to_str().unwrap()).is_none());
+    fn known(id: &str) -> &'static KnownApp {
+        APPS.iter().find(|a| a.id == id).unwrap()
     }
 
     #[test]
-    fn launchable_rejects_windowsapps_and_uninstallers_anywhere() {
+    fn launchable_needs_a_real_exe() {
+        let cursor = known("cursor");
         let d = tempfile::tempdir().unwrap();
-        for dir in ["WindowsApps", "Unins tools", "ok"] {
+        let exe = d.path().join("Cursor.exe");
+        assert!(launchable(cursor, exe.to_str().unwrap()).is_none(), "ярлык на удалённую программу");
+        for n in ["Cursor.exe", "unins000.exe", "app.ico"] {
+            std::fs::write(d.path().join(n), b"x").unwrap();
+        }
+        assert_eq!(launchable(cursor, &format!("\"{}\",0", exe.display())), Some(exe));
+        assert!(launchable(cursor, d.path().join("unins000.exe").to_str().unwrap()).is_none());
+        assert!(launchable(cursor, d.path().join("app.ico").to_str().unwrap()).is_none());
+    }
+
+    #[test]
+    fn launchable_rejects_windowsapps_anywhere() {
+        let app = KnownApp { exes: &["a.exe"], ..*known("cursor") };
+        let d = tempfile::tempdir().unwrap();
+        for dir in ["WindowsApps", "ok"] {
             std::fs::create_dir(d.path().join(dir)).unwrap();
             std::fs::write(d.path().join(dir).join("a.exe"), b"x").unwrap();
         }
-        assert!(launchable(d.path().join(r"WindowsApps\a.exe").to_str().unwrap()).is_none());
-        assert!(launchable(d.path().join(r"Unins tools\a.exe").to_str().unwrap()).is_none());
-        assert!(launchable(&format!("\"{}\",-101", d.path().join(r"ok\a.exe").display())).is_some());
+        assert!(launchable(&app, d.path().join(r"WindowsApps\a.exe").to_str().unwrap()).is_none());
+        assert!(launchable(&app, &format!("\"{}\",-101", d.path().join(r"ok\a.exe").display())).is_some());
         std::env::set_var("AIROUTE_TEST_DIR", d.path());
-        assert!(launchable(r"%AIROUTE_TEST_DIR%\ok\a.exe").is_some());
+        assert!(launchable(&app, r"%AIROUTE_TEST_DIR%\ok\a.exe").is_some());
     }
 
     #[test]
@@ -234,6 +251,34 @@ mod tests {
             assert!(name_starts(name, cursor.start_names), "{name}");
         }
         assert!(!name_starts("Grok Build CLI", cursor.start_names));
+    }
+
+    /// Было: Claude Code из winget показывался как установленный Claude, а «Запустить» запускало его без окна.
+    #[test]
+    fn claude_code_from_winget_is_not_the_desktop_program() {
+        let claude = known("claude");
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("claude.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let folder = d.path().to_str().unwrap().to_string();
+        let found = || {
+            let list = vec![entry("Claude Code", None, Some(&folder))];
+            let entries = LazyCell::new(move || list);
+            let mine = candidates(claude, std::iter::empty(), &folder, &entries).filter(|p| p.starts_with(&folder));
+            let mut mine = mine.filter_map(|p| launchable(claude, &p));
+            mine.next()
+        };
+        assert_eq!(found(), None);
+        std::fs::create_dir(d.path().join("resources")).unwrap();
+        std::fs::write(d.path().join(r"resources\app.asar"), b"x").unwrap();
+        assert_eq!(found(), Some(exe), "программа с окном");
+        // заглушка Squirrel: файлов окна рядом с ней нет
+        let stub = d.path().join("stub").join("claude.exe");
+        std::fs::create_dir(d.path().join("stub")).unwrap();
+        std::fs::write(&stub, b"x").unwrap();
+        let text: &'static str = stub.to_str().unwrap().to_string().leak();
+        assert_eq!(launchable(&KnownApp { stub: text, ..*claude }, text), Some(stub.clone()));
+        assert_eq!(launchable(claude, text), None);
     }
 
     #[test]

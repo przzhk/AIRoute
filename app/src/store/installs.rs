@@ -78,7 +78,10 @@ impl Installs {
                 return self.forget(target);
             }
             // свежие сведения берём до того, как убрать линию: иначе мелькнёт «не установлен»
+            // помощник Antigravity без переменных Windows ходит напрямую: «подключён» было бы неправдой
+            let mut helper_direct = false;
             if let Ok(state) = api::state().await {
+                helper_direct = target == Installable::App(AppId::Antigravity) && !state.env_vars;
                 store.app.publish(state);
             }
             if let Installable::App(_) = target {
@@ -87,7 +90,7 @@ impl Installs {
             match done {
                 Ok(()) => {
                     self.forget(target);
-                    store.toasts.ok(format!("{name} установлен и подключён"));
+                    store.toasts.ok(format!("{name} установлен{}", if helper_direct { "" } else { " и подключён" }));
                 }
                 // программа встала, но не подключилась: кнопка установки ей больше не нужна
                 Err(e) if matches!(target, Installable::App(app) if store.native.installed().with_untracked(|all| all.get(&app) == Some(&true))) => {

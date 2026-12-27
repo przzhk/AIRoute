@@ -10,6 +10,7 @@ use airoute_core::link::backoff;
 use airoute_core::config::Config;
 use airoute_core::relay::{pick_port, relay_alive, Relay};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -62,9 +63,12 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
             return Err("AIRoute завершает работу".into());
         }
         st.set_relay_state(RelayState::Starting);
-    }
-    if let Ok(c) = load() {
-        pac_guard::take_port_back(preferred, &c.token);
+        // до просьбы к сторожу: своя замена отвечает так же, как он. Всё под замком: сторожа, которому порт только что
+        // передала остановка для обновления, просить уйти нельзя
+        st.free_port();
+        if let Ok(c) = load() {
+            pac_guard::take_port_back(preferred, &c.token);
+        }
     }
     let result = listen(app, preferred).and_then(|port| wait_ready(app, port));
     let _guard = apply_guard();
@@ -77,12 +81,14 @@ fn start_relay(app: &AppHandle, preferred: u16) -> Result<u16, String> {
     match &result {
         Ok(port) => {
             // до того, как Windows начнёт указывать на PAC
-            pac_guard::keep();
+            pac_guard::keep(*port);
             st.set_relay_state(RelayState::Ready(*port));
         }
         Err(e) => {
             stop_listener(app);
             st.set_relay_state(RelayState::Failed(e.clone()));
+            // программу могут закрыть, пока релея нет: порт тогда займёт сторож
+            pac_guard::keep(hold_port(&st, preferred));
         }
     }
     result
@@ -97,11 +103,7 @@ fn listen(app: &AppHandle, preferred: u16) -> Result<u16, String> {
     if st.relay_state() != RelayState::Starting {
         return Err("Запуск отменён".into());
     }
-    Config::update(|c| {
-        c.relay_port = port;
-        Ok(())
-    })
-    .map_err(|e| format!("не удалось сохранить порт релея: {e}"))?;
+    save_port(app, port, preferred).map_err(|e| format!("не удалось сохранить порт релея: {e}"))?;
     let relay = new_relay(app, port);
     *lock(&st.relay) = Some(relay.clone());
     let notice = Ended(app.clone(), port);
@@ -110,6 +112,29 @@ fn listen(app: &AppHandle, preferred: u16) -> Result<u16, String> {
         relay.serve(listener).await;
     }));
     Ok(port)
+}
+
+/// Запоминает порт релея. Файл настроек, испорченный уже на ходу, чинится здесь же, как при запуске: иначе релей
+/// не поднимется, пока программу не перезапустят.
+fn save_port(app: &AppHandle, port: u16, preferred: u16) -> Result<(), String> {
+    let save = || {
+        Config::update(|c| {
+            c.relay_port = port;
+            Ok(())
+        })
+    };
+    let Err(e) = save() else { return Ok(()) };
+    if let Ok(Some(said)) = Config::recover() {
+        log_line(&said);
+        notify(app, "AIRoute: настройки восстановлены", &said);
+        return save().map(drop);
+    }
+    // порт тот же, что уже записан: релею незачем стоять из-за файла, который сейчас не пишется
+    if port == preferred {
+        log_line(&format!("порт релея не перезаписан: {e}"));
+        return Ok(());
+    }
+    Err(e)
 }
 
 /// Замечает конец слушателя сразу, а не на следующем обходе. Остановленный нарочно релей `relay_lost` пропускает:
@@ -154,8 +179,17 @@ fn wait_ready(app: &AppHandle, port: u16) -> Result<u16, String> {
     Err(format!("релей на порту {port} не ответил"))
 }
 
+/// Занимает заменой порт, который теперь записан в настройках (запуск мог сменить его), иначе `port`. Возвращает его.
+fn hold_port(st: &AppState, port: u16) -> u16 {
+    let c = load().ok();
+    let port = c.as_ref().map(|c| c.relay_port).filter(|&p| p > 0).unwrap_or(port);
+    st.hold_port(port, c.map(|c| c.token).unwrap_or_default());
+    port
+}
+
 pub(crate) fn stop_listener(app: &AppHandle) {
     let st = app.state::<AppState>();
+    st.free_port();
     if let Some(task) = lock(&st.listener).take() {
         task.abort();
     }
@@ -173,6 +207,7 @@ pub(crate) fn relay_lost(app: &AppHandle, port: u16, why: String) {
         }
         st.set_relay_state(RelayState::Failed(why.clone()));
         stop_listener(app);
+        hold_port(&st, port);
     }
     log_line(&why);
     if let Some(link) = link(app) {
@@ -184,17 +219,28 @@ pub(crate) fn relay_lost(app: &AppHandle, port: u16, why: String) {
 
 /// Поднимает релей после сбоя, всё реже. Без защиты — три раза, с ней — пока не получится.
 fn restart_relay(app: &AppHandle, port: u16) {
+    /// Релей уже поднимают: два таких цикла оставили бы два слушателя.
+    static RUNNING: AtomicBool = AtomicBool::new(false);
     let st = app.state::<AppState>();
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let mut attempt = 0;
     loop {
         attempt += 1;
         std::thread::sleep(backoff(attempt));
-        // выход из программы или релей уже поднял кто-то другой
-        if !matches!(st.relay_state(), RelayState::Failed(_)) {
-            return;
+        {
+            // под замком состояния: иначе новый сбой мог бы застать цикл ещё идущим, а он уже уходит
+            let _guard = apply_guard();
+            // выход из программы или релей уже поднял кто-то другой
+            if !matches!(st.relay_state(), RelayState::Failed(_)) {
+                RUNNING.store(false, Ordering::SeqCst);
+                return;
+            }
         }
         match start_relay(app, port) {
             Ok(_) => {
+                RUNNING.store(false, Ordering::SeqCst);
                 reconcile(app);
                 return;
             }
@@ -208,6 +254,7 @@ fn restart_relay(app: &AppHandle, port: u16) {
             notify(app, "AIRoute: ошибка релея", "Локальный релей не запускается, пробую снова. Сервисы ИИ пока закрыты.");
         }
     }
+    RUNNING.store(false, Ordering::SeqCst);
     // выход во время последней попытки — не сбой релея
     if st.stopped() {
         return;

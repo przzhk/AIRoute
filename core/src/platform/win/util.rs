@@ -12,10 +12,19 @@ pub fn replace_file(new: &Path, old: &Path) -> std::io::Result<()> {
         return std::fs::rename(new, old);
     }
     let path = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
-    let (old, new) = (path(old), path(new));
+    let (old_w, new_w) = (path(old), path(new));
     // SAFETY: обе строки кончаются нулём и живут до конца вызова
-    unsafe { ReplaceFileW(PCWSTR(old.as_ptr()), PCWSTR(new.as_ptr()), PCWSTR::null(), REPLACE_FILE_FLAGS(0), None, None) }
-        .map_err(|e| std::io::Error::other(e.to_string()))
+    let replaced = unsafe { ReplaceFileW(PCWSTR(old_w.as_ptr()), PCWSTR(new_w.as_ptr()), PCWSTR::null(), REPLACE_FILE_FLAGS(0), None, None) };
+    after_replace(replaced.map_err(|e| std::io::Error::other(e.to_string())), new, old)
+}
+
+/// Windows могла убрать прежний файл, а новый на его место не поставить (ERROR_UNABLE_TO_MOVE_REPLACEMENT): тогда он
+/// ставится переименованием.
+fn after_replace(replaced: std::io::Result<()>, new: &Path, old: &Path) -> std::io::Result<()> {
+    match replaced {
+        Err(_) if !old.exists() => std::fs::rename(new, old),
+        done => done,
+    }
 }
 
 /// Строка UTF-16 с нулём в конце.
@@ -57,4 +66,24 @@ pub(super) fn on_com_thread<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> 
         .ok()
         .flatten()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Было: если Windows убрала прежний файл, а новый поставить не смогла, пропадали оба, а с ними чужие настройки.
+    #[test]
+    fn the_new_text_survives_a_replace_that_lost_the_old_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (new, old) = (d.path().join("new"), d.path().join("settings.json"));
+        let refused = || Err(std::io::Error::other("1176"));
+        std::fs::write(&new, "2").unwrap();
+        after_replace(refused(), &new, &old).unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "2");
+        // прежний на месте — это обычный отказ
+        std::fs::write(&new, "3").unwrap();
+        assert!(after_replace(refused(), &new, &old).is_err());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "2");
+    }
 }

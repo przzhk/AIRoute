@@ -69,15 +69,21 @@ unsafe extern "system" fn on_power(_: *const c_void, kind: u32, _: *const c_void
 }
 
 fn changed() {
-    let (now, up) = network();
-    {
-        let mut last = lock(&LAST);
-        if *last == now {
-            return;
-        }
+    changed_in(&LAST, network, |up| {
+        super::watch::network_changed();
+        tell(Signal::Network { up });
+    });
+}
+
+/// Извещения о маршрутах и адресах приходят своими потоками. Слепок, сравнение и сообщение идут под одним замком:
+/// иначе более старый слепок лёг бы последним, и на рабочей сети так и осталось бы «нет сети».
+fn changed_in(last: &Mutex<Vec<String>>, look: impl FnOnce() -> (Vec<String>, bool), tell: impl FnOnce(bool)) {
+    let mut last = lock(last);
+    let (now, up) = look();
+    if *last != now {
         *last = now;
+        tell(up);
     }
-    tell(Signal::Network { up });
 }
 
 /// SAFETY: вызывающий передаёт адрес из таблицы Windows.
@@ -148,6 +154,26 @@ mod tests {
     #[test]
     fn the_network_snapshot_is_stable() {
         assert_eq!(network(), network());
+    }
+
+    #[test]
+    fn a_slow_older_look_at_the_network_is_not_told_last() {
+        let (last, told) = (Mutex::new(vec![]), Mutex::new(vec![]));
+        let (looking, started) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let older = || {
+                    looking.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    (vec!["старая".to_string()], false)
+                };
+                changed_in(&last, older, |up| lock(&told).push(up));
+            });
+            started.recv().unwrap();
+            changed_in(&last, || (vec!["новая".to_string()], true), |up| lock(&told).push(up));
+        });
+        assert_eq!(*lock(&told), [false, true]);
+        assert_eq!(*lock(&last), ["новая"]);
     }
 
     #[test]

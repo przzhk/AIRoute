@@ -171,6 +171,10 @@ pub fn home_dir() -> PathBuf {
 pub fn config_path() -> PathBuf {
     app_dir().join("config.json")
 }
+/// Последняя удачная копия настроек: из неё они восстанавливаются, если config.json испорчен.
+fn good_copy_path() -> PathBuf {
+    app_dir().join("config.json.bak")
+}
 pub fn log_path() -> PathBuf {
     app_dir().join("service.log")
 }
@@ -195,32 +199,93 @@ impl Config {
         let _g = crate::lock(&LOCK);
         match std::fs::read(config_path()) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-            Err(e) => Err(e.to_string()),
-            Ok(b) => {
-                let mut c: Config = serde_json::from_slice(&b)
-                    .map_err(|e| format!("config.json повреждён и не читается — поправьте его или удалите: {e}"))?;
-                if c.groups.is_empty() {
-                    c.groups = Config::default().groups;
+            Err(e) => Err(format!("не удалось прочитать config.json: {e}")),
+            Ok(b) => Config::parse(&b).map(|(c, _)| c),
+        }
+    }
+
+    /// Настройки из байтов config.json и число секретов, которые не расшифровались.
+    fn parse(b: &[u8]) -> Result<(Config, usize), String> {
+        // «Блокнот» ставит в начало файла метку UTF-8 — это не порча
+        let mut c: Config = serde_json::from_slice(b.strip_prefix("\u{feff}".as_bytes()).unwrap_or(b))
+            .map_err(|e| format!("config.json повреждён и не читается: {e}"))?;
+        if c.groups.is_empty() {
+            c.groups = Config::default().groups;
+        }
+        c.migrate();
+        if let Some(p) = c.proxy.take() {
+            if c.proxies.is_empty() {
+                c.proxies.push(ProxyEntry { id: new_id(), name: "Основной".into(), proxy: p });
+            }
+        }
+        let lost = c.reveal();
+        if !c.proxies.iter().any(|e| e.id == c.active) {
+            c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
+        }
+        Ok((c, lost))
+    }
+
+    /// Расшифровывает секреты. Нерасшифрованный остаётся пустым — такой прокси неполный, остальные работают.
+    /// Возвращает, сколько не вышло.
+    fn reveal(&mut self) -> usize {
+        let mut lost = 0;
+        for proxy in self.proxies.iter_mut().map(|e| &mut e.proxy).chain(self.proxy.as_mut()) {
+            for secret in secrets(proxy) {
+                let open = crate::platform::unprotect(secret);
+                lost += usize::from(open.is_empty() && secret.starts_with("dpapi:"));
+                *secret = open;
+            }
+        }
+        // без ключа всё работает, поэтому нерасшифрованный просто забывается
+        self.proxycheck_key = crate::platform::unprotect(&self.proxycheck_key);
+        lost
+    }
+
+    /// Проверка настроек при запуске. Испорченный файл откладывается в config.broken-<дата>.json, на его место
+    /// встаёт последняя удачная копия, а без неё — настройки по умолчанию. Ok(Some) — что об этом сказать человеку.
+    /// Err — файл сейчас не читается (это не порча): ничего не тронуто, и запускаться с чужими настройками нельзя.
+    pub fn recover() -> Result<Option<String>, String> {
+        let _g = crate::lock(&LOCK);
+        let path = config_path();
+        let Some(bytes) = read_patiently(&path)? else { return Ok(None) };
+        match Config::parse(&bytes) {
+            Ok((c, 0)) => {
+                // 2.7.0 хранила UUID и пароли ссылок открыто: такой файл (и его копия) переписывается сразу
+                if has_open_secrets(&bytes) {
+                    drop(_g);
+                    // не вышло — повторится при следующем запуске
+                    let _ = c.save();
+                    return Ok(None);
                 }
-                c.migrate();
-                if let Some(p) = c.proxy.take() {
-                    if c.proxies.is_empty() {
-                        c.proxies.push(ProxyEntry { id: new_id(), name: "Основной".into(), proxy: p });
+                if std::fs::read(good_copy_path()).ok().as_ref() != Some(&bytes) {
+                    let _ = crate::owned::write_atomic(&good_copy_path(), &bytes);
+                }
+                Ok(None)
+            }
+            Ok((_, _)) => {
+                // при первом же сохранении зашифрованное пропадёт, поэтому копия файла остаётся
+                let aside = set_aside(&bytes)?;
+                Ok(Some(format!(
+                    "Windows не смогла расшифровать часть паролей прокси (сменили пароль учётной записи или перенесли профиль). \
+                     Введите их заново: такие прокси помечены как неполные. Прежний файл настроек сохранён: {}",
+                    aside.display()
+                )))
+            }
+            Err(e) => {
+                // занятая копия — не отсутствие копии: ошибка здесь, пока ничего не тронуто
+                let good = read_patiently(&good_copy_path())?.filter(|b| Config::parse(b).is_ok());
+                let aside = set_aside(&bytes)?;
+                let restored = match good {
+                    Some(good) => {
+                        crate::owned::write_atomic(&path, &good)?;
+                        "Настройки восстановлены из последней удачной копии."
                     }
-                }
-                for e in c.proxies.iter_mut() {
-                    let secret = crate::platform::unprotect(&e.proxy.pass);
-                    if e.proxy.pass.starts_with("dpapi:") && secret.is_empty() {
-                        return Err("Не удалось расшифровать прокси в config.json. Откройте AIRoute в исходной учётной записи Windows.".into());
+                    None => {
+                        std::fs::remove_file(&path).map_err(|e| format!("не удалось убрать {}: {e}", path.display()))?;
+                        "Удачной копии нет, поэтому настройки начаты заново: добавьте прокси."
                     }
-                    e.proxy.pass = secret;
-                }
-                // без ключа всё работает, поэтому нерасшифрованный просто забывается
-                c.proxycheck_key = crate::platform::unprotect(&c.proxycheck_key);
-                if !c.proxies.iter().any(|e| e.id == c.active) {
-                    c.active = c.proxies.first().map(|e| e.id.clone()).unwrap_or_default();
-                }
-                Ok(c)
+                };
+                Ok(Some(format!("{e}\n\n{restored} Испорченный файл сохранён: {}", aside.display())))
             }
         }
     }
@@ -282,11 +347,16 @@ impl Config {
         let _g = crate::lock(&LOCK);
         let mut disk = self.clone();
         for e in disk.proxies.iter_mut() {
-            e.proxy.pass = crate::platform::try_protect(&e.proxy.pass)?;
+            for secret in secrets(&mut e.proxy) {
+                *secret = crate::platform::try_protect(secret)?;
+            }
         }
         disk.proxycheck_key = crate::platform::try_protect(&disk.proxycheck_key)?;
         let body = serde_json::to_vec_pretty(&disk).map_err(|e| e.to_string())?;
-        crate::owned::write_atomic(&config_path(), &body)
+        crate::owned::write_atomic(&config_path(), &body)?;
+        // настройки уже сохранены: без копии всё работает, поэтому её неудача — не ошибка
+        let _ = crate::owned::write_atomic(&good_copy_path(), &body);
+        Ok(())
     }
 
     /// Единственный способ изменить сохранённые настройки: читает свежую копию с диска,
@@ -430,6 +500,8 @@ impl Config {
             return Err("это не файл настроек AIRoute".into());
         }
         let mut c: Config = serde_json::from_value(inner).map_err(|e| format!("это не файл настроек AIRoute: {e}"))?;
+        // копия config.json несёт секреты зашифрованными: без этого save зашифровал бы их второй раз
+        c.reveal();
         c.migrate();
         Ok(c)
     }
@@ -504,6 +576,50 @@ impl Config {
     }
 }
 
+/// Что в файле лежит зашифрованным: пароль (у прокси по ссылке это вся ссылка), а у него же и логин —
+/// там UUID или пароль из ссылки.
+fn secrets(p: &mut Proxy) -> impl Iterator<Item = &mut String> {
+    let link = p.via_singbox();
+    [Some(&mut p.pass), link.then_some(&mut p.user)].into_iter().flatten()
+}
+
+/// Есть ли в файле настроек незашифрованный секрет.
+fn has_open_secrets(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let Ok(mut c) = serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')) else { return false };
+    let open = |s: &mut String| !s.is_empty() && !s.starts_with("dpapi:");
+    c.proxies.iter_mut().map(|e| &mut e.proxy).chain(c.proxy.as_mut()).any(|p| secrets(p).any(open))
+}
+
+/// None — файла нет. Занятый или недоступный на миг файл (антивирус, синхронизация) читается со второго раза.
+fn read_patiently(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    let mut left = 10;
+    loop {
+        match std::fs::read(path) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if left == 0 => return Err(format!("не удалось прочитать {}: {e}", path.display())),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
+        }
+        left -= 1;
+    }
+}
+
+/// Копия файла настроек под именем config.broken-<дата>.json: прежние копии не затираются, та же самая не повторяется.
+fn set_aside(bytes: &[u8]) -> Result<PathBuf, String> {
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    let mut n = 1;
+    loop {
+        let suffix = if n == 1 { String::new() } else { format!("-{n}") };
+        let path = app_dir().join(format!("config.broken-{date}{suffix}.json"));
+        match std::fs::read(&path) {
+            Ok(old) if old != bytes => n += 1,
+            Ok(_) => return Ok(path),
+            Err(_) => return crate::owned::write_atomic(&path, bytes).map(|()| path),
+        }
+    }
+}
+
 pub fn new_id() -> String {
     use rand::Rng;
     let b: [u8; 6] = rand::thread_rng().gen();
@@ -545,7 +661,7 @@ mod tests {
     fn server_links(uuid: &str, works: [bool; 2]) -> Vec<(Proxy, bool)> {
         let link = |raw: String| crate::proxy::parse_proxy(&raw).unwrap();
         vec![
-            (link(format!("vless://{uuid}@203.0.113.5:443?security=reality&pbk=k")), works[0]),
+            (link(format!("vless://{uuid}@203.0.113.5:443?security=reality&pbk={}", "k".repeat(43))), works[0]),
             (link(format!("hysteria2://{uuid}@203.0.113.5:443")), works[1]),
         ]
     }

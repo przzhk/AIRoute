@@ -7,7 +7,9 @@
   #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
     background: #0f0f15; color: #aeaec0; border-radius: 12px; }
   @media (prefers-color-scheme: light) { #boot { background: #f2f2f6; color: #595969; } }
-  #boot-error { display: none; max-width: 80%; color: #ff9484; white-space: pre-wrap; }
+  /* поверх приложения, но не во весь размер: кнопки окна остаются под рукой; нажатие убирает */
+  #boot-error { position: fixed; z-index: 100; left: 12px; right: 12px; bottom: 12px; max-height: 40%; overflow: auto; padding: 10px 14px;
+    border-radius: 12px; background: #3a1714; color: #ffc2b8; white-space: pre-wrap; cursor: pointer; }
 </style>
 <!-- AIRoute 2.6, «Подъём»: путь от компьютера поднимается через страну прокси к программам, а когда выключено,
      идёт понизу мимо неё. Состояние видно по форме линии. Порядок файлов: переменные и основа, общие части, страницы. -->
@@ -24,6 +26,7 @@
 <link data-trunk rel="css" href="styles/server.css" />
 <link data-trunk rel="css" href="styles/mini.css" />
 <link data-trunk rel="css" href="styles/motion.css" />
+<link data-trunk rel="css" href="styles/contrast.css" />
 <link data-trunk rel="copy-dir" href="fonts" />
 <link data-trunk rel="copy-dir" href="assets/apps" />
 <link data-trunk rel="copy-dir" href="assets/flags" />
@@ -31,9 +34,14 @@
 <script>
   window.reportUiError = (msg) => {
     window.__TAURI_INTERNALS__?.invoke("ui_error", { msg }).catch(() => {});
-    const el = document.getElementById("boot-error");
-    el.textContent = "Ошибка интерфейса: " + msg;
-    el.style.display = "block";
+    let box = document.getElementById("boot-error");
+    if (!box) {
+      box = (document.body || document.documentElement).appendChild(document.createElement("div"));
+      box.id = "boot-error";
+      box.setAttribute("role", "alert");
+      box.onclick = () => box.remove();
+    }
+    box.textContent = "Ошибка интерфейса: " + msg;
   };
   addEventListener("error", (e) => reportUiError(`${e.message} (${e.filename}:${e.lineno})`));
   addEventListener("unhandledrejection", (e) => reportUiError(String(e.reason)));
@@ -41,7 +49,7 @@
 <link data-trunk rel="rust" data-wasm-opt="z" />
 </head>
 <body>
-<div id="boot">AIRoute загружается…<div id="boot-error"></div></div>
+<div id="boot">AIRoute загружается…</div>
 <div id="root"></div>
 </body>
 </html>

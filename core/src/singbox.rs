@@ -10,11 +10,12 @@ use crate::lock;
 use crate::proxy::parse_link;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -484,11 +485,11 @@ fn try_start(inner: &Inner, id: &str, gen: u64, outbound: &Value) -> Outcome {
     if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
         return Outcome::Exited { reason: "порт занят".into(), port_busy: true };
     }
-    let child = match spawn_singbox(bin, &config(outbound, port)) {
+    let (child, refusal) = match spawn_singbox(bin, &config(outbound, port), |e| log(inner, e)) {
         Ok(c) => c,
         Err(e) => return Outcome::Failed(e),
     };
-    wait_socks(child, port, current)
+    wait_socks(child, refusal, port, current)
 }
 
 /// Полная конфигурация sing-box: локальный вход SOCKS/HTTP на 127.0.0.1:port.
@@ -496,31 +497,68 @@ pub fn config(outbound: &Value, local_port: u16) -> Value {
     json!({
         "log": {"level": "warn", "timestamp": true},
         "inbounds": [{"type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": local_port}],
-        "outbounds": [outbound, {"type": "direct", "tag": "direct"}],
+        // только прокси: прямому выходу неоткуда взяться даже при ошибке в маршрутах
+        "outbounds": [outbound],
         "route": {"final": "proxy"}
     })
 }
 
-/// Запускает sing-box и передаёт ему настройки через stdin.
-fn spawn_singbox(bin: &Path, config: &Value) -> Result<Child, String> {
+/// Запускает sing-box и передаёт ему настройки через stdin. Из второго значения после конца процесса
+/// читается, чем sing-box объяснил отказ.
+fn spawn_singbox(bin: &Path, config: &Value, warn: impl FnOnce(String)) -> Result<(Child, Receiver<String>), String> {
     let body = serde_json::to_vec(config).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(bin);
-    cmd.args(["run", "-c", "stdin"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(["run", "-c", "stdin", "--disable-color"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().map_err(|e| format!("процесс не запустился: {e}"))?;
-    if !child.stdin.take().is_some_and(|mut input| input.write_all(&body).is_ok()) {
-        stop_child(Some(child));
-        return Err("не удалось передать настройки sing-box".into());
+    // До настроек sing-box только ждёт stdin: ни порта, ни пароля у него ещё нет. Поэтому привязка здесь не
+    // опаздывает: погибни AIRoute раньше неё, он прочтёт конец ввода и выйдет сам.
+    #[cfg(windows)]
+    if let Err(e) = crate::platform::end_with_us(&child) {
+        // прокси без привязки лучше, чем никакого
+        warn(format!("sing-box может остаться после аварийного завершения AIRoute: {e}"));
     }
-    Ok(child)
+    #[cfg(not(windows))]
+    let _ = warn;
+    let (said, refusal) = std::sync::mpsc::channel();
+    if let Some(stderr) = child.stderr.take() {
+        std::thread::spawn(move || said.send(read_refusal(stderr)));
+    }
+    // не принял настройки — значит уже выходит: это и его причину увидит wait_socks
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(&body);
+    }
+    Ok((child, refusal))
+}
+
+/// Читает stderr до конца (иначе на полной трубе sing-box встал бы) и запоминает, чем он объяснил отказ:
+/// строку FATAL или panic, а без них первую.
+fn read_refusal(stderr: impl Read) -> String {
+    let mut input = std::io::BufReader::new(stderr);
+    let (mut line, mut first, mut fatal) = (vec![], String::new(), String::new());
+    while (&mut input).take(512).read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        let text = String::from_utf8_lossy(&line).trim().to_string();
+        line.clear();
+        if fatal.is_empty() {
+            if let Some((_, why)) = text.split_once("FATAL") {
+                fatal = why.trim_start_matches(|c: char| c == '[' || c == ']' || c.is_ascii_digit()).trim().to_string();
+            } else if text.starts_with("panic:") {
+                fatal = text.clone();
+            }
+        }
+        if first.is_empty() {
+            first = text;
+        }
+    }
+    if fatal.is_empty() { first } else { fatal }
 }
 
 /// Ждёт, пока на порту ответит SOCKS именно этого процесса.
-fn wait_socks(mut child: Child, port: u16, current: impl Fn() -> bool) -> Outcome {
+fn wait_socks(mut child: Child, refusal: Receiver<String>, port: u16, current: impl Fn() -> bool) -> Outcome {
     let t = Instant::now();
     loop {
         if !current() {
@@ -529,7 +567,11 @@ fn wait_socks(mut child: Child, port: u16, current: impl Fn() -> bool) -> Outcom
         }
         if let Ok(Some(st)) = child.try_wait() {
             let port_busy = std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
-            return Outcome::Exited { reason: format!("процесс завершился ({st})"), port_busy };
+            let reason = match refusal.recv_timeout(Duration::from_secs(1)) {
+                Ok(said) if !said.is_empty() => format!("sing-box отказал: {said}"),
+                _ => format!("процесс завершился ({st})"),
+            };
+            return Outcome::Exited { reason, port_busy };
         }
         if owns_listener(child.id(), port) && socks_ready(port) && matches!(child.try_wait(), Ok(None)) {
             return Outcome::Ready(child, port);
@@ -569,6 +611,75 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         assert!(owns_listener(std::process::id(), port));
         assert!(!owns_listener(0, port));
+    }
+
+    #[test]
+    fn the_only_way_out_is_the_proxy() {
+        let config = config(&json!({"type": "vless", "tag": "proxy"}), 1);
+        assert_eq!(config["outbounds"], json!([{"type": "vless", "tag": "proxy"}]));
+        assert_eq!(config["route"]["final"], "proxy");
+    }
+
+    #[test]
+    fn the_refusal_is_the_fatal_line() {
+        let said = |text: &str| read_refusal(text.as_bytes());
+        assert_eq!(said("WARN[0000] old option\r\nFATAL[0000] initialize outbound[0]: unsupported flow: x\r\n"), "initialize outbound[0]: unsupported flow: x");
+        assert_eq!(said("panic: index out of range\n\ngoroutine 1 [running]:\n"), "panic: index out of range");
+        assert_eq!(said("\nне тот файл\nещё строка"), "не тот файл");
+        assert_eq!(said(""), "");
+        assert!(said(&"x".repeat(100_000)).len() <= 512);
+    }
+
+    /// Помощник проверки ниже: отдельная копия тестов запускает «sing-box» и обычную программу и ждёт, пока её убьют.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "запускается только проверкой singbox_ends_with_the_program"]
+    #[allow(clippy::zombie_processes)] // обычную программу и надо оставить без присмотра
+    fn job_helper() {
+        let Some(dir) = std::env::var_os("AIROUTE_JOB_TEST") else { return };
+        let (bound, _) = spawn_singbox(&Path::new(&dir).join("fake.cmd"), &json!({}), |e| panic!("{e}")).unwrap();
+        let free = Command::new(r"C:\Windows\System32\PING.EXE").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        println!("pids {} {}", bound.id(), free.id());
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    /// Было: после сбоя или принудительного завершения AIRoute её sing-box оставался с открытым портом и паролем.
+    #[test]
+    #[cfg(windows)]
+    fn singbox_ends_with_the_program() {
+        use std::io::BufRead;
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+        let d = tempfile::tempdir().unwrap();
+        // как sing-box: сначала читает настройки из stdin, потом работает
+        std::fs::write(d.path().join("fake.cmd"), "@set /p x=\r\n@ping -n 30 127.0.0.1 >nul\r\n").unwrap();
+        let mut helper = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "singbox::tests::job_helper", "--include-ignored", "--nocapture"])
+            .env("AIROUTE_JOB_TEST", d.path())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(helper.stdout.take().unwrap()).lines().map_while(Result::ok);
+        let pids: Vec<u32> = lines
+            .find_map(|l| l.split_once("pids ").map(|(_, p)| p.split_whitespace().map(|n| n.parse().unwrap()).collect()))
+            .expect("помощник не запустил процессы");
+        // описатели открыты, пока помощник жив: номера не успеют достаться другим
+        // SAFETY: описатели закрываются ниже
+        let open = |pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) }.unwrap();
+        let (bound, free) = (open(pids[0]), open(pids[1]));
+        helper.kill().unwrap();
+        helper.wait().unwrap();
+        // SAFETY: описатели открыты выше и закрываются здесь же
+        unsafe {
+            let ended = WaitForSingleObject(bound, 5000) == WAIT_OBJECT_0;
+            let survived = WaitForSingleObject(free, 500) == WAIT_TIMEOUT;
+            for process in [bound, free] {
+                let _ = TerminateProcess(process, 0);
+                let _ = CloseHandle(process);
+            }
+            assert!(ended, "sing-box пережил программу");
+            assert!(survived, "обычная программа закрыта вместе с AIRoute");
+        }
     }
 
     #[test]

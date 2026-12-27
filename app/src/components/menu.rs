@@ -28,9 +28,12 @@ fn place(button: &Element, menu: &HtmlElement) {
     set("top", under.then_some(rect.bottom() + GAP));
     set("bottom", (!under).then_some(height - rect.top() + GAP));
     let left = rect.left() + rect.width() / 2.0 < width / 2.0;
-    set("left", left.then_some(rect.left().max(GAP)));
-    set("right", (!left).then_some((width - rect.right()).max(GAP)));
-    let _ = web_sys::HtmlElement::style(menu).set_property("max-height", &format!("{}px", (if under { below } else { rect.top() } - GAP * 3.0).round()));
+    let (from_left, from_right) = (rect.left().max(GAP), (width - rect.right()).max(GAP));
+    set("left", left.then_some(from_left));
+    set("right", (!left).then_some(from_right));
+    // не шире и не выше места, что осталось до края окна: длинное название обрезается многоточием
+    set("max-width", Some(width - if left { from_left } else { from_right } - GAP));
+    set("max-height", Some((if under { below } else { rect.top() }) - GAP * 3.0));
 }
 
 fn items(menu: &Element) -> Vec<HtmlElement> {

@@ -51,6 +51,7 @@ pub struct Facts<'a> {
     /// Прокси, который выбрал человек, пока вместо него работает запасной.
     pub home: Option<&'a str>,
     pub released: bool,
+    pub protect: bool,
     /// Открытые программы, выбранные идти через прокси.
     pub open: &'a [&'a str],
 }
@@ -82,13 +83,25 @@ pub fn explain(f: &Facts) -> String {
         }
         LinkPhase::Offline => format!("Проверьте Wi-Fi или кабель. Прокси подключится сам{closed}"),
         LinkPhase::Blocked if f.released => "Прокси вышел в закрытой стране. Программы работают, но ИИ-сервисы закрыты".into(),
-        LinkPhase::Blocked => "Прокси вышел в закрытой стране. ИИ-сервисы закрыты".into(),
+        LinkPhase::Blocked if f.protect => "Прокси вышел в закрытой стране. ИИ-сервисы закрыты".into(),
+        LinkPhase::Blocked => "Прокси вышел в закрытой стране".into(),
     }
 }
 
-/// Когда следующая попытка; None — она не назначена.
-pub fn next_try(seconds: Option<i64>) -> Option<String> {
-    seconds.map(|s| if s > 0 { format!("Попытка через {s} с") } else { "Пробую снова…".into() })
+/// Кого пора перезапустить; None — некого. Настройки у ChatGPT и codex в терминале общие, и кто из них открыт со старыми,
+/// программа не различает: тогда `codex` — true и называются оба.
+pub fn restart_line(names: &[&str], codex: bool) -> Option<String> {
+    let names: Vec<&str> = names.iter().copied().chain(codex.then_some("codex в терминале")).collect();
+    (!names.is_empty()).then(|| format!("Нужен перезапуск: {}", list_text(&names)))
+}
+
+/// Что сказать о попытках, пока нет связи. None в секундах — ищем без пауз, отсчитывать нечего.
+pub fn next_try(phase: LinkPhase, seconds: Option<i64>) -> Option<String> {
+    (phase == LinkPhase::Reconnecting).then(|| match seconds {
+        Some(s) if s > 0 => format!("Попытка через {s} с"),
+        Some(_) => "Пробую снова…".into(),
+        None => "Ищу прокси…".into(),
+    })
 }
 
 #[cfg(test)]
@@ -96,7 +109,7 @@ mod tests {
     use super::*;
 
     fn facts() -> Facts<'static> {
-        Facts { phase: LinkPhase::Online, reason: "", proxy: "Мой", home: None, released: false, open: &["Claude", "ChatGPT"] }
+        Facts { phase: LinkPhase::Online, reason: "", proxy: "Мой", home: None, released: false, protect: true, open: &["Claude", "ChatGPT"] }
     }
 
     #[test]
@@ -108,9 +121,25 @@ mod tests {
         assert_eq!(explain(&lost), "«Мой» не отвечает");
         let why = Facts { reason: "Прокси не отвечает: тайм-аут", ..lost };
         assert_eq!(explain(&why), "Прокси не отвечает: тайм-аут");
-        assert_eq!(next_try(Some(8)).as_deref(), Some("Попытка через 8 с"));
-        assert_eq!(next_try(Some(0)).as_deref(), Some("Пробую снова…"));
-        assert_eq!(next_try(None), None);
+        let next = |s| next_try(LinkPhase::Reconnecting, s);
+        assert_eq!(next(Some(8)).as_deref(), Some("Попытка через 8 с"));
+        assert_eq!(next(Some(0)).as_deref(), Some("Пробую снова…"));
+        // поиск без пауз: отсчёта нет, но не молчим
+        assert_eq!(next(None).as_deref(), Some("Ищу прокси…"));
+        assert_eq!(next_try(LinkPhase::Offline, None), None);
+    }
+
+    #[test]
+    fn programs_waiting_for_a_restart_are_named_in_one_line() {
+        assert_eq!(restart_line(&[], false), None);
+        assert_eq!(restart_line(&["Antigravity"], false).as_deref(), Some("Нужен перезапуск: Antigravity"));
+        assert_eq!(restart_line(&["ChatGPT", "Antigravity"], true).as_deref(), Some("Нужен перезапуск: ChatGPT, Antigravity и codex в терминале"));
+    }
+
+    #[test]
+    fn without_protection_a_closed_country_is_not_called_closed_services() {
+        let open = Facts { phase: LinkPhase::Blocked, protect: false, ..facts() };
+        assert_eq!(explain(&open), "Прокси вышел в закрытой стране");
     }
 
     #[test]

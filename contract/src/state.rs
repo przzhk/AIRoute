@@ -21,6 +21,8 @@ pub struct State {
     pub failover: bool,
     pub relay_port: u16,
     pub relay_error: String,
+    /// Что не подключилось или не вернулось при последнем применении настроек.
+    pub apply_errors: Vec<String>,
     pub on: bool,
     pub on_since: i64,
     pub antigravity: bool,
@@ -39,6 +41,8 @@ pub struct State {
     pub extra_domains: String,
     pub domains: Vec<String>,
     pub apps: Vec<AppView>,
+    /// Открытые раньше, чем до них дошли настройки прокси: идут напрямую, пока их не перезапустят.
+    pub stale: Vec<AppId>,
     pub country: String,
     pub ip: String,
     pub version: String,
@@ -297,6 +301,7 @@ pub(crate) mod tests {
             failover: true,
             relay_port: 18765,
             relay_error: String::new(),
+            apply_errors: vec![],
             on: true,
             on_since: 1000,
             antigravity: false,
@@ -322,6 +327,7 @@ pub(crate) mod tests {
             tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, codex_cli: ToolView::default() },
             servers: vec![],
             last_update_check: None,
+            stale: vec![],
         }
     }
 
@@ -334,6 +340,7 @@ pub(crate) mod tests {
             "failover": true,
             "relayPort": 18765,
             "relayError": "",
+            "applyErrors": [],
             "on": true,
             "onSince": 1000,
             "antigravity": false,
@@ -355,6 +362,7 @@ pub(crate) mod tests {
             "ip": "1.2.3.4",
             "version": "2.5.0",
             "lastUpdateCheck": null,
+            "stale": [],
         });
         // отдельно: одному json! столько ключей не осилить
         v["link"] = json!({"phase": "reconnecting", "since": 5, "reason": "нет ответа", "nextTryAt": 9, "onBackup": false});

@@ -58,14 +58,17 @@ pub fn App() -> impl IntoView {
     let section = use_section(stage, nav);
     let state = store.app.pick(|s| s.map_or("noproxy", |s| state_name(s.link.phase, s.proxies.iter().any(|p| p.active))));
     let relay_error = store.app.pick(|s| s.map(|s| s.relay_error.clone()).unwrap_or_default());
-    let relay_text = move || relay_error.with(|e| e.strip_suffix('.').unwrap_or(e).to_string());
+    let apply_errors = store.app.pick(|s| s.map(|s| s.apply_errors.join("; ")).unwrap_or_default());
 
     view! {
         // состояние связи красит верх окна на любой странице; в мастере полоса всегда спокойная
         <div class="win" data-state=move || if nav.get() { state.get() } else { "noproxy" }>
             <Bar section=section menu=nav update=update />
             <Show when=move || relay_error.with(|e| !e.is_empty())>
-                <div class="callout" role="alert"><Ico icon=Icon::ALERT />{relay_text}". Проверьте настройки сети"</div>
+                <div class="callout" role="alert"><Ico icon=Icon::ALERT />{move || relay_error.get()}</div>
+            </Show>
+            <Show when=move || apply_errors.with(|e| !e.is_empty())>
+                <div class="callout" role="alert"><Ico icon=Icon::ALERT />{move || apply_errors.get()}</div>
             </Show>
             <div class="view" node_ref=stage>
                 <Show when=move || loaded.get()>

@@ -207,6 +207,16 @@ pub(super) async fn turn<'a>(setup: &'a Setup, progress: Progress<'_>) -> tokio:
     turn
 }
 
+/// Держит скачанный файл открытым только на чтение: после проверки подписи его не подменить.
+pub(super) fn hold(file: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // FILE_SHARE_READ: читать и запускать можно, писать, переименовывать и удалять — нет
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
+    options.open(file)
+}
+
 // ---------- Claude Code ----------
 
 async fn claude(setup: &Setup, machine: &dyn Machine, http: &reqwest::Client, work: &Path, progress: Progress<'_>) -> Result<PathBuf, String> {
@@ -227,6 +237,7 @@ async fn claude(setup: &Setup, machine: &dyn Machine, http: &reqwest::Client, wo
     if !sum.eq_ignore_ascii_case(checksum) {
         return Err("Скачанный файл повреждён: не совпала контрольная сумма. Попробуйте ещё раз.".into());
     }
+    let _held = hold(&exe).map_err(|e| file_error(&e))?;
     signed_by(machine, &exe, CLAUDE_SIGNER)?;
 
     let _turn = turn(setup, progress).await;

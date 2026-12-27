@@ -47,5 +47,9 @@ fn main() {
         }
     })
     .forget();
+    // заставка сделала своё: иначе экранный диктор так и читает «AIRoute загружается…»
+    if let Some(boot) = document().get_element_by_id("boot") {
+        boot.remove();
+    }
     request_animation_frame(|| store::quietly(ipc::api::ui_ready(), |()| {}));
 }

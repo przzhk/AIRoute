@@ -14,6 +14,22 @@ fn with_env<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
 pub fn pac_active(port: u16) -> bool {
     *PAC.lock().unwrap() == format!("http://127.0.0.1:{port}/proxy.pac")
 }
+pub fn keep_run_once(_needed: bool) -> Result<(), String> {
+    Ok(())
+}
+pub fn pac_announced(port: u16) -> bool {
+    pac_active(port)
+}
+pub fn pac_leftover(_port: u16) -> bool {
+    false
+}
+pub fn pac_displaced() -> bool {
+    false
+}
+pub fn pac_pick_up(_port: u16) -> Result<bool, String> {
+    Ok(false)
+}
+pub fn watch_proxy_settings(_on_change: impl Fn() + Send + 'static) {}
 pub fn try_protect(s: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
@@ -46,6 +62,9 @@ pub fn set_system_pac(on: bool, port: u16, _body: &str) -> Result<(), String> {
 pub fn get_user_env_opt(n: &str) -> Result<Option<String>, String> {
     Ok(with_env(|e| e.get(n).cloned()))
 }
+pub fn machine_env(_: &str) -> Option<String> {
+    None
+}
 pub fn set_user_env_opt(n: &str, v: Option<&str>) -> Result<(), String> {
     with_env(|e| match v {
         Some(v) => e.insert(n.into(), v.into()),
@@ -76,6 +95,15 @@ pub fn restart_app(_id: &str) -> Result<String, String> {
 pub fn running_apps() -> std::collections::HashSet<&'static str> {
     Default::default()
 }
+pub fn app_starts(_app: &super::KnownApp) -> Vec<i64> {
+    vec![]
+}
+pub fn process_starts(_wanted: impl Fn(&str) -> bool) -> Vec<i64> {
+    vec![]
+}
+pub fn package_registered(_id: &str) -> bool {
+    false
+}
 pub fn wait_own_copies(_wait: Duration) -> bool {
     true
 }
@@ -100,6 +128,10 @@ pub fn elevates_as_self() -> bool {
 }
 pub fn run_elevated(_program: &std::path::Path, _args: &[String], _dir: &std::path::Path) -> std::io::Result<u32> {
     Err(std::io::ErrorKind::Unsupported.into())
+}
+pub fn awake_ms() -> u64 {
+    static BORN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BORN.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 pub fn machine_path() -> String {
     String::new()

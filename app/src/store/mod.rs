@@ -2,6 +2,7 @@
 //! Подписки на события оформляются один раз и не снимаются: окно либо живёт, либо убрано из памяти целиком.
 
 mod app_state;
+mod attempt;
 mod checks;
 mod clock;
 mod countries;
@@ -11,11 +12,13 @@ mod native;
 mod pings;
 mod reputation;
 mod server;
+mod speed;
 mod stale;
 mod toasts;
 mod update;
 
 pub use app_state::{AppState, St};
+pub use attempt::Attempt;
 pub use checks::Checks;
 pub use clock::Clock;
 pub use countries::Countries;
@@ -25,6 +28,7 @@ pub use native::Native;
 pub use pings::{Ping, Pings};
 pub use reputation::Reputations;
 pub use server::{Fields, Removal, Screen, ServerSetup, Work};
+pub use speed::Speed;
 pub use stale::Stale;
 pub use toasts::{ToastItem, ToastKind, Toasts};
 pub use update::Updates;
@@ -56,7 +60,9 @@ pub struct Store {
     pub pings: Pings,
     pub reputation: Reputations,
     pub stale: Stale,
+    pub attempt: Attempt,
     pub server: ServerSetup,
+    pub speed: Speed,
 }
 
 impl Store {
@@ -76,10 +82,13 @@ impl Store {
             pings,
             reputation: Reputations::new(toasts),
             stale: Stale::new(),
+            attempt: Attempt::new(),
             server: ServerSetup::new(app, toasts, pings),
+            speed: Speed::new(toasts),
         };
         store.app.watch();
         store.countries.watch(store.app);
+        store.stale.watch(store.app);
         store.watch_latency();
         on("stats", move |stats| store.show_stats(stats));
         store
@@ -119,8 +128,7 @@ impl Store {
     pub async fn run(self, action: impl Future<Output = Result<Applied, String>>) -> Option<Applied> {
         match action.await {
             Ok(applied) => {
-                self.app.publish(applied.state.clone());
-                self.toasts.show_all(&applied.msgs);
+                self.toasts.reply(self.app, &applied);
                 Some(applied)
             }
             Err(e) => {
@@ -139,6 +147,16 @@ impl Store {
 
     pub fn set_option(self, name: OptionName, value: impl Into<JsValue>) {
         self.start(api::set_option(name, value.into()));
+    }
+
+    /// Действие по нажатию, об удаче которого сказать нечего: о неудаче говорим всё равно.
+    pub fn press<T: 'static>(self, request: impl Future<Output = Result<T, String>> + 'static, then: impl FnOnce(T) + 'static) {
+        spawn_local(async move {
+            match request.await {
+                Ok(value) => then(value),
+                Err(e) => self.toasts.error(e),
+            }
+        });
     }
 
     /// Действие, которое отвечает фразой для человека: показать её или ошибку. true, если получилось.

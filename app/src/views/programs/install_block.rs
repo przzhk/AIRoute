@@ -7,7 +7,7 @@ use crate::components::progress_line::ProgressLine;
 use crate::ipc::api;
 use crate::kit::tools::{cancellable, install_block, install_label, install_name, offer_text, stage_text, tool_verdict};
 use crate::kit::verdict::Tone;
-use crate::store::{quietly, Job, St, Store};
+use crate::store::{Job, St, Store};
 use airoute_contract::{AppOffer, Installable, Stage, Way};
 use leptos::prelude::*;
 
@@ -84,7 +84,7 @@ pub fn InstallButton(
     let act = move |_| match face.get_untracked() {
         Face::Running => store.installs.cancel(target),
         _ => match page() {
-            Some(app) => quietly(api::open_download_page(app), |()| {}),
+            Some(app) => store.press(api::open_download_page(app), |()| {}),
             None => {
                 store.installs.install(target, install_name(target, &st.now()), store);
                 if let Some(started) = started {
@@ -119,6 +119,7 @@ pub fn InstallBlock(
     bare: bool,
 ) -> impl IntoView {
     let st = St::get();
+    let store = Store::get();
     let Install { job, face, offer, blocked, stage } = use_install(target);
     let on = st.pick(|s| s.on);
     let tool = st.pick(move |s| match target {
@@ -148,7 +149,7 @@ pub fn InstallBlock(
         Face::Failed => {
             let page = match target {
                 Installable::App(app) => Some(view! {
-                    <button type="button" class="link" on:click=move |_| quietly(api::open_download_page(app), |()| {})>"Открыть страницу загрузки"</button>
+                    <button type="button" class="link" on:click=move |_| store.press(api::open_download_page(app), |()| {})>"Открыть страницу загрузки"</button>
                     " · "
                 }),
                 Installable::Tool(_) => None,
@@ -158,7 +159,7 @@ pub fn InstallBlock(
                 <p>
                     {move || blocked.get().map(|why| format!("{why}. "))}
                     {page}
-                    <button type="button" class="link" on:click=|_| quietly(api::open_log(), |()| {})>"Открыть журнал"</button>
+                    <button type="button" class="link" on:click=move |_| store.press(api::open_log(), |()| {})>"Открыть журнал"</button>
                 </p>
                 <Show when=move || offer.with(|o| o.is_some_and(|o| o.store))>
                     <p>"Microsoft Store скачивает сам, не через прокси"</p>

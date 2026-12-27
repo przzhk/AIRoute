@@ -395,11 +395,10 @@ impl ServerSetup {
 
     /// Всё вышло. Сообщения программы; если их нет, говорим сами.
     fn finish(self, applied: Applied, said: &str) {
-        self.app.publish(applied.state);
         if applied.msgs.is_empty() {
             self.toasts.ok(said);
         }
-        self.toasts.show_all(&applied.msgs);
+        self.toasts.reply(self.app, &applied);
         self.close();
     }
 }

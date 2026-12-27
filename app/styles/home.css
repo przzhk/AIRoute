@@ -6,6 +6,8 @@
 .head h1{margin-left:-2px;white-space:nowrap}
 .head h1.long{font-size:28px;line-height:36px;white-space:normal;text-wrap:balance}
 .head p{margin-top:4px;font-size:16px;line-height:24px;color:var(--text-2)}
+/* над выключателем, не заходя на линию маршрута */
+.head .warn{max-width:var(--pw);font-size:13px;line-height:18px;font-weight:600;color:var(--warn-text)}
 
 /* ответ: спокойно — проверка и скорость, беда — причина и кнопки решения */
 .slot{grid-column:3/6;align-self:end;justify-self:end;z-index:1;display:grid;align-content:center;gap:12px;width:100%;min-height:var(--ph);padding-left:12px}
@@ -50,6 +52,8 @@
 
 @container win (max-width:900px) or (max-height:640px){
   .home{grid-template-rows:minmax(0,1fr) 220px}
+  /* сообщение под полосой отнимает место у карточек, а не у маршрута */
+  .win:has(>.callout) .home{grid-template-rows:minmax(252px,1fr) minmax(0,220px)}
   .stage{--u:64px;--lvl:146px;--pw:172px;--ph:84px;--cw:128px;--flag:80px;--app:76px;--tile:52px;padding:0 24px}
   .route.five{--app:68px}
   /* подписи слипаются, а о заморозке говорит сама плитка */
@@ -57,6 +61,13 @@
   .head h1{font-size:32px;line-height:40px}
   .head h1.long{font-size:24px;line-height:30px}
   .stage .country strong:not(.long){margin-top:8px;font-size:18px;line-height:24px}
+  /* три строки результатов встают на место адреса: он есть и на странице прокси */
+  .route:has(.checks) .country .mono{display:none}
+  .slot{grid-template-columns:minmax(0,1fr)}
+  .slot .checks{row-gap:0;max-height:60px;overflow:auto;scrollbar-width:thin}
+  .slot .checks :is(.bad,.warn){order:-1}
+  .slot .checks+.btns{flex-wrap:nowrap}
+  .slot .checks+.btns .pick,.slot .checks+.btns .clip{min-width:0}
   .dock{grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding:8px 24px 20px}
   .log li{padding:6px 0}
 }

@@ -7,12 +7,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum Request {
-    /// `restart` — с какими аргументами запускать программу заново после сбоя.
-    Hello { restart: Vec<String> },
+    /// `restart` — с какими аргументами запускать программу заново после сбоя; `port` — порт релея (0 — ещё не знаем).
+    Hello {
+        restart: Vec<String>,
+        #[serde(default)]
+        port: u16,
+    },
     /// Заморозить всё под правилами и держать: новые программы сторож замораживает сам.
     Freeze { rules: Rules },
     Thaw,
-    Ping,
+    Ping {
+        #[serde(default)]
+        port: u16,
+    },
     /// Программа закрывается штатно: всё отпустить, заново её не запускать.
     Bye,
 }

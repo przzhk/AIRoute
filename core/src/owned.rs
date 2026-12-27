@@ -37,7 +37,8 @@ pub trait Store {
 struct Entry {
     /// Исходное значение (зашифровано средствами Windows). None — параметра не было.
     original: Option<String>,
-    /// Что поставил AIRoute.
+    /// Что поставил AIRoute. Это наши же адреса, не секрет, поэтому лежит открыто: чьё значение стоит в системе,
+    /// должно быть видно и тогда, когда Windows разучилась расшифровывать (пароль сбросили, профиль перенесли).
     applied: String,
     /// Предыдущее подтверждённое значение до завершения смены порта/URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,7 +48,8 @@ struct Entry {
 impl Entry {
     /// В системе уже стоит `want`, и запись это знает: менять нечего ни там, ни в учёте.
     fn settled(&self, cur: Option<&str>, want: &str) -> Result<bool, String> {
-        if self.previous.is_some() || cur != Some(want) || unprotect_checked(&self.applied)? != want {
+        // зашифрованное прежними версиями один раз переписывается открытым
+        if self.previous.is_some() || cur != Some(want) || self.applied.starts_with("dpapi:") || unprotect_checked(&self.applied)? != want {
             return Ok(false);
         }
         // нечитаемое исходное значение — ошибка сейчас, а не только при выключении
@@ -113,7 +115,8 @@ impl Ledger {
             Err(e) => Err(format!("не удалось прочитать {}: {e}", self.path.display())),
             Ok(b) => serde_json::from_slice(&b).map_err(|e| {
                 format!(
-                    "{} повреждён ({e}). AIRoute не будет менять настройки, пока файл не исправлен или не удалён.",
+                    "{} повреждён ({e}). AIRoute не будет менять настройки, пока файл не исправлен или не удалён. Перед удалением \
+                     выключите сценарий настройки прокси в Windows: Параметры → Сеть и Интернет → Прокси.",
                     self.path.display()
                 )
             }),
@@ -160,13 +163,13 @@ impl Ledger {
                 let saved = e.original.as_deref().map(unprotect_checked).transpose()?;
                 original = s.restore_value(saved, cur.as_deref(), &old)?;
                 if old != want {
-                    previous = Some(protect(&old)?);
+                    previous = Some(old);
                 }
             }
         }
         let entry = Entry {
             original: original.as_deref().map(protect).transpose()?,
-            applied: protect(want)?,
+            applied: want.to_string(),
             previous,
         };
         // После сбоя WinINet мог оставить как старое, так и новое значение.
@@ -237,8 +240,36 @@ impl Ledger {
         if book.entries.contains_key(&fk) {
             return Ok(());
         }
-        book.entries.insert(fk, Entry { original: original.map(crate::platform::try_protect).transpose()?, applied: crate::platform::try_protect(applied)?, previous: None });
+        book.entries.insert(fk, Entry { original: original.map(crate::platform::try_protect).transpose()?, applied: applied.to_string(), previous: None });
         self.write(&book)
+    }
+
+    /// Что AIRoute поставил последним; None — этим параметром он не управляет.
+    pub fn applied(&self, s: &dyn Store, key: &str) -> Result<Option<String>, String> {
+        let _g = crate::lock(&BOOK_LOCK);
+        self.read()?.entries.get(&full_key(s, key)).map(|e| unprotect_checked(&e.applied)).transpose()
+    }
+
+    /// Все записи в виде «пространство:ключ».
+    pub fn entries(&self) -> Result<Vec<String>, String> {
+        let _g = crate::lock(&BOOK_LOCK);
+        Ok(self.read()?.entries.into_keys().collect())
+    }
+
+    /// Ключи одного хранилища, по которым есть запись.
+    pub fn keys(&self, s: &dyn Store) -> Result<Vec<String>, String> {
+        let prefix = full_key(s, "");
+        Ok(self.entries()?.iter().filter_map(|k| k.strip_prefix(&prefix).map(String::from)).collect())
+    }
+
+    /// Забывает запись, не трогая систему: возвращать значение больше некуда.
+    pub fn forget(&self, s: &dyn Store, key: &str) -> Result<(), String> {
+        let _g = crate::lock(&BOOK_LOCK);
+        let mut book = self.read()?;
+        match book.entries.remove(&full_key(s, key)) {
+            Some(_) => self.write(&book),
+            None => Ok(()),
+        }
     }
 }
 
@@ -254,7 +285,28 @@ fn unprotect_checked(p: &str) -> Result<String, String> {
     Ok(v)
 }
 
-/// Атомарная запись: временный файл, сброс на диск, переименование.
+/// Запись в файл настроек другой программы: атомарно, с прежними правами доступа и атрибутами. Ссылка на файл
+/// (dotfiles) остаётся ссылкой. Папку не создаёт.
+pub fn write_foreign(path: &Path, data: &[u8]) -> Result<(), String> {
+    // canonicalize не проходит по ссылке на ещё не созданный файл, поэтому такую читаем сами
+    let real = std::fs::canonicalize(path)
+        .or_else(|_| std::fs::read_link(path).map(|to| path.parent().map_or_else(|| to.clone(), |d| d.join(&to))))
+        .unwrap_or_else(|_| path.to_path_buf());
+    let tmp = real.with_extension(format!("airoute{}", std::process::id()));
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(data)?;
+        f.sync_all()
+    });
+    written.and_then(|()| crate::platform::replace_file(&tmp, &real)).map_err(|e| {
+        // прежнего файла нет — новое содержимое осталось только здесь
+        if real.exists() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        format!("не удалось записать {}: {e}", path.display())
+    })
+}
+
+/// Атомарная запись своего файла: временный файл, сброс на диск, переименование.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("не удалось создать {}: {e}", d.display()))?;

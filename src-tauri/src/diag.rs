@@ -4,6 +4,7 @@ use airoute_core::owned::write_atomic;
 use airoute_core::{config, lock};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// Где лежит журнал запуска: показывается в окнах с ошибками.
@@ -16,7 +17,16 @@ pub(crate) fn startup_log(s: &str) {
     write_startup(s, append);
 }
 
+/// Журнал запуска прикладывают к обращениям: имя пользователя Windows в нём ни к чему.
+fn nameless(text: &str, profile: Option<&str>) -> String {
+    match profile.filter(|p| !p.is_empty()) {
+        Some(profile) => text.replace(profile, "%USERPROFILE%"),
+        None => text.into(),
+    }
+}
+
 fn write_startup(s: &str, write: fn(&Path, &str) -> std::io::Result<()>) {
+    let s = nameless(s, std::env::var("USERPROFILE").ok().as_deref());
     let line = format!("{} [{}] {s}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"), std::process::id());
     for p in [config::app_dir().join("startup.log"), std::env::temp_dir().join("AIRoute-startup.log")] {
         if write(&p, &line).is_ok() {
@@ -60,6 +70,27 @@ fn keep_tail(path: &Path) -> Result<(), String> {
     write_atomic(path, &tail[first..])
 }
 
+/// Запуск дошёл до конца: дальнейшая паника главного потока — уже не «не запустился».
+pub(crate) static STARTED: AtomicBool = AtomicBool::new(false);
+/// Сторож работает и после сбоя запустит программу снова.
+pub(crate) static GUARDED: AtomicBool = AtomicBool::new(false);
+
+/// Окно о сбое держит мёртвый процесс, пока его не закроют, а вместе с ним и перезапуск сторожем. Поэтому оно нужно,
+/// только когда перезапустить некому.
+fn box_needed(guarded: bool, restarts_left: bool) -> bool {
+    !(guarded && restarts_left)
+}
+
+fn crash_box(title: &str, text: &str) {
+    #[cfg(windows)]
+    let restarts_left = airoute_core::freeze::restarts_left();
+    #[cfg(not(windows))]
+    let restarts_left = false;
+    if box_needed(GUARDED.load(Ordering::SeqCst), restarts_left) {
+        error_box(title, text);
+    }
+}
+
 /// Окно с ошибкой Windows (работает даже без окна программы и без WebView2).
 pub(crate) fn error_box(title: &str, text: &str) {
     #[cfg(windows)]
@@ -91,7 +122,7 @@ unsafe extern "system" fn on_crash(info: *const *const u32) -> i32 {
     };
     // без замка: авария могла случиться, пока его держит этот же поток
     write_startup(&format!("АВАРИЯ: {what}, код 0x{code:08X}"), append_only);
-    error_box(
+    crash_box(
         "AIRoute аварийно закрылся",
         &format!("{what} (код 0x{code:08X}).\n\nЖурнал: {}", startup_log_path()),
     );
@@ -121,18 +152,20 @@ pub fn install_crash_guard() {
         startup_log(&format!("ПАНИКА в потоке {thread}: {msg} ({at})"));
         // фоновые задачи не роняют программу и не показывают окна; главный поток — показывает
         if thread == "main" {
-            error_box(
-                "AIRoute не запустился",
-                &format!("{msg}\n\nПодробности в журнале:\n{}", startup_log_path()),
-            );
+            let title = if STARTED.load(Ordering::SeqCst) { "AIRoute: ошибка" } else { "AIRoute не запустился" };
+            crash_box(title, &format!("{msg}\n\nПодробности в журнале:\n{}", startup_log_path()));
         }
     }));
 }
 
-/// Строка в оба журнала: startup.log и service.log.
+/// Строка в service.log. В startup.log идут только этапы запуска, сбои и паники: в обычных сообщениях есть адрес
+/// прокси и имена сайтов, и они вытесняли бы этапы запуска из журнала.
 pub(crate) fn log_line(s: &str) {
-    startup_log(s);
-    let _ = append(&config::log_path(), &format!("{} {s}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
+    log_into(&config::log_path(), s);
+}
+
+fn log_into(path: &Path, s: &str) {
+    let _ = append(path, &format!("{} {s}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
 }
 
 /// Приёмник сообщений для релея и sing-box.
@@ -143,6 +176,28 @@ pub(crate) fn log_message(s: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_startup_log_holds_no_user_name() {
+        let line = r"=== запуск AIRoute · C:\Users\Name\AppData\Local\AIRoute\airoute.exe";
+        assert_eq!(nameless(line, Some(r"C:\Users\Name")), r"=== запуск AIRoute · %USERPROFILE%\AppData\Local\AIRoute\airoute.exe");
+        assert_eq!(nameless(line, Some("")), line);
+    }
+
+    /// Было: каждая строка релея с адресом прокси и именами сайтов уходила и в startup.log.
+    #[test]
+    fn ordinary_messages_go_to_one_journal() {
+        let d = tempfile::tempdir().unwrap();
+        log_into(&d.path().join("service.log"), "CONNECT claude.ai: нет связи");
+        assert!(std::fs::read_to_string(d.path().join("service.log")).unwrap().ends_with("нет связи\n"));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_crash_box_does_not_delay_the_restart() {
+        assert!(!box_needed(true, true), "сторож перезапустит: ждать человека незачем");
+        assert!(box_needed(false, true) && box_needed(true, false), "запускать некому: сказать о сбое");
+    }
 
     /// Было: startup.log и service.log росли без ограничения.
     #[test]

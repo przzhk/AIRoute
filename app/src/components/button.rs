@@ -47,8 +47,15 @@ pub fn Button(
     children: Children,
 ) -> impl IntoView {
     view! {
-        <button type=kind class=move || classes(variant.get(), size, class) disabled=move || disabled.get() || busy.get()
-            aria-busy=move || busy.get().then_some("true")>
+        // занятая кнопка не disabled: иначе с неё уходит фокус клавиатуры. Нажатия гаснут здесь же, до обработчиков
+        <button type=kind class=move || classes(variant.get(), size, class) disabled=move || disabled.get() && !busy.get()
+            aria-busy=move || busy.get().then_some("true") aria-disabled=move || busy.get().then_some("true")
+            on:click:capture=move |ev| {
+                if busy.get_untracked() {
+                    ev.prevent_default();
+                    ev.stop_immediate_propagation();
+                }
+            }>
             <span class="btn-label">{children()}</span>
             {move || busy.get().then(|| view! { <Ico icon=Icon::WAIT class="spin" /> })}
         </button>

@@ -144,10 +144,10 @@ open_port() { # порт proto
 listening() { port_busy "$1" tcp && port_busy "$1" udp; }
 
 # служба слушает порт; на слабой машине первый запуск занимает до полуминуты
-wait_listening() { # порт
+wait_listening() { # порт [код неудачи]
   i=0
   until listening "$1"; do
-    i=$((i+1)); [ $i -gt 45 ] && fail not_listening
+    i=$((i+1)); [ $i -gt 45 ] && fail "${2:-not_listening}"
     sleep 1
   done
 }
@@ -158,12 +158,25 @@ start_service() {
   else rc-update add $NAME default >/dev/null && rc-service $NAME restart >/dev/null 9>&-; fi
 }
 
+# порт занят именно нашей службой: чужая программа на нём не в счёт
+serving() {
+  if [ "$INIT" = systemd ]; then systemctl is-active -q $NAME || return 1
+  else rc-service $NAME status >/dev/null 2>&1 || return 1; fi
+  listening "$1" || return 1
+  case $(port_owner "$1") in ''|sing-box) ;; *) return 1 ;; esac
+}
+
 # Готовая установка: ключи и порт прежние, остановившаяся служба запускается снова.
+# Отката здесь нет, поэтому любая неудача — broken: установка осталась на сервере.
 resume() {
   port=$(installed_port)
   [ -n "$port" ] || fail broken
   say step service
-  if ! listening "$port"; then start_service >/dev/null 2>&1 || fail service; wait_listening "$port"; fi
+  if ! serving "$port"; then
+    start_service >/dev/null 2>&1 || fail broken
+    wait_listening "$port" broken
+    serving "$port" || fail broken
+  fi
   say already 1
   show
 }

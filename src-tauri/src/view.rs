@@ -1,8 +1,8 @@
 //! Состояние для окна и трея: что читается из системы и что из этого получается.
 
 use crate::state::{apply_guard, lock, load, next_revision, track_on, AppState, RelayState};
-use crate::{tray, updater};
-use airoute_contract::{AppView, Group, GuardView, ProxyView, ServerView, State, Theme, ToolView, ToolsView};
+use crate::{background, pac_guard, tray, updater};
+use airoute_contract::{AppId, AppView, Group, GuardView, ProxyView, ServerView, State, Theme, ToolView, ToolsView};
 use airoute_core::config::{Config, ProxyEntry, ServerRecord};
 use airoute_core::hosts::{self, GROUPS, PRESETS};
 use airoute_core::link::{FrozenView, LinkView};
@@ -30,6 +30,7 @@ pub(crate) struct StateFacts {
     pub(crate) released: bool,
     pub(crate) tools: ToolsView,
     pub(crate) last_update_check: Option<i64>,
+    pub(crate) stale: Vec<AppId>,
 }
 
 /// `on_since` получает «включён ли прокси» и отвечает, с какого момента.
@@ -43,6 +44,7 @@ fn build_state(c: &Config, f: StateFacts, on_since: impl FnOnce(bool) -> i64) ->
         failover: c.failover,
         relay_port: c.relay_port,
         relay_error: relay_error(&f.relay, c.system_pac, f.pac),
+        apply_errors: vec![],
         on,
         revision: f.revision,
         antigravity: c.antigravity,
@@ -61,6 +63,8 @@ fn build_state(c: &Config, f: StateFacts, on_since: impl FnOnce(bool) -> i64) ->
         extra_domains: c.extra_domains.join("\n"),
         domains: c.domains(),
         apps: app_views(&f.running),
+        // переменные стоят и при выключенной Antigravity, но перезапускать её тогда незачем
+        stale: f.stale.into_iter().filter(|&id| id != AppId::Antigravity || c.groups.get("antigravity") == Some(&true)).collect(),
         country: f.country,
         ip: f.ip,
         version: env!("CARGO_PKG_VERSION").into(),
@@ -169,12 +173,17 @@ pub(crate) fn state_view(app: &AppHandle, c: &Config) -> State {
         released: st.released.load(Ordering::SeqCst),
         tools: tools_view(c),
         last_update_check: updater::last_check(),
+        stale: airoute_core::tools::stale::stale(),
     };
-    build_state(c, facts, track_on)
+    let apply_errors = lock(&st.apply_errors).clone();
+    State { apply_errors, ..build_state(c, facts, track_on) }
 }
 
 /// Отдать свежее состояние окну и трею. Только под apply_guard.
 pub(crate) fn publish_state(app: &AppHandle, c: &Config) -> State {
+    // всё, что зависит от настроек и не должно ждать своего часа
+    pac_guard::settings_changed(c);
+    background::settings_changed(c);
     let s = state_view(app, c);
     let _ = app.emit("state", &s);
     tray::post(app, tray::tray_model(c, s.on, s.link.phase, !s.guard.frozen.is_empty()), s.revision);
@@ -223,6 +232,7 @@ mod tests {
             released: false,
             tools: ToolsView { claude_code: ToolView { installed: true, connected: true, running: false }, ..Default::default() },
             last_update_check: Some(4),
+            stale: vec![],
         }
     }
 
@@ -255,6 +265,7 @@ mod tests {
             "failover": true,
             "relayPort": 18765,
             "relayError": "",
+            "applyErrors": [],
             "on": true,
             "revision": 7,
             "antigravity": false,
@@ -265,6 +276,7 @@ mod tests {
             "notify": true,
             "theme": "system",
             "lastUpdateCheck": 4,
+            "stale": [],
             "setupDone": false,
             "groups": sets(GROUPS),
             "groupsOn": {"antigravity": true, "claude": true, "openai": false, "other": true},
@@ -299,6 +311,16 @@ mod tests {
             let c = Config { theme: saved.into(), ..sample() };
             assert_eq!(state_of(&c, facts())["theme"], json!(shown), "{saved}");
         }
+    }
+
+    #[test]
+    fn a_program_whose_route_is_off_needs_no_restart() {
+        let stale = |c: &Config| state_of(c, StateFacts { stale: vec![AppId::ChatGpt, AppId::Antigravity], ..facts() })["stale"].clone();
+        let mut c = sample();
+        c.groups.insert("antigravity".into(), false);
+        assert_eq!(stale(&c), json!(["chatgpt"]));
+        c.groups.insert("antigravity".into(), true);
+        assert_eq!(stale(&c), json!(["chatgpt", "antigravity"]));
     }
 
     #[test]

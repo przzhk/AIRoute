@@ -89,6 +89,8 @@ fn desktop(places: &Places, id: &str) -> Masks {
         }
         "chatgpt" => {
             m.add(&store, r"OpenAI.Codex_*\**");
+            // node и python, на которых приложение выполняет задачи
+            m.add(&store, r"OpenAI.CodexPrimaryRuntime*\**");
             m.add(&store, r"OpenAI.ChatGPT*\**");
             m.add(&t.local, r"OpenAI\Codex\**");
             m.add(&t.codex_home, r"plugins\.plugin-appserver\**");
@@ -96,6 +98,8 @@ fn desktop(places: &Places, id: &str) -> Masks {
         "antigravity" => {
             m.add(&programs, r"Antigravity\**");
             m.add(&t.program_files, r"Antigravity\**");
+            m.add(&programs, r"Antigravity IDE\**");
+            m.add(&t.program_files, r"Antigravity IDE\**");
             m.add(&store, r"*Antigravity*\**");
         }
         "cursor" => {
@@ -124,7 +128,7 @@ fn terminal(t: &tools::Places, tool: Tool) -> (Masks, Masks) {
                 exe.add(packages, r"Anthropic.ClaudeCode_*\claude.exe");
                 exe.add(packages, r"Anthropic.ClaudeCode_*\claude.exe.old*");
             }
-            let old = t.home.join(".claude").join("local");
+            let old = t.claude_home.join("local");
             exe.add(&old, r"**\claude.exe");
             script.add(&old, r"**\@anthropic-ai\claude-code\cli.js");
             for (root, deep) in npm_roots(t, "claude") {
@@ -194,6 +198,7 @@ mod tests {
             roaming: root.join("roaming"),
             program_files: root.join("pf"),
             codex_home: root.join("home").join(".codex"),
+            claude_home: root.join("home").join(".claude"),
             codex_install: None,
             path: vec![root.join("prefix")],
         };
@@ -235,6 +240,9 @@ mod tests {
             (r"roaming\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86\bin\codex.exe", "Codex CLI"),
             (r"local\Microsoft\WinGet\Packages\OpenAI.Codex_x\codex-x86_64-pc-windows-msvc.exe", "Codex CLI"),
             (r"local\Programs\Antigravity\Antigravity.exe", "Antigravity"),
+            (r"local\Programs\Antigravity IDE\Antigravity IDE.exe", "Antigravity"),
+            (r"pf\Antigravity IDE\resources\app\bin\helper.exe", "Antigravity"),
+            (r"pf\WindowsApps\OpenAI.CodexPrimaryRuntime.v26-1_1_x64__c\node\bin\node.exe", "ChatGPT"),
             (r"local\Programs\cursor\Cursor.exe", "Grok Build"),
             (r"disk-d\Cursor\resources\app\bin\tool.exe", "Grok Build"),
         ];
