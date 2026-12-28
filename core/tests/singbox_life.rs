@@ -138,7 +138,7 @@ fn attempts_exhausted_gives_clear_error() {
 fn early_exit_is_not_running() {
     // «sing-box», который сразу завершается
     let d = tempfile::tempdir().unwrap();
-    let fake = if cfg!(windows) { PathBuf::from("cmd.exe") } else { PathBuf::from("/bin/false") };
+    let fake = if cfg!(windows) { PathBuf::from("cmd.exe") } else { PathBuf::from(if cfg!(target_os = "macos") { "/usr/bin/false" } else { "/bin/false" }) };
     assert!(cfg!(windows) || fake.exists());
     let sb = SingBox::with_dir(Some(fake), d.path().join("sb"));
     let (lg, f) = logs();

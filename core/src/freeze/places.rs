@@ -211,6 +211,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "пути устроены как в Windows; правила для macOS — WP4")]
     fn every_known_place_of_every_program_is_covered() {
         let dir = tempfile::Builder::new().prefix("airoute-test-places-").tempdir().unwrap();
         let root = dir.path();

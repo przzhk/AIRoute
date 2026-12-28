@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn the_editor_is_checked_by_its_own_settings() {
         let d = tempfile::tempdir().unwrap();
-        let settings = d.path().join(r"Antigravity IDE\User\settings.json");
+        let settings = d.path().join("Antigravity IDE").join("User").join("settings.json");
         assert!(ide_connected(&settings, 18765), "редактора нет");
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
         assert!(!ide_connected(&settings, 18765), "редактор есть, а настроек прокси нет");
