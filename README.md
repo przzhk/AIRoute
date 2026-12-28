@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.png">
-    <img src="docs/readme/hero-light.png" alt="AIRoute: ИИ идёт через прокси, всё остальное напрямую. Окна программы на Windows и macOS" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.svg">
+    <img src="docs/readme/hero-light.svg" alt="AIRoute: ИИ идёт через прокси, всё остальное напрямую. Окна программы на Windows и macOS" width="100%">
   </picture>
 </p>
 
@@ -20,6 +20,11 @@
   <a href="#свой-сервер">Свой сервер</a> ·
   <a href="#если-не-работает">Не работает?</a>
 </p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/works-dark.svg">
+  <img src="docs/readme/works-light.svg" alt="Программы ИИ: Claude, ChatGPT, Grok Build, Antigravity, Claude Code, Codex CLI. Готовые наборы адресов в Windows-версии: Perplexity, Midjourney, Grok, GitHub Copilot, Mistral, ElevenLabs, Suno, Notion AI, Spotify" width="100%">
+</picture>
 
 ## Как это работает
 
@@ -182,4 +187,4 @@ irm https://raw.githubusercontent.com/przzhk/AIRoute/main/install.ps1 | iex
 
 ---
 
-<sub>Rust и Tauri, на Mac интерфейс на SwiftUI. Для VLESS и Hysteria2 внутри <a href="https://github.com/SagerNet/sing-box">sing-box</a> (GPL-3.0). Названия и логотипы программ принадлежат их владельцам. <a href="BUILD.md">Сборка из исходников</a>.</sub>
+<sub>Rust и Tauri, на Mac интерфейс на SwiftUI. Для VLESS и Hysteria2 внутри <a href="https://github.com/SagerNet/sing-box">sing-box</a> (GPL-3.0). Названия и логотипы программ принадлежат их владельцам. Иконки программ: <a href="app/assets/apps/icons-credits.json">источники и лицензии</a>. <a href="BUILD.md">Сборка из исходников</a>.</sub>
