@@ -255,7 +255,7 @@ impl App {
         }
         // before the settings change: from that moment something has to watch over them
         if effective(c, ready).system_pac {
-            guard::keep();
+            guard::keep(c.relay_port);
         }
         let mut errors = self.sync_singbox(c);
         errors.extend(apply_all(c, ready));
@@ -423,14 +423,14 @@ impl App {
         }
         match &result {
             Ok(port) => {
-                guard::keep();
+                guard::keep(*port);
                 self.set_relay_state(RelayState::Ready(*port));
             }
             Err(e) => {
                 self.stop_listener();
                 self.set_relay_state(RelayState::Failed(e.clone()));
                 self.hold_port(preferred);
-                guard::keep();
+                guard::keep(preferred);
             }
         }
         result
@@ -605,7 +605,7 @@ impl App {
                 {
                     let _guard = self.apply_guard();
                     if self.relay_state() == RelayState::Ready(port) {
-                        guard::keep();
+                        guard::keep(port);
                     }
                 }
                 self.check_programs();
@@ -657,7 +657,7 @@ impl App {
     }
 
     /// Shutdown (src-tauri `lifecycle::stop`). Returns what could not be restored.
-    pub(super) fn stop(&self, for_update: bool) -> Vec<String> {
+    pub(super) fn stop(&self, keep_protected: bool) -> Vec<String> {
         let _guard = self.apply_guard();
         if self.stopped() {
             return vec![];
@@ -671,8 +671,8 @@ impl App {
             let protect = self.protect.load(Ordering::SeqCst);
             Config { protect, system_pac: protect, ..Config::default() }
         });
-        // an update keeps protected routes: the watchdog holds the port until the new version arrives
-        let restore = !for_update || !(c.protect && c.system_pac);
+        // an update, or a UI that vanished, keeps protected routes: the watchdog holds the port until the next start
+        let restore = !keep_protected || !(c.protect && c.system_pac);
         let left = if restore {
             let left = suspend(&c);
             for m in &left {
@@ -681,7 +681,7 @@ impl App {
             self.keep_run_once(&c, !left.is_empty());
             left
         } else {
-            guard::keep();
+            guard::keep(c.relay_port);
             vec![]
         };
         self.stop_listener();

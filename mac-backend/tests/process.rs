@@ -164,10 +164,32 @@ fn the_real_backend_starts_switches_and_leaves_nothing_behind() {
     assert_eq!((&refused["event"], &refused["data"]["code"]), (&json!("fatal"), &json!("already_running")));
     assert_eq!(second.exit_code(), 3);
 
-    // closing stdin is enough to shut down
-    backend.input.take();
+    assert_eq!(backend.ask(9, "shutdown", json!({}))["result"]["left"], json!([]));
     assert_eq!(backend.exit_code(), 0);
+    gone(home.path(), port);
+}
+
+/// Nobody holds the port, now or a moment later, and the watchdog did not have to step in.
+fn gone(home: &Path, port: u64) {
     until("the port stayed busy", || health(port).is_empty());
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(health(port).is_empty());
+    assert!(!log(home).contains("держу порт релея"), "{}", log(home));
+}
+
+fn log(home: &Path) -> String {
+    std::fs::read_to_string(home.join("AIRoute").join("service.log")).unwrap_or_default()
+}
+
+fn guarded(port: u64) {
+    until("nobody holds the port", || health(port).contains("airoute guard"));
+}
+
+fn release(home: &Path, port: u64) {
+    assert_eq!(Backend::start(home, &["release"]).exit_code(), 0);
+    until("the watchdog did not let go", || health(port).is_empty());
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(health(port).is_empty(), "somebody took the port again");
 }
 
 #[test]
@@ -178,7 +200,7 @@ fn a_killed_backend_leaves_its_port_guarded_until_the_next_one() {
     let port = switch_on(&mut backend, true);
     backend.child.kill().unwrap();
     backend.child.wait().unwrap();
-    until("nobody holds the port", || health(port).contains("airoute guard"));
+    guarded(port);
 
     let (mut next, state) = start_real(home.path());
     assert_eq!(state["relayPort"].as_u64(), Some(port));
@@ -188,6 +210,59 @@ fn a_killed_backend_leaves_its_port_guarded_until_the_next_one() {
     });
     assert_eq!(next.ask(9, "shutdown", json!({}))["result"]["left"], json!([]));
     assert_eq!(next.exit_code(), 0);
+    until("the port stayed busy", || health(port).is_empty());
+}
+
+#[test]
+fn release_ends_the_block_of_a_killed_backend() {
+    let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let (mut backend, _) = start_real(home.path());
+    let port = switch_on(&mut backend, true);
+    backend.child.kill().unwrap();
+    backend.child.wait().unwrap();
+    guarded(port);
+    // AI addresses are refused, the rest of the PAC is still served
+    assert!(health(port).contains("airoute guard"));
+    release(home.path(), port);
+}
+
+#[test]
+fn a_vanished_ui_and_an_update_keep_the_block() {
+    let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
+    for for_update in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let (mut backend, _) = start_real(home.path());
+        let port = switch_on(&mut backend, true);
+        if for_update {
+            assert_eq!(backend.ask(9, "shutdown", json!({ "forUpdate": true }))["ok"], true);
+        } else {
+            backend.input.take();
+        }
+        assert_eq!(backend.exit_code(), 0);
+        guarded(port);
+        release(home.path(), port);
+    }
+}
+
+#[test]
+fn the_end_of_the_session_gives_the_settings_back() {
+    let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let (mut backend, _) = start_real(home.path());
+    let port = switch_on(&mut backend, true);
+    backend.ask(9, "shutdown", json!({}));
+    assert_eq!(backend.exit_code(), 0);
+
+    // a watchdog of our own, so that the signal goes to a process this test started
+    let mut guard = Backend::start(home.path(), &["guard"]);
+    writeln!(guard.input.as_mut().unwrap(), "port {port}").unwrap();
+    guard.input.take();
+    guarded(port);
+    assert!(Command::new("kill").arg(guard.child.id().to_string()).status().unwrap().success());
+    assert_eq!(guard.exit_code(), 0);
+    assert!(health(port).is_empty());
+    assert!(log(home.path()).contains("сторож: возвращаю системные настройки"));
 }
 
 #[test]
@@ -198,9 +273,6 @@ fn without_protection_a_killed_backend_is_cleaned_up_at_once() {
     let port = switch_on(&mut backend, false);
     backend.child.kill().unwrap();
     backend.child.wait().unwrap();
-    let log = home.path().join("AIRoute").join("service.log");
-    until("the watchdog did not restore the settings", || {
-        std::fs::read_to_string(&log).is_ok_and(|t| t.contains("сторож: возвращаю системные настройки"))
-    });
+    until("the watchdog did not restore the settings", || log(home.path()).contains("сторож: возвращаю системные настройки"));
     assert!(health(port).is_empty());
 }

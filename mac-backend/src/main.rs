@@ -13,10 +13,7 @@ fn main() {
         #[cfg(unix)]
         ["release"] => real::release(),
         #[cfg(unix)]
-        ["guard"] => {
-            airoute_backend::real::guard::run();
-            0
-        }
+        ["guard"] => real::guard(),
         _ => {
             eprintln!("{USAGE}");
             2
@@ -49,8 +46,26 @@ mod real {
     use airoute_backend::real::{instance_lock, release_system, App};
     use serde_json::json;
     use std::io::BufReader;
-    use std::time::Duration;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
     use tokio::signal::unix::{signal, SignalKind};
+
+    /// The watchdog outlives signals long enough to give the settings back at logout.
+    pub fn guard() -> i32 {
+        static SIGNALLED: Mutex<Option<Instant>> = Mutex::new(None);
+        let rt = runtime();
+        let _rt = rt.enter();
+        for kind in [SignalKind::terminate(), SignalKind::interrupt(), SignalKind::hangup()] {
+            let Ok(mut arrived) = signal(kind) else { continue };
+            rt.spawn(async move {
+                while arrived.recv().await.is_some() {
+                    *airoute_core::lock(&SIGNALLED) = Some(Instant::now());
+                }
+            });
+        }
+        airoute_backend::real::guard::run(&SIGNALLED);
+        0
+    }
 
     pub fn release() -> i32 {
         let left = release_system();

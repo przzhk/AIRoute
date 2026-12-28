@@ -14,6 +14,7 @@ use airoute_core::singbox::{Ports, SingBox};
 use airoute_core::lock;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -124,6 +125,10 @@ impl App {
         self.singbox.cleanup_stale();
         airoute_core::tools::stale::start(&c);
         airoute_core::integrations::drop_old_copies(&config::app_dir().join("backups"));
+        // routing is on from the last run: watched from the first moment, before the port is taken back
+        if c.protect && c.system_pac {
+            guard::keep(c.relay_port);
+        }
         self.start_relay_in_background(c.relay_port);
         if let Some(said) = repaired {
             log_line(&said);
@@ -216,8 +221,8 @@ impl Backend for App {
         self.stats_wanted.store(true, Ordering::SeqCst);
     }
 
-    async fn shutdown(self: Arc<Self>, for_update: bool) -> Vec<String> {
-        let stopping = self.blocking(move |app| app.stop(for_update));
+    async fn shutdown(self: Arc<Self>, keep_protected: bool) -> Vec<String> {
+        let stopping = self.blocking(move |app| app.stop(keep_protected));
         stopping.await.unwrap_or_else(|e| vec![e])
     }
 }
@@ -256,10 +261,12 @@ fn log_message(s: String) {
     log_line(&s);
 }
 
-/// One backend at a time. The returned file holds the lock until it is dropped.
-pub fn instance_lock(wait: Duration) -> Option<std::fs::File> {
-    let path = config::app_dir().join("backend.lock");
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+fn lock_path() -> PathBuf {
+    config::app_dir().join("backend.lock")
+}
+
+fn lock_file(wait: Duration) -> Option<File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path()).ok()?;
     let started = Instant::now();
     loop {
         if file.try_lock().is_ok() {
@@ -272,17 +279,37 @@ pub fn instance_lock(wait: Duration) -> Option<std::fs::File> {
     }
 }
 
+/// Who looked after the settings last. A watchdog of an earlier owner compares it with what it saw at its start,
+/// so that it never has to guess from timing whether somebody took over.
+fn sign(mut file: &File, role: &str) {
+    let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let _ = file.set_len(0).and_then(|()| write!(file, "{role} {} {now}", std::process::id()));
+}
+
+fn owner() -> String {
+    std::fs::read_to_string(lock_path()).unwrap_or_default()
+}
+
+const RELEASED: &str = "released";
+
+/// One backend at a time. The returned file holds the lock until it is dropped.
+pub fn instance_lock(wait: Duration) -> Option<File> {
+    let file = lock_file(wait)?;
+    sign(&file, "backend");
+    Some(file)
+}
+
 /// `airoute-backend release`: give the system its settings back. Returns what could not be restored.
 pub fn release_system() -> Vec<String> {
     let c = load().unwrap_or_else(|e| {
         log_line(&format!("при возврате настроек они не прочитаны: {e}"));
         Config::default()
     });
-    let mut held = instance_lock(Duration::ZERO);
+    let mut held = lock_file(Duration::ZERO);
     if held.is_none() {
         // a running backend leaves by itself when asked through its relay
         airoute_core::relay::request_quit(c.relay_port, &c.token);
-        held = instance_lock(Duration::from_secs(10));
+        held = lock_file(Duration::from_secs(10));
     }
     let left = airoute_core::apply::suspend(&c);
     for m in &left {
@@ -290,6 +317,10 @@ pub fn release_system() -> Vec<String> {
     }
     if let Err(e) = airoute_core::platform::keep_run_once(false) {
         log_line(&format!("запуск после перезагрузки: {e}"));
+    }
+    // a watchdog holding the port for a dead backend lets go only when this says the settings are back
+    if let Some(file) = held.as_ref().filter(|_| left.is_empty()) {
+        sign(file, RELEASED);
     }
     drop(held);
     left

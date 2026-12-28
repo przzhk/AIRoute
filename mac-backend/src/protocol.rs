@@ -176,8 +176,9 @@ pub trait Backend: Send + Sync + 'static {
     fn call(self: Arc<Self>, call: Call) -> impl Future<Output = Result<Value, String>> + Send;
     /// The UI has its first state and now receives events.
     fn greeted(&self) {}
-    /// Returns what could not be restored.
-    fn shutdown(self: Arc<Self>, for_update: bool) -> impl Future<Output = Vec<String>> + Send;
+    /// Returns what could not be restored. `keep_protected` (forUpdate, or the UI is gone without saying
+    /// `shutdown`): protected routing stays closed for the next start instead of being handed back.
+    fn shutdown(self: Arc<Self>, keep_protected: bool) -> impl Future<Output = Vec<String>> + Send;
 }
 
 pub fn value(v: impl Serialize) -> Result<Value, String> {
@@ -230,18 +231,18 @@ fn dispatch<B: Backend>(backend: &Arc<B>, out: &Arc<Outbox>, id: u64, call: Call
     });
 }
 
-/// Runs until `shutdown`, EOF, a broken stdout or `quit`; then shuts the backend down.
+/// Runs until `shutdown`, EOF, a broken stdout (both: the UI is gone) or `quit`; then shuts the backend down.
 pub async fn serve<B: Backend>(backend: Arc<B>, out: Arc<Outbox>, mut lines: mpsc::UnboundedReceiver<String>, quit: impl Future<Output = ()>) {
     out.announce("hello", json!({ "protocol": PROTOCOL, "version": VERSION, "demo": backend.demo(), "pid": std::process::id() }));
     tokio::pin!(quit);
     let broken = out.broken.clone();
-    let (answer, for_update) = loop {
+    let (answer, keep_protected) = loop {
         let line = tokio::select! {
             line = lines.recv() => line,
-            () = &mut quit => None,
+            () = &mut quit => break (None, false),
             () = broken.notified() => None,
         };
-        let Some(line) = line else { break (None, false) };
+        let Some(line) = line else { break (None, true) };
         if line.trim().is_empty() {
             continue;
         }
@@ -251,7 +252,7 @@ pub async fn serve<B: Backend>(backend: Arc<B>, out: Arc<Outbox>, mut lines: mps
             Err(r) => out.error(r.id, r.code, &r.message),
         }
     };
-    let stopping = backend.shutdown(for_update);
+    let stopping = backend.shutdown(keep_protected);
     tokio::pin!(stopping);
     let mut open = true;
     let left = loop {

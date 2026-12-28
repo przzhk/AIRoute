@@ -96,23 +96,27 @@ If another backend already runs, the new one writes one event and exits with cod
 
 ## 4. Shutdown, and what happens when a side dies
 
-**Rule: system proxy settings are never left pointing at a dead relay.**
+**Rules: with "protect" on, AI addresses never fall back to a direct connection because AIRoute died. System proxy settings are never left pointing at a port nobody serves.**
 
-| Situation | What happens |
-|---|---|
-| UI sends `shutdown` | backend restores system settings, answers `{"left":[String]}` (what could not be restored, normally empty), exits 0 |
-| UI closes stdin, quits or crashes (EOF, broken stdout pipe) | same restore, then exit |
-| SIGTERM, SIGINT, SIGHUP to the backend | same restore, then exit |
-| Backend crashes or is SIGKILLed | the guard (a small child process of the backend, in its own process group) notices. If "protect" is on and routing was on, it takes over the relay port and refuses AI traffic (fail closed) for up to 60 s, waiting for a new backend; a new backend takes the port back by itself. If none arrives, the guard restores system settings. With "protect" off it restores immediately |
-| `shutdown` with `{"forUpdate":true}` | if "protect" and routing are on, settings stay and the guard holds the port for the new version (60 s, then restores). Otherwise same as plain `shutdown` |
-| Power loss, kernel panic | the next backend start reconciles settings |
+"Guarded" below means: the watchdog (a small child process of the backend, in its own process group) holds the relay port. It serves the same PAC, refuses AI addresses, and everything else keeps working because the PAC routes only AI hosts. There is **no time limit**. It ends when a new backend takes the port back (automatically, on start), when `airoute-backend release` is run, or at logout / restart (the settings are then restored).
+
+| Situation | Routing on and "protect" on | Otherwise |
+|---|---|---|
+| UI sends `shutdown` | settings restored, answers `{"left":[String]}` (what could not be restored, normally empty; if not empty the port stays guarded), exit 0 | same |
+| `shutdown` with `{"forUpdate":true}` | settings stay, guarded, exit 0 | settings restored |
+| UI closes stdin or dies **without** `shutdown` (EOF, broken stdout pipe) | settings stay, guarded, exit 0 | settings restored |
+| Backend crashes or is SIGKILLed | guarded | the watchdog restores the settings at once |
+| SIGTERM, SIGINT, SIGHUP to the backend | settings restored, exit 0 | same |
+| Logout or restart while guarded | settings restored by the watchdog | |
+| Power loss, kernel panic | the next backend start reconciles settings | same |
 
 What the UI must do:
 
-- Quit: send `shutdown`, wait for exit (up to 10 s), only then terminate the app. If it hangs, close stdin, then SIGTERM. Never SIGKILL first.
-- Unexpected backend exit (code other than 0, 1, 3): restart it at once, then `hello` again. Back off (1, 2, 4, 8 s); after 5 failures in a minute stop, run `airoute-backend release` and tell the user.
-- `release` is also the uninstall / "repair" action.
-- macOS logout and restart: the normal app termination path (`shutdown`) is enough.
+- Quit (including logout): send `shutdown`, wait for exit (up to 10 s), only then terminate the app. **Closing stdin is not a way to quit**: it counts as a crash and leaves AI sites blocked. If the backend hangs, send SIGTERM. Never SIGKILL first.
+- Unexpected backend exit (any code other than 0, 1, 3): restart it at once, then `hello` again. Back off (1, 2, 4, 8 s). After 5 failures in a minute stop and tell the user that AI sites stay blocked while protection is on. Do **not** run `release` automatically: offer it as a button, saying that AI services will then connect directly.
+- `release` is also the uninstall / "repair" action. It exits 0, or 1 if something could not be restored (the port then stays guarded).
+
+Differences from the Windows program: with "protect" off Windows also keeps refusing AI addresses after a crash (here the settings are restored); the Windows watchdog relaunches the app after a crash (here that is the UI's job, and nothing relaunches the UI).
 
 ## 5. Who does what
 

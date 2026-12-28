@@ -197,6 +197,43 @@ impl Backend for Panics {
 }
 
 #[tokio::test]
+async fn a_vanished_ui_keeps_the_protection_and_a_signal_does_not() {
+    for (signal, keep) in [(false, "true"), (true, "false")] {
+        let backend = Arc::new(Records(Mutex::new(String::new())));
+        let (out, _writer) = Outbox::new(Sink::default());
+        let (input, lines) = mpsc::unbounded_channel::<String>();
+        let quit = async move {
+            if !signal {
+                std::future::pending::<()>().await;
+            }
+        };
+        if !signal {
+            drop(input);
+            serve(backend.clone(), out, lines, quit).await;
+        } else {
+            serve(backend.clone(), out, lines, quit).await;
+            drop(input);
+        }
+        assert_eq!(*backend.0.lock().unwrap(), keep);
+    }
+}
+
+struct Records(Mutex<String>);
+
+impl Backend for Records {
+    fn demo(&self) -> bool {
+        true
+    }
+    async fn call(self: Arc<Self>, _call: Call) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+    async fn shutdown(self: Arc<Self>, keep_protected: bool) -> Vec<String> {
+        *self.0.lock().unwrap() = keep_protected.to_string();
+        vec![]
+    }
+}
+
+#[tokio::test]
 async fn a_crashed_request_is_answered_and_the_backend_still_shuts_down() {
     let backend = Arc::new(Panics(Mutex::new(false)));
     let held = backend.clone();

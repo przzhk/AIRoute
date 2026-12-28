@@ -2,18 +2,20 @@
 //!
 //! * `StandIn` (src-tauri/src/pac_guard.rs): inside the backend, holds the port while the relay is down.
 //! * The watchdog process `airoute-backend guard`: a child in its own process group, holding the read end of a pipe.
-//!   If the backend dies without saying "dismiss" (crash, SIGKILL), it holds the port for a while if protection
-//!   is on, and restores the system settings if no new backend took over.
+//!   If the backend dies without saying "dismiss" (crash, SIGKILL, forUpdate, UI gone), then with protection on it
+//!   holds the relay port and refuses AI addresses, with no time limit, until a new backend takes the port or
+//!   `release` is run (as core/src/freeze/guard.rs does on Windows). A logout or restart gives the settings back.
+//!   With protection off it restores them at once.
 //!
 //! Freezing AI programs is not wired yet: it arrives with the macOS freeze work (core `platform::hold`), and
 //! `NoFreeze` stands in for it.
 
-use super::{instance_lock, load, log_line};
+use super::{load, lock_file, log_line, owner, RELEASED};
 use airoute_core::config::Config;
 use airoute_core::link::{Freeze, FrozenView};
 use airoute_core::lock;
 use airoute_core::relay::{guard_serves, request_quit, stand_in};
-use std::io::{Read, Write};
+use std::io::{BufRead, Write};
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -23,8 +25,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const DISMISS: &str = "dismiss";
-/// How long a dead backend's port is held before the settings are given back.
-const GRACE: Duration = Duration::from_secs(60);
+/// A signal this close before the backend's death means the session is ending, not someone poking the watchdog.
+const SESSION_END: Duration = Duration::from_secs(30);
 
 pub struct NoFreeze;
 
@@ -39,27 +41,29 @@ impl Freeze for NoFreeze {
 
 static WATCHDOG: Mutex<Option<Child>> = Mutex::new(None);
 
-/// Starts the watchdog unless it already runs.
-pub fn keep() {
+/// Starts the watchdog unless it already runs, and tells it the relay port (it may find the config unreadable).
+pub fn keep(port: u16) {
     static FAILED: AtomicBool = AtomicBool::new(false);
     let mut held = lock(&WATCHDOG);
-    if held.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))) {
-        return;
-    }
-    let spawned = std::env::current_exe().and_then(|exe| {
-        // no inherited stdout or stderr: the UI must see them close when the backend dies
-        Command::new(exe).arg("guard").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()
-    });
-    match spawned {
-        Ok(child) => {
-            FAILED.store(false, Ordering::SeqCst);
-            *held = Some(child);
-        }
-        Err(e) => {
-            if !FAILED.swap(true, Ordering::SeqCst) {
-                log_line(&format!("сторож не запустился: {e}"));
+    if !held.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))) {
+        let spawned = std::env::current_exe().and_then(|exe| {
+            // no inherited stdout or stderr: the UI must see them close when the backend dies
+            Command::new(exe).arg("guard").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()
+        });
+        match spawned {
+            Ok(child) => {
+                FAILED.store(false, Ordering::SeqCst);
+                *held = Some(child);
+            }
+            Err(e) => {
+                if !FAILED.swap(true, Ordering::SeqCst) {
+                    log_line(&format!("сторож не запустился: {e}"));
+                }
             }
         }
+    }
+    if let Some(pipe) = held.as_mut().and_then(|child| child.stdin.as_mut()) {
+        let _ = writeln!(pipe, "port {port}");
     }
 }
 
@@ -72,29 +76,50 @@ pub fn dismiss() {
     let _ = child.wait();
 }
 
-/// The watchdog process itself.
-pub fn run() {
-    let mut said = String::new();
-    let _ = std::io::stdin().read_to_string(&mut said);
-    if said.lines().any(|l| l == DISMISS) {
-        return;
-    }
-    let read = Config::load();
-    if let Ok(c) = &read {
-        if c.protect && c.system_pac && c.relay_port > 0 {
-            log_line("сторож: AIRoute закрылся без прощания, держу порт релея");
-            let started = Instant::now();
-            // returns early when a new backend asks for the port
-            stand_in(c.relay_port, || started.elapsed() < GRACE);
-            std::thread::sleep(Duration::from_millis(500));
+/// The watchdog process itself. `signalled` is when it was last asked to terminate. Needs no tokio.
+pub fn run(signalled: &Mutex<Option<Instant>>) {
+    // the backend that started us, and still holds the lock
+    let parent = owner();
+    let mut told = 0;
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if line == DISMISS {
+            return;
+        }
+        if let Some(port) = line.strip_prefix("port ").and_then(|p| p.parse().ok()) {
+            told = port;
         }
     }
-    // whoever holds the lock looks after the settings
-    let Some(_alone) = instance_lock(Duration::ZERO) else { return };
+    let died = Instant::now();
+    lock(signalled).take_if(|at| died.duration_since(*at) > SESSION_END);
+    let ending = || lock(signalled).is_some();
+
+    let read = Config::load();
+    // settings that cannot be read are taken as protected: better closed than open
+    let (hold, port) = match &read {
+        Ok(c) => (c.protect && c.system_pac, if told > 0 { told } else { c.relay_port }),
+        Err(_) => (true, told),
+    };
+    if hold && port > 0 && !ending() {
+        log_line("сторож: AIRoute закрылся без прощания, держу порт релея до следующего запуска");
+        while !ending() && owner() == parent {
+            // returns when a new backend asks for the port, after `release`, or if the port cannot be had
+            stand_in(port, || !ending() && !owner().starts_with(RELEASED));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    // a later backend or `release` has taken the settings over, or is just doing so
+    let Some(_alone) = lock_file(Duration::ZERO) else { return };
+    if owner() != parent {
+        return;
+    }
     log_line("сторож: возвращаю системные настройки");
-    let c = read.unwrap_or_default();
-    for m in airoute_core::apply::suspend(&c) {
+    let left = airoute_core::apply::suspend(&read.unwrap_or_default());
+    for m in &left {
         log_line(&format!("сторож: {m}"));
+    }
+    if left.is_empty() {
+        let _ = airoute_core::platform::keep_run_once(false);
     }
 }
 
