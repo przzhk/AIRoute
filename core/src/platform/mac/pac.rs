@@ -128,6 +128,24 @@ pub fn pac_active(port: u16) -> bool {
     coverage(port).0
 }
 
+fn effective() -> Option<Proxy> {
+    let out = Command::new("/usr/sbin/scutil").arg("--proxy").stdin(Stdio::null()).output().ok()?;
+    out.status.success().then(|| logic::effective_pac(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Наш PAC стоит у служб, но программы получают другие настройки: так делает VPN. Не удалось узнать — не жалуемся.
+pub fn pac_overridden(port: u16) -> bool {
+    if !coverage(port).1 {
+        return false;
+    }
+    let differs = || effective().is_some_and(|seen| logic::overridden(true, &seen, port));
+    // только что поставленное доходит не мгновенно
+    differs() && {
+        std::thread::sleep(Duration::from_millis(400));
+        differs()
+    }
+}
+
 pub fn pac_announced(port: u16) -> bool {
     coverage(port).1
 }

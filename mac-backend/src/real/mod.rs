@@ -120,6 +120,7 @@ impl App {
 
     /// The order of start (src-tauri `setup`). An error means nothing was touched.
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
+        resume_frozen();
         let (repaired, c) = Config::recover().and_then(|said| load().map(|c| (said, c)))?;
         self.singbox.set_log(Arc::new(log_message));
         self.singbox.cleanup_stale();
@@ -299,6 +300,17 @@ pub fn instance_lock(wait: Duration) -> Option<File> {
     Some(file)
 }
 
+/// Resumes what a dead guard left stopped (`frozen-<pid>.json`).
+fn resume_frozen() {
+    #[cfg(target_os = "macos")]
+    {
+        let resumed = airoute_core::freeze::macos::recover();
+        if resumed > 0 {
+            log_line(&format!("отпущено замороженных процессов: {resumed}"));
+        }
+    }
+}
+
 /// `airoute-backend release`: give the system its settings back. Returns what could not be restored.
 pub fn release_system() -> Vec<String> {
     let c = load().unwrap_or_else(|e| {
@@ -311,6 +323,8 @@ pub fn release_system() -> Vec<String> {
         airoute_core::relay::request_quit(c.relay_port, &c.token);
         held = lock_file(Duration::from_secs(10));
     }
+    // whatever was killed, what it had frozen is written down; a reused pid is recognised by its start time
+    resume_frozen();
     let left = airoute_core::apply::suspend(&c);
     for m in &left {
         log_line(&format!("при возврате настроек: {m}"));

@@ -123,7 +123,7 @@ impl GuardClient {
         command.arg("--launch").creation_flags(CREATE_NO_WINDOW);
         // своей группой: переживает принудительное завершение программы
         #[cfg(target_os = "macos")]
-        command.arg("--serve").process_group(0);
+        command.arg0(super::guard::NAME).arg("--serve").process_group(0);
         let mut launcher = command.arg(std::process::id().to_string()).spawn().map_err(failed)?;
         let (Some(mut input), Some(output)) = (launcher.stdin.take(), launcher.stdout.take()) else { return Err("сторож не запустился".into()) };
         let (requests, outgoing) = channel::<String>();

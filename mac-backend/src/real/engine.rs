@@ -187,16 +187,19 @@ impl App {
     pub(super) fn state_view(&self, c: &Config) -> State {
         let running = platform::running_apps();
         let relay = self.relay_state();
-        let pac = platform::pac_active(c.relay_port);
+        let overridden = overridden(c.relay_port);
+        // what the services say is not enough: with a VPN on top, traffic does not come here
+        let pac = platform::pac_active(c.relay_port) && !overridden;
         let apps: Vec<AppView> =
             APPS.iter().map(|a| AppView { id: a.app_id(), name: a.name.into(), running: running.contains(a.id) }).collect();
         let facts = Facts {
             relay_alive: relay == RelayState::Ready(c.relay_port) && self.listener_running(),
             pac,
-            relay_error: relay_error(&relay, c.system_pac, pac),
+            relay_error: if overridden { VPN_OVERRIDES.into() } else { relay_error(&relay, c.system_pac, pac) },
             apply_errors: {
                 let mut errors = lock(&self.apply_errors).clone();
                 errors.extend(locked_secrets_error());
+                errors.extend(overridden.then(|| VPN_OVERRIDES.to_string()));
                 errors
             },
             apps,
@@ -614,8 +617,13 @@ impl App {
                     }
                 }
                 self.check_programs();
-                let pac = platform::pac_active(port);
+                let hidden = overridden(port);
+                let pac = (platform::pac_active(port), hidden);
                 if last_pac.replace(pac) != Some(pac) {
+                    if hidden {
+                        log_line(VPN_OVERRIDES);
+                        self.notify("AIRoute не действует", VPN_OVERRIDES);
+                    }
                     self.push_state();
                 }
                 misses = 0;
@@ -702,6 +710,21 @@ impl App {
         }
         self.singbox.stop_all();
         left
+    }
+}
+
+const VPN_OVERRIDES: &str = "macOS пользуется не настройками прокси AIRoute (обычно их перекрывает VPN): трафик ИИ идёт мимо \
+    AIRoute. Отключите VPN или прокси в нём.";
+
+fn overridden(port: u16) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        platform::pac_overridden(port)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = port;
+        false
     }
 }
 

@@ -17,6 +17,18 @@ use std::collections::BTreeMap;
 
 const PORT: u16 = 8877;
 
+#[test]
+fn a_vpn_proxy_on_top_is_seen_in_the_effective_settings() {
+    let ours = "http://127.0.0.1:8877/proxy.pac?v=5";
+    let scoped = format!("  __SCOPED__ : <dictionary> {{\n    en0 : <dictionary> {{\n      ProxyAutoConfigEnable : 1\n      ProxyAutoConfigURLString : {ours}\n    }}\n  }}\n");
+    let plain = format!("<dictionary> {{\n  ExceptionsList : <array> {{\n    0 : *.local\n  }}\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : {ours}\n}}\n");
+    let vpn = format!("<dictionary> {{\n  HTTPEnable : 0\n{scoped}}}\n");
+    assert_eq!(pac::effective_pac(&plain), Proxy { enabled: true, url: ours.into() });
+    assert!(!pac::overridden(true, &pac::effective_pac(&plain), PORT));
+    assert!(pac::overridden(true, &pac::effective_pac(&vpn), PORT));
+    assert!(!pac::overridden(false, &pac::effective_pac(&vpn), PORT));
+}
+
 /// networksetup в памяти. Как настоящий: адрес не стирается.
 #[derive(Default)]
 struct Fake {

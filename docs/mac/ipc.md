@@ -100,6 +100,10 @@ If another backend already runs, the new one writes one event and exits with cod
 
 "Guarded" below means: the guard (a child process of the backend, in its own process group; it also does the freezing) holds the relay port. It serves the same PAC, refuses AI addresses, and everything else keeps working because the PAC routes only AI hosts. There is **no time limit**. It ends when a new backend takes the port back (automatically, on start), when `airoute-backend release` is run, or at logout / restart (the settings are then restored).
 
+While it holds the block the guard (`AIRouteGuard` in `ps`; Activity Monitor shows `airoute-backend`) ignores SIGTERM, SIGINT and SIGHUP unless the session is ending, so "Quit" there does not open AI traffic. A force quit (SIGKILL) is answered by its `--deadman` child, which starts a new guard. The end of the session is recognised by loginwindow's Darwin notifications (`com.apple.system.loginwindow.logoutInitiated`, `restartInitiated`, `shutdownInitiated`, cancelled by `logoutCancelled`). They are undocumented; if one does not arrive, nothing is restored and the case below applies.
+
+**Not covered.** `kill -9` of the backend, the guard and the deadman together (or of the guard and the deadman, with the backend already dead), power loss, a kernel panic, and a logout that was not recognised leave the system proxy pointing at a port nobody serves. macOS then fetches no PAC and connects **directly**, AI sites included, until AIRoute starts again (it restores the block) or `airoute-backend release` is run (it restores the settings and resumes anything left frozen).
+
 | Situation | Routing on | Routing off |
 |---|---|---|
 | Backend crashes or is SIGKILLed | guarded, whatever "protect" says | settings put in order by the watchdog |
@@ -108,6 +112,7 @@ If another backend already runs, the new one writes one event and exits with cod
 | UI sends `shutdown` | settings restored, answers `{"left":[String]}` (what could not be restored, normally empty; if not empty the port stays guarded), exit 0 | same |
 | SIGTERM, SIGINT, SIGHUP to the backend | settings restored, exit 0 | same |
 | Logout or restart while guarded | settings restored by the watchdog | |
+| `release`, whatever was killed | settings restored; programs recorded in `frozen-<pid>.json` are resumed (only if the pid still has the same start time) | same |
 | Frozen programs when the backend dies, hangs for 10 s or quits | resumed by the guard; if the guard itself dies, by its `--deadman` child | |
 | Power loss, kernel panic | the next backend start reconciles settings | same |
 
@@ -196,6 +201,8 @@ Menu bar actions: power = `set_option {"name":"togglePower","value":null}`, choo
 `OptionName`: `"togglePower"` (value `null` = toggle), `"antigravity"`, `"envVars"`, `"failover"`, `"notify"`, `"protect"`, `"freeze"`, `"setupDone"`, `"autostart"` (Bool), `"autoCheckMin"` (Number 0...1440), `"theme"` (`"system"|"light"|"dark"`), `"group:<id>"`, `"preset:<id>"` (Bool).
 
 **Saved passwords the Keychain refused to open.** The proxies show as incomplete (no password), `applyErrors` carries a message saying so, and the start-up `notify` repeats it. The encrypted values stay in `config.json` untouched; after access is granted and the backend restarted they work again. Entering a new password replaces the old one.
+
+**VPN and other overrides.** AIRoute sets the PAC on the network services, but what programs use is the effective setting (`scutil --proxy`), which a VPN can replace. If they differ, `on` is `false`, `relayError` and `applyErrors` say that AI traffic bypasses AIRoute, and a `notify` is sent once. `togglePower` still acts on the configured state.
 
 ## 7. Events
 

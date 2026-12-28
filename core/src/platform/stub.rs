@@ -23,6 +23,10 @@ pub fn pac_announced(port: u16) -> bool {
 pub fn pac_leftover(_port: u16) -> bool {
     false
 }
+/// Проверки изображают VPN переменной окружения.
+pub fn pac_overridden(port: u16) -> bool {
+    std::env::var_os("AIROUTE_FAKE_VPN").is_some() && pac_active(port)
+}
 pub fn pac_displaced() -> bool {
     false
 }

@@ -1,8 +1,6 @@
 //! docs/mac/sample-events.jsonl: wire lines for the Swift decoding tests, produced by the real types.
 //! After a change of shapes: `UPDATE_FIXTURES=1 cargo test -p airoute-backend --test fixtures`.
 
-#![cfg(unix)]
-
 use airoute_backend::demo::DemoBackend;
 use airoute_backend::protocol::{decode, value, Backend, Outbox};
 use airoute_contract::*;
@@ -146,10 +144,12 @@ async fn transcript() -> String {
 
 #[tokio::test]
 async fn the_sample_file_is_current() {
-    let now = transcript().await;
+    // the hint of one group names the system (core/src/hosts.rs): the sample is the Mac one everywhere
+    let as_mac = |text: String| text.replace("Claude для Windows", "Claude для Mac").replace('\r', "");
+    let now = as_mac(transcript().await);
     if std::env::var_os("UPDATE_FIXTURES").is_some() {
         std::fs::write(PATH, &now).unwrap();
     }
-    let saved = std::fs::read_to_string(PATH).unwrap_or_default();
+    let saved = as_mac(std::fs::read_to_string(PATH).unwrap_or_default());
     assert!(saved == now, "docs/mac/sample-events.jsonl is out of date: run with UPDATE_FIXTURES=1");
 }

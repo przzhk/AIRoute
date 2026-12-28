@@ -169,6 +169,32 @@ fn states(net: &dyn Net) -> Vec<Proxy> {
     net.services().unwrap_or_default().iter().filter(|s| s.enabled).filter_map(|s| net.query(&s.name).ok()).collect()
 }
 
+/// Действующий PAC из ответа `scutil --proxy`: то, чем на деле пользуются программы (у VPN он свой). Только
+/// верхний уровень: в `__SCOPED__` лежат настройки отдельных интерфейсов.
+pub fn effective_pac(out: &str) -> Proxy {
+    let mut depth = 0;
+    let mut pac = Proxy::default();
+    for line in out.lines().map(str::trim) {
+        if line.ends_with('{') {
+            depth += 1;
+        } else if line == "}" {
+            depth -= 1;
+        } else if depth == 1 {
+            match line.split_once(" : ") {
+                Some(("ProxyAutoConfigEnable", v)) => pac.enabled = v == "1",
+                Some(("ProxyAutoConfigURLString", v)) => pac.url = v.to_string(),
+                _ => {}
+            }
+        }
+    }
+    pac
+}
+
+/// Службам наш PAC поставлен, а действует не он.
+pub fn overridden(announced: bool, effective: &Proxy, port: u16) -> bool {
+    announced && !ours(effective, port)
+}
+
 /// (наш PAC у всех служб, наш PAC хоть у одной)
 pub fn coverage(net: &dyn Net, port: u16) -> (bool, bool) {
     let states = states(net);

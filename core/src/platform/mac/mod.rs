@@ -29,7 +29,7 @@ pub use fs::{free_space, replace_file};
 pub use icon::app_icon_png;
 pub use job::end_with_us;
 pub use launch::{close_app, hide_console, launch_app, open_path, restart_app};
-pub use pac::{pac_active, pac_announced, pac_displaced, pac_leftover, pac_pick_up, set_system_pac, PacStore};
+pub use pac::{pac_active, pac_announced, pac_displaced, pac_leftover, pac_overridden, pac_pick_up, set_system_pac, PacStore};
 pub use process::{ai_running, app_starts, process_starts, running_apps, wait_copies, wait_own_copies};
 pub use run_once::keep_run_once;
 pub use secrets::{try_protect, unprotect};

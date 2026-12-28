@@ -7,9 +7,11 @@
 //!   If the backend dies without saying goodbye (crash, SIGKILL, forUpdate, UI gone) while routing is on, the
 //!   guard holds the relay port and refuses AI addresses, with no time limit, until a new backend takes the port
 //!   or `release` is run (as on Windows). A logout or restart gives the settings back.
-//!   With routing off it only puts the settings in order. It never relaunches anything: that is the app's job.
+//!   With routing off it only puts the settings in order. It never relaunches the app: that is the app's job.
+//!   While it holds the port, SIGTERM does not end it unless the session is ending, and if it is killed its
+//!   `--deadman` child starts a new guard.
 
-use super::{load, lock_file, log_line, owner, RELEASED};
+use super::{load, lock_file, log_line, owner, sign, RELEASED};
 use airoute_contract::{AppId, OptionName};
 use airoute_core::config::Config;
 use airoute_core::freeze::rules::Rules;
@@ -37,6 +39,8 @@ fn own_exe() -> PathBuf {
 #[cfg(target_os = "macos")]
 mod platform_guard {
     use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
     use airoute_core::freeze::{system_rules, GuardClient, GuardFreezer, GuardHost};
 
     static CLIENT: OnceLock<Arc<GuardClient>> = OnceLock::new();
@@ -106,7 +110,8 @@ mod platform_guard {
     pub fn serve() {
         // the backend that started us, and still holds the lock
         let _ = PARENT.set(owner());
-        airoute_core::freeze::run_guard_with(GuardHost { gone, terminated });
+        session::watch();
+        airoute_core::freeze::run_guard_with(GuardHost { gone, terminated, orphaned });
     }
 
     static PARENT: OnceLock<String> = OnceLock::new();
@@ -115,6 +120,7 @@ mod platform_guard {
 
     /// The backend died without a goodbye. `told` is the relay port as it named it.
     fn gone(told: u16) {
+        session::follow();
         let parent = PARENT.get().cloned().unwrap_or_default();
         let read = Config::load();
         // "protect" does not matter here; settings that cannot be read are taken as routed: better closed than open
@@ -133,9 +139,46 @@ mod platform_guard {
         restore();
     }
 
-    /// A logout or restart. With the backend alive the lock is taken and it restores the settings itself.
-    fn terminated() {
+    /// A signal. With the backend alive the guard just leaves. Holding the block for a dead one, it gives the
+    /// settings back only when the session is ending: "Quit" in Activity Monitor must not open AI traffic.
+    /// If the end of the session goes unnoticed, the settings stay as they are until the next start or `release`.
+    fn terminated() -> bool {
+        {
+            let Some(_alone) = lock_file(Duration::ZERO) else { return true };
+            if PARENT.get().is_none_or(|parent| owner() != *parent) {
+                return true;
+            }
+        }
+        if !session::ending() {
+            log_line("сторож: сигнал завершения не в конце сеанса, продолжаю держать порт (вернуть доступ: release)");
+            return false;
+        }
         restore();
+        true
+    }
+
+    /// Runs in the `--deadman` child after the guard was killed: with the backend dead too, start a new guard.
+    fn orphaned() {
+        {
+            let Some(_alone) = lock_file(Duration::ZERO) else { return };
+            // "released" or a newer owner: nothing to hold
+            if !owner().starts_with("backend ") || !Config::load().map_or(true, |c| c.system_pac) {
+                return;
+            }
+        }
+        log_line("сторож убит: запускаю нового");
+        // no such parent: the new guard sees a closed pipe and takes over at once
+        let spawned = Command::new(own_exe())
+            .arg0("AIRouteGuard")
+            .args(["--serve", &u32::MAX.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn();
+        if let Err(e) = spawned {
+            log_line(&format!("сторож не запустился: {e}"));
+        }
     }
 
     fn restore() {
@@ -152,7 +195,90 @@ mod platform_guard {
         }
         if left.is_empty() {
             let _ = airoute_core::platform::keep_run_once(false);
+            // so that `orphaned` does not bring the block back
+            sign(&_alone, RELEASED);
         }
+    }
+
+    /// Whether the user is logging out, restarting or shutting down.
+    mod session {
+        /// Checks must not post system notifications: there a file in the settings folder says it.
+        #[cfg(feature = "fake-system")]
+        pub fn watch() {}
+        #[cfg(feature = "fake-system")]
+        pub fn ending() -> bool {
+            airoute_core::config::app_dir().join("session-ending").exists()
+        }
+
+        /// loginwindow posts these Darwin notifications; they are old but not documented.
+        #[cfg(not(feature = "fake-system"))]
+        mod darwin {
+            use std::ffi::{c_char, c_int, CStr};
+            use std::sync::Mutex;
+            use std::time::{Duration, Instant};
+
+            extern "C" {
+                fn notify_register_check(name: *const c_char, token: *mut c_int) -> u32;
+                fn notify_check(token: c_int, posted: *mut c_int) -> u32;
+            }
+
+            /// The last one is the cancellation.
+            const NAMES: [&CStr; 4] = [
+                c"com.apple.system.loginwindow.logoutInitiated",
+                c"com.apple.system.loginwindow.restartInitiated",
+                c"com.apple.system.loginwindow.shutdownInitiated",
+                c"com.apple.system.loginwindow.logoutCancelled",
+            ];
+            /// Tokens and when a logout was last seen to begin.
+            static SEEN: Mutex<(Vec<(usize, c_int)>, Option<Instant>)> = Mutex::new((Vec::new(), None));
+
+            fn posted(token: c_int) -> bool {
+                let mut posted = 0;
+                // SAFETY: a token from registration and a valid out pointer
+                let status = unsafe { notify_check(token, &mut posted) };
+                status == 0 && posted != 0
+            }
+
+            fn poll() -> bool {
+                let mut seen = airoute_core::lock(&SEEN);
+                let now: Vec<usize> = seen.0.iter().filter(|(_, token)| posted(*token)).map(|(name, _)| *name).collect();
+                if now.contains(&3) {
+                    seen.1 = None;
+                } else if !now.is_empty() {
+                    seen.1 = Some(Instant::now());
+                }
+                seen.1.is_some_and(|at| at.elapsed() < Duration::from_secs(600))
+            }
+
+            /// Before any thread exists. Polls from then on, to keep the order of a cancel and a new logout.
+            pub fn watch() {
+                let mut seen = airoute_core::lock(&SEEN);
+                for (index, name) in NAMES.iter().enumerate() {
+                    let mut token = 0;
+                    // SAFETY: a NUL-terminated name and a valid out pointer
+                    if unsafe { notify_register_check(name.as_ptr(), &mut token) } == 0 {
+                        // the first check always says "posted"
+                        posted(token);
+                        seen.0.push((index, token));
+                    }
+                }
+            }
+
+            pub fn ending() -> bool {
+                poll()
+            }
+
+            pub fn follow() {
+                std::thread::spawn(|| loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    poll();
+                });
+            }
+        }
+        #[cfg(not(feature = "fake-system"))]
+        pub use darwin::{ending, follow, watch};
+        #[cfg(feature = "fake-system")]
+        pub fn follow() {}
     }
 }
 

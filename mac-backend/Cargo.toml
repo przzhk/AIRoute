@@ -20,4 +20,5 @@ zeroize = "1"
 [dev-dependencies]
 # itself: every test target, and the binary it runs, is built against the faked system
 airoute-backend = { path = ".", features = ["fake-system"] }
+libc = "0.2"
 tempfile = "3"

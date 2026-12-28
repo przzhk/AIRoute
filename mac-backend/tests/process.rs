@@ -21,8 +21,13 @@ struct Backend {
 
 impl Backend {
     fn start(home: &Path, args: &[&str]) -> Backend {
+        Backend::start_with(home, args, &[])
+    }
+
+    fn start_with(home: &Path, args: &[&str], env: &[(&str, &str)]) -> Backend {
         let mut child = Command::new(env!("CARGO_BIN_EXE_airoute-backend"))
             .args(args)
+            .envs(env.iter().copied())
             .env("HOME", home)
             .env("AIROUTE_HOME", home)
             .env_remove("USERPROFILE")
@@ -257,8 +262,12 @@ fn guard_of(backend: &Backend) -> String {
     pid
 }
 
+fn signal(pid: &str, name: &str) {
+    assert!(Command::new("kill").args([name, pid]).status().unwrap().success());
+}
+
 #[test]
-fn the_end_of_the_session_gives_the_settings_back() {
+fn only_the_end_of_the_session_makes_a_holding_guard_give_way() {
     let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let (mut backend, _) = start_real(home.path());
@@ -267,9 +276,91 @@ fn the_end_of_the_session_gives_the_settings_back() {
     backend.child.kill().unwrap();
     backend.child.wait().unwrap();
     guarded(port);
-    assert!(Command::new("kill").arg(&guard).status().unwrap().success());
+    // "Quit" in Activity Monitor
+    signal(&guard, "-TERM");
+    until("the signal was not noticed", || log(home.path()).contains("продолжаю держать порт"));
+    std::thread::sleep(Duration::from_secs(1));
+    guarded(port);
+    // the faked sign of a logout
+    std::fs::write(home.path().join("AIRoute").join("session-ending"), "").unwrap();
+    signal(&guard, "-TERM");
     until("the port stayed busy", || health(port).is_empty());
     assert!(log(home.path()).contains("сторож: возвращаю системные настройки"));
+    // nothing brings the block back
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(health(port).is_empty());
+}
+
+#[test]
+fn a_killed_guard_of_a_dead_backend_is_replaced() {
+    let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let (mut backend, _) = start_real(home.path());
+    let port = switch_on(&mut backend, true);
+    let guard = guard_of(&backend);
+    backend.child.kill().unwrap();
+    backend.child.wait().unwrap();
+    guarded(port);
+    signal(&guard, "-KILL");
+    until("no new guard", || log(home.path()).contains("запускаю нового"));
+    guarded(port);
+    release(home.path(), port);
+}
+
+#[cfg(target_os = "macos")]
+mod freeze {
+    pub use airoute_core::freeze::macos;
+}
+
+/// Dummy programs in `airoute-test-…` folders: the only ones a test build may signal.
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../../core/src/freeze/testing_mac.rs"]
+mod dummies;
+
+/// Backend, guard and deadman are all gone; only the record of what they froze is left.
+#[cfg(target_os = "macos")]
+#[test]
+fn release_resumes_what_dead_guards_left_stopped() {
+    let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let app = home.path().join("AIRoute");
+    std::fs::create_dir_all(&app).unwrap();
+    let folder = dummies::Folder::new();
+    let (ours, reused) = (folder.dummy("ours"), folder.dummy("reused"));
+    for dummy in [&ours, &reused] {
+        signal(&dummy.pid().to_string(), "-STOP");
+        assert!(!dummy.runs());
+    }
+    // the second one stands for a pid that now belongs to another process: its start time differs
+    let held = json!([[ours.pid(), ours.created()], [reused.pid(), reused.created() + 1]]);
+    let book = app.join("frozen-4294967294.json");
+    std::fs::write(&book, json!({ "owner": 4294967294u32, "created": 1, "held": held }).to_string()).unwrap();
+
+    assert_eq!(Backend::start(home.path(), &["release"]).exit_code(), 0);
+    assert!(ours.runs());
+    assert!(!reused.runs());
+    assert!(!book.exists());
+}
+
+#[test]
+fn a_vpn_over_the_settings_is_not_reported_as_working() {
+    let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let mut backend = Backend::start_with(home.path(), &[], &[("AIROUTE_FAKE_VPN", "1")]);
+    backend.ask(1, "hello", json!({ "protocol": 1 }));
+    backend.ask(2, "add_proxy", json!({ "raw": "socks5://127.0.0.1:9", "name": "никуда" }));
+    backend.ask(3, "set_option", json!({ "name": "togglePower", "value": true }));
+    let mut state = Value::Null;
+    until("the override was not noticed", || {
+        state = backend.ask(4, "get_state", json!({}))["result"].clone();
+        state["relayError"].to_string().contains("VPN")
+    });
+    assert_eq!(state["on"], false);
+    assert!(state["applyErrors"].to_string().contains("VPN"), "{state}");
+    assert!(state["relayError"].to_string().contains("VPN"), "{state}");
+    backend.ask(9, "shutdown", json!({}));
+    assert_eq!(backend.exit_code(), 0);
 }
 
 #[test]

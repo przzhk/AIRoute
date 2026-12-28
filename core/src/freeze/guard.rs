@@ -96,10 +96,32 @@ fn deadman(guard: u32) {
             libc::signal(sig, libc::SIG_IGN);
         }
     }
-    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+    let mut said = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut said);
     let resumed = macos::recover_owner(guard);
     if resumed > 0 {
         log(&format!("сторожа не стало: отпущено процессов: {resumed}"));
+    }
+    // уходящий сам сторож прощается; молчаливый конец трубы — его убили
+    if said.is_empty() {
+        if let Some(host) = HOST.get() {
+            (host.orphaned)();
+        }
+    }
+}
+
+/// Имя в списке процессов (`ps`), чтобы сторожа было видно.
+#[cfg(target_os = "macos")]
+pub(super) const NAME: &str = "AIRouteGuard";
+
+/// Отпустить «мертвую руку»: сторож уходит сам.
+#[cfg(target_os = "macos")]
+fn dismiss_deadman(hand: Option<std::process::Child>) {
+    if let Some(mut hand) = hand {
+        if let Some(mut pipe) = hand.stdin.take() {
+            let _ = pipe.write_all(b"done");
+        }
+        let _ = hand.wait();
     }
 }
 
@@ -111,7 +133,7 @@ fn keep_deadman(hand: &mut Option<std::process::Child>) -> bool {
     }
     let Ok(me) = std::env::current_exe() else { return false };
     let mut command = Command::new(me);
-    command.arg("--deadman").arg(std::process::id().to_string()).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.arg0(NAME).arg("--deadman").arg(std::process::id().to_string()).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     *hand = command.process_group(0).spawn().ok();
     hand.is_some()
 }
@@ -119,7 +141,7 @@ fn keep_deadman(hand: &mut Option<std::process::Child>) -> bool {
 /// Конец сеанса и `kill`: сначала отпустить замороженное. Маску сигналов наследуют все потоки, поэтому зовётся
 /// до первого из них; запускаемым программам std возвращает пустую.
 #[cfg(target_os = "macos")]
-fn watch_termination(state: impl FnOnce() + Send + 'static) {
+fn watch_termination(mut leave: impl FnMut() -> bool + Send + 'static) {
     // SAFETY: набор сигналов заполняется до использования
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -130,9 +152,10 @@ fn watch_termination(state: impl FnOnce() + Send + 'static) {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         std::thread::spawn(move || {
             let mut got = 0;
-            if libc::sigwait(&set, &mut got) == 0 {
-                state();
-                std::process::exit(0);
+            while libc::sigwait(&set, &mut got) == 0 {
+                if leave() {
+                    std::process::exit(0);
+                }
             }
         });
     }
@@ -157,8 +180,10 @@ pub fn crash_marker() -> std::path::PathBuf {
 pub struct GuardHost {
     /// Служба пропала без прощания. Аргумент — порт релея с её слов, 0 — не называла.
     pub gone: fn(u16),
-    /// Пришёл сигнал завершения; замороженное уже отпущено, после возврата сторож выходит.
-    pub terminated: fn(),
+    /// Пришёл сигнал завершения; замороженное уже отпущено. false — не выходить: сторож держит порт.
+    pub terminated: fn() -> bool,
+    /// Зовётся в «мертвой руке», когда сторож умер не сам (`kill -9`): пора поставить нового.
+    pub orphaned: fn(),
 }
 
 /// То же, что `run`, с политикой владельца.
@@ -185,9 +210,7 @@ fn serve(parent_pid: u32) {
         let now = state.clone();
         watch_termination(move || {
             crate::lock(&now).holder.thaw();
-            if let Some(host) = HOST.get() {
-                (host.terminated)();
-            }
+            HOST.get().is_none_or(|host| (host.terminated)())
         });
         // предки берутся, пока все живы; оставшееся от погибших сторожей отпускается
         macos::shield();
@@ -304,14 +327,15 @@ fn serve(parent_pid: u32) {
         now.ending
     };
     #[cfg(target_os = "macos")]
-    if let Some(mut hand) = hand {
-        drop(hand.stdin.take());
-        let _ = hand.wait();
-    }
+    dismiss_deadman(hand);
     #[cfg(target_os = "macos")]
     if let Some(host) = HOST.get() {
         if !bye && parent.as_ref().is_none_or(|p| p.ends_within(Duration::from_secs(5))) {
+            // пока порт держится, убитого сторожа должен кто-то заменить
+            let mut hand = None;
+            keep_deadman(&mut hand);
             (host.gone)(told);
+            dismiss_deadman(hand);
         }
         return;
     }
