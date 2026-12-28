@@ -22,19 +22,23 @@
 
 ## Как выглядит
 
-<table>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/readme/demo-windows.gif" alt="AIRoute на Windows: включение, затем прокси перестаёт отвечать, и программы ИИ замирают" width="100%"><br><b>Windows:</b> включил, а потом пропал прокси</td>
-    <td width="50%" valign="top"><img src="docs/readme/demo-tabs.gif" alt="AIRoute на Windows: вкладки Главная, Прокси, Программы и Настройки" width="100%"><br><b>Windows:</b> вкладки</td>
-  </tr>
-</table>
-
 <p align="center">
-  <img src="docs/readme/demo-mac.gif" alt="AIRoute на Mac (бета): главный экран, прокси и программы" width="75%"><br>
-  <b>Mac (бета)</b>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/label-win-dark.svg"><img src="docs/readme/label-win-light.svg" alt="Windows" width="129" height="38"></picture>
+</p>
+<p align="center">
+  <img src="docs/readme/demo-windows.gif" alt="AIRoute на Windows: включение, затем прокси перестаёт отвечать, и программы ИИ замирают" width="88%">
 </p>
 
-<sub>Адреса и цифры на записях демонстрационные.</sub>
+<br>
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/label-mac-dark.svg"><img src="docs/readme/label-mac-light.svg" alt="Mac (бета)" width="142" height="38"></picture>
+</p>
+<p align="center">
+  <img src="docs/readme/demo-mac.gif" alt="AIRoute на Mac (бета): главный экран, прокси и программы" width="88%">
+</p>
+
+<p align="center"><sub>Записи сделаны в демо-режиме: адреса и цифры выдуманы.</sub></p>
 
 ## Как это работает
 
