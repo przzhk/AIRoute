@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="#как-выглядит">Как выглядит</a> ·
   <a href="#как-это-работает">Как работает</a> ·
   <a href="#установка">Установка</a> ·
   <a href="#защита-от-утечки">Защита</a> ·
@@ -25,6 +26,22 @@
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/works-dark.svg">
   <img src="docs/readme/works-light.svg" alt="Программы ИИ: Claude, ChatGPT, Grok Build, Antigravity, Claude Code, Codex CLI. Готовые наборы адресов в Windows-версии: Perplexity, Midjourney, Grok, GitHub Copilot, Mistral, ElevenLabs, Suno, Notion AI, Spotify" width="100%">
 </picture>
+
+## Как выглядит
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/readme/demo-windows.gif" alt="AIRoute на Windows: включение, затем прокси перестаёт отвечать, и программы ИИ замирают" width="100%"><br><b>Windows:</b> включил, а потом пропал прокси</td>
+    <td width="50%" valign="top"><img src="docs/readme/demo-tabs.gif" alt="AIRoute на Windows: вкладки Главная, Прокси, Программы и Настройки" width="100%"><br><b>Windows:</b> вкладки</td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/readme/demo-mac.gif" alt="AIRoute на Mac (бета): главный экран, прокси и программы" width="75%"><br>
+  <b>Mac (бета)</b>
+</p>
+
+<sub>Адреса и цифры на записях демонстрационные.</sub>
 
 ## Как это работает
 
