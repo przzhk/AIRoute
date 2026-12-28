@@ -216,8 +216,8 @@ final class Store {
             let alert = NSAlert()
             alert.messageText = "Выключить AIRoute?"
             alert.informativeText = "\(Words.list(open)) \(open.count > 1 ? "открыты и сразу выйдут" : "открыт и сразу выйдет") в сеть с вашим настоящим адресом. Если закрыть \(open.count > 1 ? "их" : "его"), несохранённый текст и идущие задачи могут потеряться."
-            // Return must never close someone's work: the closing button comes last and is destructive.
-            alert.addButton(withTitle: "Выключить")
+            // Return does nothing here: both choices have a cost (lost work or the real IP), so it takes a click.
+            alert.addButton(withTitle: "Выключить").keyEquivalent = ""
             alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
             alert.addButton(withTitle: open.count > 1 ? "Закрыть их и выключить" : "Закрыть его и выключить").hasDestructiveAction = true
             switch alert.runModal() {
