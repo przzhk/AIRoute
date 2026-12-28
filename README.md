@@ -1,11 +1,9 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.svg">
-    <img src="docs/readme/hero-light.svg" alt="AIRoute: ИИ идёт через прокси, всё остальное напрямую. Окна программы на Windows и macOS" width="100%">
+    <img src="docs/readme/hero-light.svg" alt="AIRoute: ИИ идёт через прокси, всё остальное напрямую" width="100%">
   </picture>
 </p>
-
-<p align="center"><b>Claude, ChatGPT, Grok Build и Antigravity идут через твой прокси или сервер.<br>YouTube, банки и игры работают как раньше.</b></p>
 
 <p align="center">
   <a href="https://github.com/przzhk/AIRoute/releases/latest/download/AIRoute-setup.exe"><img src="https://img.shields.io/badge/Скачать_для_Windows-c8ff3d?style=for-the-badge&labelColor=c8ff3d&color=c8ff3d" alt="Скачать для Windows"></a>
@@ -21,11 +19,6 @@
   <a href="#свой-сервер">Свой сервер</a> ·
   <a href="#если-не-работает">Не работает?</a>
 </p>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/works-dark.svg">
-  <img src="docs/readme/works-light.svg" alt="Программы ИИ: Claude, ChatGPT, Grok Build, Antigravity, Claude Code, Codex CLI. Готовые наборы адресов в Windows-версии: Perplexity, Midjourney, Grok, GitHub Copilot, Mistral, ElevenLabs, Suno, Notion AI, Spotify" width="100%">
-</picture>
 
 ## Как выглядит
 
@@ -136,6 +129,11 @@ irm https://raw.githubusercontent.com/przzhk/AIRoute/main/install.ps1 | iex
 [Все ограничения и как устроена защита](docs/protection.md).
 
 ## Что умеет
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/works-dark.svg">
+  <img src="docs/readme/works-light.svg" alt="Программы ИИ: Claude, ChatGPT, Grok Build, Antigravity, Claude Code, Codex CLI. Готовые наборы адресов в Windows-версии: Perplexity, Midjourney, Grok, GitHub Copilot, Mistral, ElevenLabs, Suno, Notion AI, Spotify" width="100%">
+</picture>
 
 Здесь описана Windows-версия.
 
