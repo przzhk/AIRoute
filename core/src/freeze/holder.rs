@@ -2,6 +2,9 @@
 
 use super::rules::{views, Judge, Picked, Rules};
 use crate::link::FrozenView;
+#[cfg(target_os = "macos")]
+use super::macos::{hold, system_dir as windows_dir, Held, Method, Refusal, Scanner};
+#[cfg(windows)]
 use crate::platform::{hold, windows_dir, Held, Method, Refusal, Scanner};
 use std::collections::{HashMap, HashSet};
 
@@ -58,7 +61,7 @@ impl Holder {
         }
         for _ in 0..PASSES {
             let seen = self.scanner.scan();
-            // Windows не отдала список: прежнее остаётся замороженным
+            // система не отдала список: прежнее остаётся замороженным
             if seen.is_empty() {
                 break;
             }
@@ -131,5 +134,45 @@ impl Holder {
 
     pub fn frozen(&self) -> Vec<FrozenView> {
         views(&self.rules, self.held.values().map(|f| f.product))
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::freeze::rules::Product;
+    use crate::freeze::testing_mac::Folder;
+
+    fn rules(folder: &Folder) -> Rules {
+        let images = vec![format!("{}/app/**", folder.path().display())];
+        Rules { products: vec![Product { id: "claude".into(), name: "Claude".into(), images, ..Product::default() }], keep: vec![] }
+    }
+
+    #[test]
+    fn freezes_what_matches_catches_newcomers_and_thaws() {
+        let folder = Folder::new();
+        let (a, other) = (folder.dummy("app/a"), folder.dummy("other/a"));
+        let mut holder = Holder::default();
+        assert!(holder.freeze(rules(&folder)).is_empty());
+        assert!(!a.runs() && other.runs());
+        let b = folder.dummy_without_waiting("app/b");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        holder.pass();
+        assert!(!b.runs());
+        assert_eq!(holder.frozen().iter().map(|v| v.processes).sum::<usize>(), 2);
+        assert_eq!(holder.thaw(), 2);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(a.runs() && b.runs() && !holder.active());
+    }
+
+    /// Правило на всё подряд не достаёт ни до себя, ни до предков, ни до системы.
+    #[test]
+    fn a_rule_for_everything_still_spares_the_protected() {
+        use crate::freeze::rules::Judge;
+        let all: Vec<String> = ["/Applications/**", "/Users/**", "/private/**", "/opt/**", "/System/**", "/usr/**", "/bin/**"].map(String::from).to_vec();
+        let rules = Rules { products: vec![Product { id: "claude".into(), name: "x".into(), images: all, ..Product::default() }], keep: vec![] };
+        let picked = Judge::new(&rules, &windows_dir()).select(&Scanner::default().scan());
+        let shield = crate::freeze::macos::shield();
+        assert!(!picked.iter().any(|p| shield.has(p.pid) || p.pid <= 1));
     }
 }

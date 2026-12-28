@@ -3,6 +3,6 @@
 #![windows_subsystem = "windows"]
 
 fn main() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     airoute_core::freeze::run_guard();
 }

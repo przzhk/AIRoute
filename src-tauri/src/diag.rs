@@ -82,16 +82,16 @@ fn box_needed(guarded: bool, restarts_left: bool) -> bool {
 }
 
 fn crash_box(title: &str, text: &str) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let restarts_left = airoute_core::freeze::restarts_left();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let restarts_left = false;
     if box_needed(GUARDED.load(Ordering::SeqCst), restarts_left) {
         error_box(title, text);
     }
 }
 
-/// Окно с ошибкой Windows (работает даже без окна программы и без WebView2).
+/// Окно с ошибкой от самой системы (работает даже без окна программы и без WebView2).
 pub(crate) fn error_box(title: &str, text: &str) {
     #[cfg(windows)]
     {
@@ -107,6 +107,89 @@ pub(crate) fn error_box(title: &str, text: &str) {
     }
     #[cfg(not(windows))]
     eprintln!("{title}: {text}");
+    // с AIROUTE_HOME работают проверки: им окно на экране не нужно
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("AIROUTE_HOME").is_none() {
+        alert(title, text);
+    }
+}
+
+/// Извещение CoreFoundation: не требует ни окна, ни цикла событий, ни главного потока.
+#[cfg(target_os = "macos")]
+fn alert(title: &str, text: &str) {
+    use std::ffi::c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFUserNotificationDisplayAlert(
+            timeout: f64,
+            flags: usize,
+            icon: *const c_void,
+            sound: *const c_void,
+            localization: *const c_void,
+            header: *const c_void,
+            message: *const c_void,
+            default_button: *const c_void,
+            alternate_button: *const c_void,
+            other_button: *const c_void,
+            response: *mut usize,
+        ) -> i32;
+    }
+    // NSString и CFString — один и тот же объект
+    let (title, text) = (objc2_foundation::NSString::from_str(title), objc2_foundation::NSString::from_str(text));
+    let as_cf = |s: &objc2_foundation::NSString| std::ptr::from_ref(s).cast::<c_void>();
+    let none = std::ptr::null();
+    let mut response = 0;
+    // SAFETY: строки живут до конца вызова, остальное не задано; 0 — значок «стоп»
+    unsafe { CFUserNotificationDisplayAlert(0.0, 0, none, none, none, as_cf(&title), as_cf(&text), none, none, none, &mut response) };
+}
+
+/// Отметка о сбое для сторожа (кода выхода программы macOS ему не отдаёт).
+#[cfg(target_os = "macos")]
+mod marker {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::sync::OnceLock;
+
+    static PATH: OnceLock<CString> = OnceLock::new();
+
+    /// Только то, что можно в обработчике сигнала.
+    pub(super) fn leave() {
+        if let Some(path) = PATH.get() {
+            // SAFETY: строка с нулём в конце живёт всю программу
+            unsafe {
+                let file = libc::open(path.as_ptr(), libc::O_CREAT | libc::O_WRONLY, 0o600);
+                if file >= 0 {
+                    libc::close(file);
+                }
+            }
+        }
+    }
+
+    extern "C" fn on_fatal(signal: libc::c_int) {
+        leave();
+        // дальше — как без нас: отчёт о сбое делает система
+        // SAFETY: обе функции разрешены в обработчике сигнала
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+    }
+
+    pub(super) fn install() {
+        let Ok(path) = CString::new(airoute_core::freeze::crash_marker().into_os_string().into_vec()) else { return };
+        let _ = PATH.set(path);
+        // SAFETY: структура заполнена до вызова; обработчик делает только разрешённое
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_fatal as extern "C" fn(libc::c_int) as usize;
+            // свой стек нужен при переполнении основного
+            action.sa_flags = libc::SA_ONSTACK;
+            libc::sigemptyset(&mut action.sa_mask);
+            for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP] {
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -139,6 +222,8 @@ pub fn install_crash_guard() {
         }
         SetUnhandledExceptionFilter(Some(on_crash));
     }
+    #[cfg(target_os = "macos")]
+    marker::install();
     startup_log(&format!(
         "=== запуск AIRoute {} · {} · аргументы: {:?}",
         env!("CARGO_PKG_VERSION"),
@@ -152,6 +237,8 @@ pub fn install_crash_guard() {
         startup_log(&format!("ПАНИКА в потоке {thread}: {msg} ({at})"));
         // фоновые задачи не роняют программу и не показывают окна; главный поток — показывает
         if thread == "main" {
+            #[cfg(target_os = "macos")]
+            marker::leave();
             let title = if STARTED.load(Ordering::SeqCst) { "AIRoute: ошибка" } else { "AIRoute не запустился" };
             crash_box(title, &format!("{msg}\n\nПодробности в журнале:\n{}", startup_log_path()));
         }

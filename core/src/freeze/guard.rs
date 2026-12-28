@@ -1,15 +1,23 @@
-//! Процесс-сторож `airoute-guard.exe`. Два дела. Пока программа жива, он один держит описатели замороженных
+//! Процесс-сторож `airoute-guard`. Два дела. Пока программа жива, он один держит описатели замороженных
 //! процессов и отвечает ей по трубам. Когда программы не стало, он всё отпускает, отдаёт PAC вместо неё
 //! (airoute_core::relay::stand_in) и после сбоя запускает её снова.
 //!
-//! Что бы ни случилось с самим сторожем, Windows разморозит всё: заморозка держится открытыми описателями.
+//! Что бы ни случилось с самим сторожем, всё разморозится: в Windows заморозка держится открытыми описателями, а
+//! в macOS рядом стоит «мертвая рука» (`--deadman`), которая продолжает остановленное, когда сторожа не стало.
 
 use super::holder::Holder;
 use super::proto::{Reply, Request};
 use crate::config::{self, Config};
-use crate::platform::{self, SessionEnd, Watched};
+#[cfg(target_os = "macos")]
+use super::macos::{self, Watched};
+use crate::platform::{self, SessionEnd};
+#[cfg(windows)]
+use crate::platform::Watched;
 use crate::relay::{guard_serves, stand_in};
 use std::io::{BufRead, Write};
+#[cfg(target_os = "macos")]
+use std::os::unix::process::CommandExt;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,11 +35,15 @@ const SILENCE_MS: u64 = 10_000;
 const RESTARTS: usize = 3;
 const RESTART_WINDOW: i64 = 600;
 
+#[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+#[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
 /// Точка входа exe сторожа. `--launch <pid>` — просит программа; `--serve <pid>` — сам сторож.
+#[cfg(windows)]
 pub fn run() {
     let mut args = std::env::args().skip(1);
     let (mode, parent) = (args.next(), args.next().and_then(|a| a.parse::<u32>().ok()));
@@ -43,6 +55,7 @@ pub fn run() {
     }
 }
 
+#[cfg(windows)]
 /// Запускает настоящего сторожа и сразу выходит: тот остаётся без родителя, и «Завершить дерево процессов» программы
 /// до него не доходит. Трубы программы достаются ему по наследству.
 fn launch(parent: u32) {
@@ -54,10 +67,87 @@ fn launch(parent: u32) {
     }
 }
 
+#[cfg(windows)]
 /// Отдельной группой и вне задания родителя, если задание это разрешает.
 fn spawn_outside(command: &mut Command) -> std::io::Result<()> {
     let own = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     command.creation_flags(own | CREATE_BREAKAWAY_FROM_JOB).spawn().or_else(|_| command.creation_flags(own).spawn()).map(drop)
+}
+
+/// Точка входа сторожа macOS. `--serve <pid>` — просит программа; `--deadman <pid>` — сторож для своей страховки.
+#[cfg(target_os = "macos")]
+pub fn run() {
+    let mut args = std::env::args().skip(1);
+    let (mode, pid) = (args.next(), args.next().and_then(|a| a.parse::<u32>().ok()));
+    match (mode.as_deref(), pid) {
+        (Some("--serve"), Some(parent)) => serve(parent),
+        (Some("--deadman"), Some(guard)) => deadman(guard),
+        // запущенный руками ничего не делает
+        _ => {}
+    }
+}
+
+/// «Мертвая рука»: ждёт конца трубы от сторожа и продолжает всё, что тот оставил остановленным.
+#[cfg(target_os = "macos")]
+fn deadman(guard: u32) {
+    // SAFETY: только пропуск сигналов
+    unsafe {
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::signal(sig, libc::SIG_IGN);
+        }
+    }
+    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+    let resumed = macos::recover_owner(guard);
+    if resumed > 0 {
+        log(&format!("сторожа не стало: отпущено процессов: {resumed}"));
+    }
+}
+
+/// Держит «мертвую руку» живой. Труба закрывается сама, как бы сторож ни кончился.
+#[cfg(target_os = "macos")]
+fn keep_deadman(hand: &mut Option<std::process::Child>) -> bool {
+    if hand.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+        return true;
+    }
+    let Ok(me) = std::env::current_exe() else { return false };
+    let mut command = Command::new(me);
+    command.arg("--deadman").arg(std::process::id().to_string()).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    *hand = command.process_group(0).spawn().ok();
+    hand.is_some()
+}
+
+/// Конец сеанса и `kill`: сначала отпустить замороженное. Маску сигналов наследуют все потоки, поэтому зовётся
+/// до первого из них; запускаемым программам std возвращает пустую.
+#[cfg(target_os = "macos")]
+fn watch_termination(state: impl FnOnce() + Send + 'static) {
+    // SAFETY: набор сигналов заполняется до использования
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, sig);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        std::thread::spawn(move || {
+            let mut got = 0;
+            if libc::sigwait(&set, &mut got) == 0 {
+                state();
+                std::process::exit(0);
+            }
+        });
+    }
+}
+
+/// Отметка о сбое, которую программа оставляет перед гибелью.
+#[cfg(target_os = "macos")]
+fn marker_path() -> std::path::PathBuf {
+    config::app_dir().join("crashed")
+}
+
+/// Оставить отметку о сбое (из перехватчика паники).
+#[cfg(target_os = "macos")]
+pub fn crash_marker() -> std::path::PathBuf {
+    marker_path()
 }
 
 struct State {
@@ -68,12 +158,26 @@ struct State {
 
 fn serve(parent_pid: u32) {
     platform::ask_first_at_shutdown();
+    let state = Arc::new(Mutex::new(State { holder: Holder::default(), ending: false }));
+    #[cfg(target_os = "macos")]
+    {
+        let now = state.clone();
+        watch_termination(move || {
+            crate::lock(&now).holder.thaw();
+        });
+        // предки берутся, пока все живы; оставшееся от погибших сторожей отпускается
+        macos::shield();
+        macos::recover();
+        // отметка от прошлого раза не должна выглядеть новым сбоем
+        let _ = std::fs::remove_file(marker_path());
+    }
+    #[cfg(target_os = "macos")]
+    let mut hand = None;
     // номер не успеет достаться другому: программа только что запустила нас и ждёт ответа
     let parent = Watched::open(parent_pid);
     let image = parent.as_ref().map(Watched::image).unwrap_or_default();
     let myself = Watched::open(std::process::id());
     let own_image = myself.as_ref().map(Watched::image).unwrap_or_default();
-    let state = Arc::new(Mutex::new(State { holder: Holder::default(), ending: false }));
     let standing_in = Arc::new(AtomicBool::new(false));
     watch_session(state.clone(), standing_in.clone());
 
@@ -114,7 +218,14 @@ fn serve(parent_pid: u32) {
                 match request {
                     Request::Hello { restart: args, .. } => restart = args,
                     Request::Freeze { rules } => {
-                        if !now.ending {
+                        // без страховки не замораживаем: само не оттает
+                        #[cfg(target_os = "macos")]
+                        let safe = keep_deadman(&mut hand);
+                        #[cfg(windows)]
+                        let safe = true;
+                        if !safe {
+                            reply.problems.push("программы не заморожены: не запустилась страховка сторожа".into());
+                        } else if !now.ending {
                             reply.problems = now.holder.freeze(rules);
                             scanned = platform::awake_ms();
                         }
@@ -168,6 +279,11 @@ fn serve(parent_pid: u32) {
         now.holder.thaw();
         now.ending
     };
+    #[cfg(target_os = "macos")]
+    if let Some(mut hand) = hand {
+        drop(hand.stdin.take());
+        let _ = hand.wait();
+    }
     // установщик переименовывает работающего сторожа перед заменой файлов: тогда программу запустит он сам
     let replaced = myself.as_ref().is_some_and(|me| me.image() != own_image);
     after(parent, &image, &restart, told, bye, ending || replaced, &standing_in);
@@ -197,7 +313,12 @@ fn after(parent: Option<Watched>, image: &str, restart: &[String], told: u16, by
         return;
     }
     let code = parent.as_ref().and_then(Watched::exit_code);
-    let again = !bye && !stay && !image.is_empty() && code.is_some_and(crashed) && allow_restart();
+    #[cfg(windows)]
+    let broke = code.is_some_and(crashed);
+    // кода выхода нет: сбой — только если программа оставила отметку
+    #[cfg(target_os = "macos")]
+    let broke = std::fs::remove_file(marker_path()).is_ok();
+    let again = !bye && !stay && !image.is_empty() && broke && allow_restart();
     if !bye {
         let code = code.map_or_else(|| "неизвестен".into(), |c| format!("0x{c:08X}"));
         log(&format!("AIRoute закрылся без прощания, код выхода {code}{}", if again { ": запускаю снова" } else { "" }));
@@ -216,13 +337,17 @@ fn after(parent: Option<Watched>, image: &str, restart: &[String], told: u16, by
             }
             let mut command = Command::new(image);
             command.args(restart).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            if let Err(e) = spawn_outside(&mut command) {
+            #[cfg(windows)]
+            let started = spawn_outside(&mut command);
+            #[cfg(target_os = "macos")]
+            let started = command.process_group(0).spawn();
+            if let Err(e) = started {
                 log(&format!("перезапустить AIRoute не удалось: {e}"));
             }
         })
     });
     if announced() {
-        log(&format!("настройки Windows не возвращены: отдаю файл автонастройки на порту {port}"));
+        log(&format!("настройки системы не возвращены: отдаю файл автонастройки на порту {port}"));
         standing_in.store(true, Ordering::SeqCst);
         stand_in(port, announced);
         log("порт отпущен, сторож закончил работу");
@@ -246,7 +371,7 @@ fn watch_session(state: Arc<Mutex<State>>, standing_in: Arc<AtomicBool>) {
             if standing_in.load(Ordering::SeqCst) && test_home().is_none() {
                 let msgs = crate::apply::suspend(&Config::load().unwrap_or_default());
                 for m in &msgs {
-                    log(&format!("конец сеанса Windows: {m}"));
+                    log(&format!("конец сеанса: {m}"));
                 }
                 // всё возвращено: после перезагрузки запускать AIRoute незачем
                 if msgs.is_empty() {
@@ -257,6 +382,7 @@ fn watch_session(state: Arc<Mutex<State>>, standing_in: Arc<AtomicBool>) {
     });
 }
 
+#[cfg(any(windows, test))]
 /// Сбой это или программу закрыл человек. Диспетчер задач и taskkill дают код 1, Stop-Process — -1, Ctrl+C —
 /// 0xC000013A: это нарочно. Исключения Windows, паника Rust (101) и abort — сбой.
 fn crashed(code: u32) -> bool {

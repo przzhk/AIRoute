@@ -51,13 +51,47 @@ const NEVER: &[&str] = &[
     "airoute.exe", "airoute-guard.exe", "sing-box.exe",
 ];
 
+/// То же в macOS. Имена без `.exe`: на пути Windows они не влияют (там путь начинается с диска).
+const NEVER_UNIX: &[&str] = &[
+    "zsh", "bash", "sh", "fish", "dash", "csh", "tcsh", "ksh", "nu", "pwsh", "tmux", "screen", "login", "sshd", "launchd",
+    "terminal", "iterm2", "ghostty", "kitty", "wezterm", "wezterm-gui", "alacritty", "warp", "hyper", "tabby",
+    "code", "airoute", "airoute-guard", "airoute-backend", "sing-box",
+];
+
+/// Программы, всё содержимое которых не замораживается: терминалы, браузеры, редакторы, AIRoute.
+const NEVER_BUNDLES: &[&str] = &[
+    "terminal.app", "iterm.app", "ghostty.app", "kitty.app", "wezterm.app", "alacritty.app", "warp.app", "hyper.app", "tabby.app",
+    "safari.app", "google chrome.app", "chromium.app", "firefox.app", "microsoft edge.app", "brave browser.app", "opera.app",
+    "vivaldi.app", "arc.app", "visual studio code.app", "visual studio code - insiders.app", "xcode.app", "zed.app", "windsurf.app",
+    "sublime text.app", "finder.app", "airoute.app",
+];
+
+/// Корень путей macOS в приведённом виде (`normal`): стоит там, где у путей Windows диск.
+const UNIX_ROOT: &str = "/:";
+
+/// Не замораживается ни по какому правилу. `image` — уже приведённый `normal`.
+pub(crate) fn forbidden_image(image: &str) -> bool {
+    if image.is_empty() || NEVER.contains(&file_name(image)) {
+        return true;
+    }
+    let Some(path) = image.strip_prefix(UNIX_ROOT).and_then(|p| p.strip_prefix('\\')) else { return false };
+    // части системы; /usr/local — место Homebrew и npm, не системы
+    let system = ["system\\", "bin\\", "sbin\\", "library\\apple\\"].iter().any(|dir| path.starts_with(dir))
+        || path.starts_with("usr\\") && !path.starts_with("usr\\local\\");
+    system || NEVER_UNIX.contains(&file_name(image)) || path.split('\\').any(|part| NEVER_BUNDLES.contains(&part))
+}
+
 /// Встроенный браузер окон программ: замораживается вместе с программой, которая его запустила.
 const WEBVIEW: &str = "msedgewebview2.exe";
 
 /// Путь в одном виде: строчными буквами, с обратной чертой, без `\\?\`, `.`, `..` и повторных черт.
 pub fn normal(path: &str) -> String {
     let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-    let mut parts: Vec<&str> = vec![];
+    // путь macOS: корень занимает место диска, и «/:» в обратную сторону читается так же
+    let (mut parts, path): (Vec<&str>, &str) = match path.strip_prefix(UNIX_ROOT).or_else(|| path.strip_prefix('/')) {
+        Some(rest) => (vec![UNIX_ROOT], rest),
+        None => (vec![], path),
+    };
     for part in path.split(['\\', '/']) {
         match part {
             "" | "." => {}
@@ -183,7 +217,7 @@ pub fn node_script(line: &str) -> Option<String> {
 }
 
 fn full(path: &str) -> bool {
-    path.as_bytes().get(1) == Some(&b':') && matches!(path.as_bytes().get(2), Some(b'\\' | b'/'))
+    path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') && matches!(path.as_bytes().get(2), Some(b'\\' | b'/'))
 }
 
 /// Процесс из снимка.
@@ -226,7 +260,7 @@ impl Judge {
 
     fn forbidden(&self, image: &str) -> bool {
         let inside = |dir: &String| image.strip_prefix(dir.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'));
-        image.is_empty() || NEVER.contains(&file_name(image)) || self.keep.iter().any(inside)
+        forbidden_image(image) || self.keep.iter().any(inside)
     }
 
     /// Программа этого процесса по его собственным exe и командной строке, без оглядки на родителей.
@@ -238,7 +272,7 @@ impl Judge {
         let path: Vec<&str> = image.split('\\').collect();
         let by_image = self.products.iter().position(|(images, _)| images.iter().any(|m| m.matches(&path)));
         by_image.or_else(|| {
-            if file_name(&image) != "node.exe" {
+            if !matches!(file_name(&image), "node.exe" | "node") {
                 return None;
             }
             let script = normal(&node_script(command?)?);

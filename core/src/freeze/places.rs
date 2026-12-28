@@ -25,13 +25,13 @@ pub fn system_rules(ids: &[&str], keep: Vec<String>) -> Rules {
     if std::env::var_os("AIROUTE_HOME").is_some() {
         return Rules::default();
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let installed = crate::platform::APPS
         .iter()
         .filter(|a| ids.contains(&a.id))
         .flat_map(|a| crate::platform::install_dirs(a).into_iter().map(|d| (a.id.to_string(), d)))
         .collect();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let installed = vec![];
     rules(&Places { tools: tools::Places::system(), installed }, ids, keep)
 }
@@ -55,11 +55,16 @@ impl Masks {
 
 /// Папка, целиком отданная под правило, не должна оказаться общей: всей домашней папкой, Program Files и т. п.
 fn shared(dir: &Path, t: &tools::Places) -> bool {
+    #[cfg(target_os = "macos")]
+    if super::places_mac::shared(dir, t) {
+        return true;
+    }
     let common = [&t.home, &t.local, &t.roaming, &t.program_files, &t.local.join("Programs"), &t.program_files.join("WindowsApps")];
     let dir = normal(&dir.to_string_lossy());
     dir.split('\\').count() < 2 || common.iter().any(|c| format!("{}\\", normal(&c.to_string_lossy())).starts_with(&format!("{dir}\\")))
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Папки, в `node_modules` которых ставят программы npm и похожие на него: сама папка и глубина под ней.
 fn npm_roots(t: &tools::Places, shim: &str) -> Vec<(PathBuf, &'static str)> {
     let mut roots = vec![
@@ -74,6 +79,32 @@ fn npm_roots(t: &tools::Places, shim: &str) -> Vec<(PathBuf, &'static str)> {
     roots
 }
 
+#[cfg(target_os = "macos")]
+fn desktop(places: &Places, id: &str) -> Masks {
+    let mut m = Masks::default();
+    for (base, tail) in super::places_mac::desktop(&places.tools, id) {
+        m.add(&base, &tail);
+    }
+    for (_, dir) in places.installed.iter().filter(|(of, dir)| of == id && !shared(dir, &places.tools)) {
+        m.add(dir, "**");
+    }
+    m
+}
+
+#[cfg(target_os = "macos")]
+fn terminal(t: &tools::Places, tool: Tool) -> (Masks, Masks) {
+    let (mut exe, mut script) = (Masks::default(), Masks::default());
+    let (exes, scripts) = super::places_mac::terminal(t, tool);
+    for (base, tail) in exes {
+        exe.add(&base, &tail);
+    }
+    for (base, tail) in scripts {
+        script.add(&base, &tail);
+    }
+    (exe, script)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn desktop(places: &Places, id: &str) -> Masks {
     let t = &places.tools;
     let store = t.program_files.join("WindowsApps");
@@ -114,6 +145,7 @@ fn desktop(places: &Places, id: &str) -> Masks {
     m
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Программа для терминала: (маски exe, маски скриптов node).
 fn terminal(t: &tools::Places, tool: Tool) -> (Masks, Masks) {
     let (mut exe, mut script) = (Masks::default(), Masks::default());
@@ -186,7 +218,8 @@ pub fn rules(places: &Places, ids: &[&str], keep: Vec<String>) -> Rules {
     Rules { products, keep }
 }
 
-#[cfg(test)]
+// проверки на раскладке Windows; раскладка macOS — в places_mac
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::super::rules::Judge;
     use super::*;

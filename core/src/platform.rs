@@ -17,6 +17,20 @@ mod stub;
 #[cfg(not(any(windows, all(target_os = "macos", not(feature = "fake-system")))))]
 pub use stub::*;
 
+// Программы и процессы macOS проверяются и при подмене: только чтение, временные пакеты и свои подставные
+// процессы. Остального (прокси, окружения, Связки ключей) здесь нет.
+#[cfg(all(test, target_os = "macos", feature = "fake-system"))]
+#[path = "platform/mac"]
+#[allow(dead_code)]
+mod mac_checked {
+    pub mod discover;
+    pub mod icon;
+    pub mod job;
+    pub mod launch;
+    pub mod process;
+    pub mod setup;
+}
+
 // Проверки не должны доставать до настоящей системы: прокси, окружения, Связки ключей, домашней папки.
 #[cfg(all(test, target_os = "macos", not(feature = "fake-system")))]
 compile_error!("проверки на macOS собираются только с fake-system (его включает dev-зависимость в Cargo.toml)");

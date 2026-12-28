@@ -1,4 +1,4 @@
-//! Сторож: `airoute-guard.exe` рядом с программой (airoute_core::freeze). Пока программа работает, он по её просьбе
+//! Сторож: `airoute-guard` рядом с программой (airoute_core::freeze). Пока программа работает, он по её просьбе
 //! замораживает программы ИИ; если она пропала (сбой, «Снять задачу»), отпускает их, отдаёт PAC вместо неё и после
 //! сбоя запускает её снова. Здесь — один на программу клиент и то, что с ним делают при запуске и выходе.
 
@@ -18,7 +18,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 const EXE: &str = "airoute-guard.exe";
+#[cfg(not(windows))]
+const EXE: &str = "airoute-guard";
 /// Где стоят программы, перечитывается не чаще: обнаружение читает реестр и пакеты Store.
 const RULES_AGE: Duration = Duration::from_secs(60);
 
@@ -26,7 +29,7 @@ fn own_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn guard() -> Arc<airoute_core::freeze::GuardClient> {
     use std::sync::OnceLock;
     static GUARD: OnceLock<Arc<airoute_core::freeze::GuardClient>> = OnceLock::new();
@@ -41,12 +44,12 @@ pub(crate) fn keep(port: u16) {
     }
     /// О неудаче сказано: сторож релея пробует снова каждые пять секунд.
     static FAILED: Mutex<bool> = Mutex::new(false);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let started = {
         guard().set_port(port);
         guard().keep()
     };
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let started: Result<(), String> = {
         let _ = port;
         Ok(())
@@ -64,14 +67,14 @@ pub(crate) fn keep(port: u16) {
 
 /// Отпустить замороженное, не дожидаясь остального выхода.
 pub(crate) fn thaw() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     guard().thaw();
 }
 
 /// Программа закрывается штатно, настройки уже возвращены: сторож всё отпускает и уходит, его exe не должен мешать
 /// установщику. Если вернуть PAC не удалось, сторож останется и будет его отдавать.
 pub(crate) fn dismiss() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     guard().dismiss();
 }
 
@@ -82,11 +85,11 @@ pub(crate) fn wait_gone(wait: Duration) {
 
 /// Заморозка для связи (airoute_core::link).
 pub(crate) fn freezer() -> Arc<dyn Freeze> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        Arc::new(airoute_core::freeze::WindowsFreezer::new(guard(), wanted_rules, log_line))
+        Arc::new(airoute_core::freeze::GuardFreezer::new(guard(), wanted_rules, log_line))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         unimplemented!("AIRoute — программа для Windows")
     }

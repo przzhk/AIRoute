@@ -341,7 +341,18 @@ fn owns_listener(pid: u32, port: u16) -> bool {
     })
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// `lsof` называет только сокеты процесса `pid`, слушающие этот порт на 127.0.0.1.
+#[cfg(target_os = "macos")]
+fn owns_listener(pid: u32, port: u16) -> bool {
+    Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-p", &pid.to_string(), &format!("-iTCP@127.0.0.1:{port}"), "-sTCP:LISTEN", "-Fp"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).lines().any(|l| l.strip_prefix('p') == Some(&pid.to_string())))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn owns_listener(_: u32, _: u16) -> bool { false }
 
 /// Отвечает ли на порту SOCKS5 без пароля (так настроен вход sing-box).
@@ -517,12 +528,12 @@ fn spawn_singbox(bin: &Path, config: &Value, warn: impl FnOnce(String)) -> Resul
     let mut child = cmd.spawn().map_err(|e| format!("процесс не запустился: {e}"))?;
     // До настроек sing-box только ждёт stdin: ни порта, ни пароля у него ещё нет. Поэтому привязка здесь не
     // опаздывает: погибни AIRoute раньше неё, он прочтёт конец ввода и выйдет сам.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Err(e) = crate::platform::end_with_us(&child) {
         // прокси без привязки лучше, чем никакого
         warn(format!("sing-box может остаться после аварийного завершения AIRoute: {e}"));
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = warn;
     let (said, refusal) = std::sync::mpsc::channel();
     if let Some(stderr) = child.stderr.take() {

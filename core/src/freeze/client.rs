@@ -1,11 +1,15 @@
 //! Сторож глазами программы: запустить, спросить, заметить, что его не стало, и запустить снова.
-//! Все вызовы ограничены по времени: зависший сторож снимается, и Windows сама размораживает всё, что он держал.
+//! Все вызовы ограничены по времени: зависший сторож снимается, а всё, что он держал, отпускается.
 
 use super::proto::{Reply, Request};
 use super::rules::Rules;
 use crate::link::{Freeze, FrozenView};
+#[cfg(windows)]
 use crate::platform::Watched;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(target_os = "macos")]
+use std::os::unix::process::CommandExt;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -18,13 +22,18 @@ use std::time::Duration;
 const ANSWER: Duration = Duration::from_secs(10);
 /// Первый запуск только что установленного exe антивирус может держать дольше.
 const START: Duration = Duration::from_secs(30);
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct Line {
     /// Пишет отдельный поток: зависший сторож не читает, и запись встала бы вместе с тем, кто просит.
     requests: Sender<String>,
     replies: Receiver<String>,
+    #[cfg(windows)]
     process: Watched,
+    /// Сторож — прямой потомок программы: убитого надо забрать, иначе он останется записью в списке процессов.
+    #[cfg(target_os = "macos")]
+    process: Mutex<std::process::Child>,
     pid: u32,
 }
 
@@ -34,8 +43,49 @@ impl Line {
         serde_json::from_str(&self.replies.recv_timeout(ANSWER).ok()?).ok()
     }
 
+    #[cfg(windows)]
     fn alive(&self) -> bool {
         !self.process.ends_within(Duration::ZERO)
+    }
+
+    #[cfg(windows)]
+    fn end(&self) {
+        self.process.kill();
+        self.process.ends_within(Duration::from_secs(1));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn alive(&self) -> bool {
+        matches!(crate::lock(&self.process).try_wait(), Ok(None))
+    }
+
+    /// Снять зависшего и отпустить то, что он держал.
+    #[cfg(target_os = "macos")]
+    fn end(&self) {
+        let mut process = crate::lock(&self.process);
+        let _ = process.kill();
+        let _ = process.wait();
+        super::macos::recover();
+    }
+
+    /// Дождаться ухода после прощания.
+    fn leave(self) {
+        #[cfg(windows)]
+        {
+            let process = self.process;
+            drop((self.requests, self.replies));
+            process.ends_within(Duration::from_secs(1));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut process = self.process.into_inner().unwrap_or_else(|e| e.into_inner());
+            drop((self.requests, self.replies));
+            let started = std::time::Instant::now();
+            // оставшийся отдавать PAC переживёт программу: его не ждём и не снимаем
+            while matches!(process.try_wait(), Ok(None)) && started.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 }
 
@@ -50,6 +100,9 @@ pub struct GuardClient {
 
 impl GuardClient {
     pub fn new(exe: PathBuf, restart: Vec<String>) -> GuardClient {
+        // прошлый сторож мог погибнуть вместе с программой
+        #[cfg(target_os = "macos")]
+        super::macos::recover();
         GuardClient { exe, restart, port: AtomicU16::new(0), line: Mutex::new(None) }
     }
 
@@ -64,15 +117,14 @@ impl GuardClient {
 
     fn connect(&self) -> Result<Line, String> {
         let failed = |e: std::io::Error| format!("сторож не запустился: {e}");
-        let mut launcher = Command::new(&self.exe)
-            .arg("--launch")
-            .arg(std::process::id().to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(failed)?;
+        let mut command = Command::new(&self.exe);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        command.arg("--launch").creation_flags(CREATE_NO_WINDOW);
+        // своей группой: переживает принудительное завершение программы
+        #[cfg(target_os = "macos")]
+        command.arg("--serve").process_group(0);
+        let mut launcher = command.arg(std::process::id().to_string()).spawn().map_err(failed)?;
         let (Some(mut input), Some(output)) = (launcher.stdin.take(), launcher.stdout.take()) else { return Err("сторож не запустился".into()) };
         let (requests, outgoing) = channel::<String>();
         std::thread::spawn(move || {
@@ -92,12 +144,22 @@ impl GuardClient {
                 }
             }
         });
-        // запускающая копия выходит сразу
+        // в Windows это запускающая копия, она выходит сразу
+        #[cfg(windows)]
         let _ = launcher.wait();
         let greeting = Request::Hello { restart: self.restart.clone(), port: self.port.load(Ordering::SeqCst) };
         requests.send(serde_json::to_string(&greeting).unwrap_or_default()).map_err(|e| e.to_string())?;
-        let hello: Reply = replies.recv_timeout(START).ok().and_then(|l| serde_json::from_str(&l).ok()).ok_or("сторож не ответил")?;
+        let hello = replies.recv_timeout(START).ok().and_then(|l| serde_json::from_str::<Reply>(&l).ok());
+        #[cfg(target_os = "macos")]
+        if hello.is_none() {
+            let _ = launcher.kill();
+            let _ = launcher.wait();
+        }
+        let hello = hello.ok_or("сторож не ответил")?;
+        #[cfg(windows)]
         let process = Watched::open(hello.pid).ok_or("сторож не ответил")?;
+        #[cfg(target_os = "macos")]
+        let process = Mutex::new(launcher);
         Ok(Line { requests, replies, process, pid: hello.pid })
     }
 
@@ -109,6 +171,9 @@ impl GuardClient {
         for _ in 0..2 {
             if line.as_ref().is_some_and(|l| !l.alive()) {
                 *line = None;
+                // сторожа не стало: замороженное им само не оттает
+                #[cfg(target_os = "macos")]
+                super::macos::recover();
             }
             if line.is_none() {
                 if !start {
@@ -120,8 +185,7 @@ impl GuardClient {
             if let Some(reply) = current.ask(request) {
                 return Ok(Some(reply));
             }
-            current.process.kill();
-            current.process.ends_within(Duration::from_secs(1));
+            current.end();
             *line = None;
         }
         Err("сторож не отвечает".into())
@@ -155,27 +219,25 @@ impl GuardClient {
     pub fn dismiss(&self) {
         let Some(line) = crate::lock(&self.line).take() else { return };
         let _ = line.ask(&Request::Bye);
-        let process = line.process;
-        drop((line.requests, line.replies));
-        process.ends_within(Duration::from_secs(1));
+        line.leave();
     }
 }
 
 /// Заморозка для связи. Правила спрашиваются при каждой заморозке: включённые программы и их папки меняются.
-pub struct WindowsFreezer {
+pub struct GuardFreezer {
     guard: Arc<GuardClient>,
     rules: Box<dyn Fn() -> Rules + Send + Sync>,
     log: fn(&str),
     failing: Mutex<bool>,
 }
 
-impl WindowsFreezer {
-    pub fn new(guard: Arc<GuardClient>, rules: impl Fn() -> Rules + Send + Sync + 'static, log: fn(&str)) -> WindowsFreezer {
-        WindowsFreezer { guard, rules: Box::new(rules), log, failing: Mutex::new(false) }
+impl GuardFreezer {
+    pub fn new(guard: Arc<GuardClient>, rules: impl Fn() -> Rules + Send + Sync + 'static, log: fn(&str)) -> GuardFreezer {
+        GuardFreezer { guard, rules: Box::new(rules), log, failing: Mutex::new(false) }
     }
 }
 
-impl Freeze for WindowsFreezer {
+impl Freeze for GuardFreezer {
     fn freeze(&self) -> Vec<FrozenView> {
         let rules = (self.rules)();
         if rules.is_empty() {
@@ -205,7 +267,7 @@ impl Freeze for WindowsFreezer {
     }
 }
 
-impl Drop for WindowsFreezer {
+impl Drop for GuardFreezer {
     fn drop(&mut self) {
         self.guard.thaw();
     }
