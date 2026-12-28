@@ -228,20 +228,24 @@ fn release_ends_the_block_of_a_killed_backend() {
 }
 
 #[test]
-fn a_vanished_ui_and_an_update_keep_the_block() {
+fn a_vanished_ui_keeps_the_block_and_an_update_only_with_protection() {
     let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
-    for for_update in [false, true] {
+    for (for_update, protect) in [(false, true), (false, false), (true, true), (true, false)] {
         let home = tempfile::tempdir().unwrap();
         let (mut backend, _) = start_real(home.path());
-        let port = switch_on(&mut backend, true);
+        let port = switch_on(&mut backend, protect);
         if for_update {
             assert_eq!(backend.ask(9, "shutdown", json!({ "forUpdate": true }))["ok"], true);
         } else {
             backend.input.take();
         }
         assert_eq!(backend.exit_code(), 0);
-        guarded(port);
-        release(home.path(), port);
+        if for_update && !protect {
+            gone(home.path(), port);
+        } else {
+            guarded(port);
+            release(home.path(), port);
+        }
     }
 }
 
@@ -266,13 +270,13 @@ fn the_end_of_the_session_gives_the_settings_back() {
 }
 
 #[test]
-fn without_protection_a_killed_backend_is_cleaned_up_at_once() {
+fn a_killed_backend_is_guarded_without_protection_too() {
     let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let (mut backend, _) = start_real(home.path());
     let port = switch_on(&mut backend, false);
     backend.child.kill().unwrap();
     backend.child.wait().unwrap();
-    until("the watchdog did not restore the settings", || log(home.path()).contains("сторож: возвращаю системные настройки"));
-    assert!(health(port).is_empty());
+    guarded(port);
+    release(home.path(), port);
 }

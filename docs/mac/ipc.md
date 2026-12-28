@@ -96,16 +96,16 @@ If another backend already runs, the new one writes one event and exits with cod
 
 ## 4. Shutdown, and what happens when a side dies
 
-**Rules: with "protect" on, AI addresses never fall back to a direct connection because AIRoute died. System proxy settings are never left pointing at a port nobody serves.**
+**Rules: AI addresses never fall back to a direct connection because AIRoute died. System proxy settings are never left pointing at a port nobody serves.**
 
 "Guarded" below means: the watchdog (a small child process of the backend, in its own process group) holds the relay port. It serves the same PAC, refuses AI addresses, and everything else keeps working because the PAC routes only AI hosts. There is **no time limit**. It ends when a new backend takes the port back (automatically, on start), when `airoute-backend release` is run, or at logout / restart (the settings are then restored).
 
-| Situation | Routing on and "protect" on | Otherwise |
+| Situation | Routing on | Routing off |
 |---|---|---|
+| Backend crashes or is SIGKILLed | guarded, whatever "protect" says | settings put in order by the watchdog |
+| UI closes stdin or dies **without** `shutdown` (EOF, broken stdout pipe) | settings stay, guarded, exit 0, whatever "protect" says | settings restored |
+| `shutdown` with `{"forUpdate":true}` | "protect" on: settings stay, guarded, exit 0. "protect" off: settings restored | settings restored |
 | UI sends `shutdown` | settings restored, answers `{"left":[String]}` (what could not be restored, normally empty; if not empty the port stays guarded), exit 0 | same |
-| `shutdown` with `{"forUpdate":true}` | settings stay, guarded, exit 0 | settings restored |
-| UI closes stdin or dies **without** `shutdown` (EOF, broken stdout pipe) | settings stay, guarded, exit 0 | settings restored |
-| Backend crashes or is SIGKILLed | guarded | the watchdog restores the settings at once |
 | SIGTERM, SIGINT, SIGHUP to the backend | settings restored, exit 0 | same |
 | Logout or restart while guarded | settings restored by the watchdog | |
 | Power loss, kernel panic | the next backend start reconciles settings | same |
@@ -113,10 +113,10 @@ If another backend already runs, the new one writes one event and exits with cod
 What the UI must do:
 
 - Quit (including logout): send `shutdown`, wait for exit (up to 10 s), only then terminate the app. **Closing stdin is not a way to quit**: it counts as a crash and leaves AI sites blocked. If the backend hangs, send SIGTERM. Never SIGKILL first.
-- Unexpected backend exit (any code other than 0, 1, 3): restart it at once, then `hello` again. Back off (1, 2, 4, 8 s). After 5 failures in a minute stop and tell the user that AI sites stay blocked while protection is on. Do **not** run `release` automatically: offer it as a button, saying that AI services will then connect directly.
+- Unexpected backend exit (any code other than 0, 1, 3): restart it at once, then `hello` again. Back off (1, 2, 4, 8 s). After 5 failures in a minute stop and tell the user that AI sites stay blocked. Do **not** run `release` automatically: offer it as a button, saying that AI services will then connect directly.
 - `release` is also the uninstall / "repair" action. It exits 0, or 1 if something could not be restored (the port then stays guarded).
 
-Differences from the Windows program: with "protect" off Windows also keeps refusing AI addresses after a crash (here the settings are restored); the Windows watchdog relaunches the app after a crash (here that is the UI's job, and nothing relaunches the UI).
+Difference from the Windows program: its watchdog relaunches the app after a crash (here that is the UI's job, and nothing relaunches the UI).
 
 ## 5. Who does what
 

@@ -10,7 +10,7 @@
 //! The connection goes lost and comes back through `retry_link`; `release_frozen` releases the frozen apps.
 
 use crate::options::{self, apply_option};
-use crate::protocol::{value, Backend, Call, Outbox, VERSION};
+use crate::protocol::{value, Backend, Call, Leave, Outbox, VERSION};
 use crate::view::{build_state, Facts};
 use airoute_contract::*;
 use airoute_core::config::{Config, ServerRecord};
@@ -614,7 +614,7 @@ impl Backend for DemoBackend {
         }
     }
 
-    async fn shutdown(self: Arc<Self>, _for_update: bool) -> Vec<String> {
+    async fn shutdown(self: Arc<Self>, _why: Leave) -> Vec<String> {
         eprintln!("demo backend {VERSION}: stopped");
         vec![]
     }

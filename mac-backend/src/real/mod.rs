@@ -5,7 +5,7 @@ mod engine;
 pub mod guard;
 mod server;
 
-use crate::protocol::{Backend, Call, Outbox};
+use crate::protocol::{Backend, Call, Leave, Outbox};
 use airoute_contract::{FrozenView, LatencyPoint, LinkEvent, LinkView};
 use airoute_core::config::{self, Config};
 use airoute_core::link::engine::Link;
@@ -126,7 +126,7 @@ impl App {
         airoute_core::tools::stale::start(&c);
         airoute_core::integrations::drop_old_copies(&config::app_dir().join("backups"));
         // routing is on from the last run: watched from the first moment, before the port is taken back
-        if c.protect && c.system_pac {
+        if c.system_pac {
             guard::keep(c.relay_port);
         }
         self.start_relay_in_background(c.relay_port);
@@ -221,8 +221,8 @@ impl Backend for App {
         self.stats_wanted.store(true, Ordering::SeqCst);
     }
 
-    async fn shutdown(self: Arc<Self>, keep_protected: bool) -> Vec<String> {
-        let stopping = self.blocking(move |app| app.stop(keep_protected));
+    async fn shutdown(self: Arc<Self>, why: Leave) -> Vec<String> {
+        let stopping = self.blocking(move |app| app.stop(why));
         stopping.await.unwrap_or_else(|e| vec![e])
     }
 }

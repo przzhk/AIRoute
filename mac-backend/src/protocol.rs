@@ -170,15 +170,25 @@ impl Outbox {
     }
 }
 
+/// Why the backend is stopping; it decides what happens to the system settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    /// `shutdown`, a signal, a request on the relay: everything is handed back.
+    Quit,
+    /// `shutdown` with `forUpdate`: protected routing stays closed for the new version.
+    Update,
+    /// The UI is gone without saying `shutdown`: the same as a crash, routing stays closed.
+    Vanished,
+}
+
 pub trait Backend: Send + Sync + 'static {
     fn demo(&self) -> bool;
     /// Everything except `hello` and `shutdown`. An error is a message for the user.
     fn call(self: Arc<Self>, call: Call) -> impl Future<Output = Result<Value, String>> + Send;
     /// The UI has its first state and now receives events.
     fn greeted(&self) {}
-    /// Returns what could not be restored. `keep_protected` (forUpdate, or the UI is gone without saying
-    /// `shutdown`): protected routing stays closed for the next start instead of being handed back.
-    fn shutdown(self: Arc<Self>, keep_protected: bool) -> impl Future<Output = Vec<String>> + Send;
+    /// Returns what could not be restored.
+    fn shutdown(self: Arc<Self>, why: Leave) -> impl Future<Output = Vec<String>> + Send;
 }
 
 pub fn value(v: impl Serialize) -> Result<Value, String> {
@@ -236,23 +246,23 @@ pub async fn serve<B: Backend>(backend: Arc<B>, out: Arc<Outbox>, mut lines: mps
     out.announce("hello", json!({ "protocol": PROTOCOL, "version": VERSION, "demo": backend.demo(), "pid": std::process::id() }));
     tokio::pin!(quit);
     let broken = out.broken.clone();
-    let (answer, keep_protected) = loop {
+    let (answer, why) = loop {
         let line = tokio::select! {
             line = lines.recv() => line,
-            () = &mut quit => break (None, false),
+            () = &mut quit => break (None, Leave::Quit),
             () = broken.notified() => None,
         };
-        let Some(line) = line else { break (None, true) };
+        let Some(line) = line else { break (None, Leave::Vanished) };
         if line.trim().is_empty() {
             continue;
         }
         match decode(&line) {
-            Ok((id, Call::Shutdown { for_update })) => break (Some(id), for_update),
+            Ok((id, Call::Shutdown { for_update })) => break (Some(id), if for_update { Leave::Update } else { Leave::Quit }),
             Ok((id, call)) => dispatch(&backend, &out, id, call),
             Err(r) => out.error(r.id, r.code, &r.message),
         }
     };
-    let stopping = backend.shutdown(keep_protected);
+    let stopping = backend.shutdown(why);
     tokio::pin!(stopping);
     let mut open = true;
     let left = loop {

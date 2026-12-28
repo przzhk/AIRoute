@@ -2,10 +2,10 @@
 //!
 //! * `StandIn` (src-tauri/src/pac_guard.rs): inside the backend, holds the port while the relay is down.
 //! * The watchdog process `airoute-backend guard`: a child in its own process group, holding the read end of a pipe.
-//!   If the backend dies without saying "dismiss" (crash, SIGKILL, forUpdate, UI gone), then with protection on it
+//!   If the backend dies without saying "dismiss" (crash, SIGKILL, forUpdate, UI gone) while routing is on, it
 //!   holds the relay port and refuses AI addresses, with no time limit, until a new backend takes the port or
 //!   `release` is run (as core/src/freeze/guard.rs does on Windows). A logout or restart gives the settings back.
-//!   With protection off it restores them at once.
+//!   With routing off it only puts the settings in order.
 //!
 //! Freezing AI programs is not wired yet: it arrives with the macOS freeze work (core `platform::hold`), and
 //! `NoFreeze` stands in for it.
@@ -95,9 +95,9 @@ pub fn run(signalled: &Mutex<Option<Instant>>) {
     let ending = || lock(signalled).is_some();
 
     let read = Config::load();
-    // settings that cannot be read are taken as protected: better closed than open
+    // "protect" does not matter here; settings that cannot be read are taken as routed: better closed than open
     let (hold, port) = match &read {
-        Ok(c) => (c.protect && c.system_pac, if told > 0 { told } else { c.relay_port }),
+        Ok(c) => (c.system_pac, if told > 0 { told } else { c.relay_port }),
         Err(_) => (true, told),
     };
     if hold && port > 0 && !ending() {

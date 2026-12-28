@@ -3,6 +3,7 @@
 
 use super::guard::{self, NoFreeze, StandIn};
 use super::{load, log_line, log_message, App, RelayState};
+use crate::protocol::Leave;
 use crate::view::{build_state, routing_active, Facts};
 use airoute_contract::{AppId, AppView, Applied, LatencyPoint, LinkEvent, LinkPhase, State, ToolView, ToolsView};
 use airoute_core::apply::{apply_all, effective, suspend};
@@ -657,7 +658,7 @@ impl App {
     }
 
     /// Shutdown (src-tauri `lifecycle::stop`). Returns what could not be restored.
-    pub(super) fn stop(&self, keep_protected: bool) -> Vec<String> {
+    pub(super) fn stop(&self, why: Leave) -> Vec<String> {
         let _guard = self.apply_guard();
         if self.stopped() {
             return vec![];
@@ -671,8 +672,13 @@ impl App {
             let protect = self.protect.load(Ordering::SeqCst);
             Config { protect, system_pac: protect, ..Config::default() }
         });
-        // an update, or a UI that vanished, keeps protected routes: the watchdog holds the port until the next start
-        let restore = !keep_protected || !(c.protect && c.system_pac);
+        // as on Windows: a crash keeps routing closed whatever "protect" says, an update only with it on.
+        // Either way the watchdog holds the port until the next start.
+        let restore = match why {
+            Leave::Quit => true,
+            Leave::Update => !(c.protect && c.system_pac),
+            Leave::Vanished => !c.system_pac,
+        };
         let left = if restore {
             let left = suspend(&c);
             for m in &left {

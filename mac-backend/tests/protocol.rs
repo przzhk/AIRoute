@@ -1,7 +1,7 @@
 //! The envelope, the method list and the serve loop.
 
 use airoute_backend::demo::{system_clock, DemoBackend};
-use airoute_backend::protocol::{decode, read_lines, serve, Backend, Call, Outbox, METHODS};
+use airoute_backend::protocol::{decode, read_lines, serve, Backend, Call, Leave, Outbox, METHODS};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -190,15 +190,15 @@ impl Backend for Panics {
     async fn call(self: Arc<Self>, _call: Call) -> Result<Value, String> {
         panic!("boom")
     }
-    async fn shutdown(self: Arc<Self>, for_update: bool) -> Vec<String> {
+    async fn shutdown(self: Arc<Self>, why: Leave) -> Vec<String> {
         *self.0.lock().unwrap() = true;
-        vec![format!("{for_update}")]
+        vec![format!("{why:?}")]
     }
 }
 
 #[tokio::test]
-async fn a_vanished_ui_keeps_the_protection_and_a_signal_does_not() {
-    for (signal, keep) in [(false, "true"), (true, "false")] {
+async fn a_vanished_ui_is_told_apart_from_a_signal() {
+    for (signal, keep) in [(false, "Vanished"), (true, "Quit")] {
         let backend = Arc::new(Records(Mutex::new(String::new())));
         let (out, _writer) = Outbox::new(Sink::default());
         let (input, lines) = mpsc::unbounded_channel::<String>();
@@ -227,8 +227,8 @@ impl Backend for Records {
     async fn call(self: Arc<Self>, _call: Call) -> Result<Value, String> {
         Ok(Value::Null)
     }
-    async fn shutdown(self: Arc<Self>, keep_protected: bool) -> Vec<String> {
-        *self.0.lock().unwrap() = keep_protected.to_string();
+    async fn shutdown(self: Arc<Self>, why: Leave) -> Vec<String> {
+        *self.0.lock().unwrap() = format!("{why:?}");
         vec![]
     }
 }
@@ -241,7 +241,7 @@ async fn a_crashed_request_is_answered_and_the_backend_still_shuts_down() {
     run.send(1, "get_state", json!({}));
     assert_eq!(run.sink.response(1).await["error"]["code"], "internal");
     run.send(2, "shutdown", json!({ "forUpdate": true }));
-    assert_eq!(run.sink.response(2).await["result"]["left"], json!(["true"]));
+    assert_eq!(run.sink.response(2).await["result"]["left"], json!(["Update"]));
     run.end().await;
     assert!(*backend.0.lock().unwrap());
 }
