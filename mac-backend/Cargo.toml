@@ -1,0 +1,23 @@
+[package]
+name = "airoute-backend"
+version = "2.8.0"
+edition = "2021"
+
+[features]
+# the system is faked in memory (see airoute-core); tests turn it on by themselves
+fake-system = ["airoute-core/fake-system"]
+
+[dependencies]
+airoute-contract = { path = "../contract" }
+airoute-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+base64 = "0.22"
+zeroize = "1"
+
+[dev-dependencies]
+# itself: every test target, and the binary it runs, is built against the faked system
+airoute-backend = { path = ".", features = ["fake-system"] }
+tempfile = "3"

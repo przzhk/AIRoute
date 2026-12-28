@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["app", "contract", "core", "src-tauri"]
+members = ["app", "contract", "core", "src-tauri", "mac-backend"]
 
 [profile.release]
 opt-level = "s"

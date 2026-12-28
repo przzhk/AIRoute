@@ -20,6 +20,13 @@ airoute-backend guard ...  internal watchdog, never start it yourself
 - Timestamps are Unix milliseconds (`i64`). Sizes are bytes. `u64` values fit in `Int64`.
 - **All user-facing strings produced by the backend are Russian** (messages, errors, events, group names and hints).
 
+### Development status
+
+- `--demo` is complete: use it for all UI work. Magic inputs: server login host containing `changed` gives `keyChanged` (send `SHA256:demo-new-key` back as `trusted`), user `expired` gives `newPassword`, a key with an empty passphrase gives `keyLocked`, user `closed` is an error, port 4444 gives `portClosed`; `retry_link` alternately loses and restores the connection (frozen app, `notify`, `link_event`).
+- Real mode depends on the macOS platform layer in `core`, which is still being written. Do not start it on a machine you care about.
+- `cargo run -p airoute-backend --features fake-system` runs the real backend against an in-memory system proxy and environment. It still writes config and tool settings under `HOME` / `AIROUTE_HOME`, so point both at a temporary folder.
+- Freezing AI programs is not wired yet: `guard.frozen` stays empty in real mode until the macOS freeze work lands.
+
 ## 2. Envelope
 
 Request (UI to backend):
