@@ -390,7 +390,8 @@ pub fn sync_claude(s: &dyn Store, l: &Ledger, on: bool, port: u16) -> Result<(),
 // ---------- Antigravity ----------
 
 fn antigravity_product_settings(product: &str) -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".config"));
+    let usual = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" };
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home_dir().join(usual));
     base.join(product).join("User").join("settings.json")
 }
 

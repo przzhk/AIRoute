@@ -9,6 +9,12 @@ pub fn replace_file(new: &Path, old: &Path) -> std::io::Result<()> {
     }
     std::fs::rename(new, old)
 }
+/// Свободно для этого пользователя на диске папки.
 pub fn free_space(dir: &Path) -> Option<u64> {
-    todo!("WP2")
+    let dir = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())).ok()?;
+    // SAFETY: строка с нулём в конце, структуру заполняет система
+    unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(dir.as_ptr(), &mut s) == 0).then(|| u64::from(s.f_bavail) * s.f_frsize as u64)
+    }
 }

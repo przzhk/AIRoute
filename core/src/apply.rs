@@ -33,6 +33,9 @@ trait System {
 
 struct Windows;
 
+/// Как назвать шаг системного прокси в сообщении о неудаче.
+const PAC_STEP: &str = if cfg!(target_os = "macos") { "Автонастройка прокси" } else { "Автонастройка Windows" };
+
 impl System for Windows {
     fn pac(&mut self, e: &Config) -> Result<(), String> {
         // тело PAC — то же, что отдаёт релей: по нему видно, изменилось ли что-то для программ
@@ -88,7 +91,7 @@ fn apply_with(system: &mut impl System, c: &Config, relay_ready: bool) -> Vec<St
             msgs.push(format!("{what}: {err}"));
         }
     };
-    add("Автонастройка Windows", system.pac(&e));
+    add(PAC_STEP, system.pac(&e));
     add("Claude Code", system.claude(&e));
     add("Старая обёртка codex", system.old_codex_wrapper());
     add("Codex CLI", system.codex(&e));
@@ -160,7 +163,7 @@ mod tests {
     fn one_failure_does_not_stop_the_rest() {
         let mut s = Fake { fail: true, ..Default::default() };
         assert_eq!(apply_with(&mut s, &all_on(), true),
-                   ["Автонастройка Windows: отказ pac", "Claude Code: отказ claude", "Старая обёртка codex: отказ wrapper", "Codex CLI: отказ codex",
+                   [&format!("{PAC_STEP}: отказ pac"), "Claude Code: отказ claude", "Старая обёртка codex: отказ wrapper", "Codex CLI: отказ codex",
                     "Antigravity: отказ antigravity", "Переменные окружения: отказ env"]);
     }
 

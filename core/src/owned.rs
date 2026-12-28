@@ -49,7 +49,7 @@ impl Entry {
     /// В системе уже стоит `want`, и запись это знает: менять нечего ни там, ни в учёте.
     fn settled(&self, cur: Option<&str>, want: &str) -> Result<bool, String> {
         // зашифрованное прежними версиями один раз переписывается открытым
-        if self.previous.is_some() || cur != Some(want) || self.applied.starts_with("dpapi:") || unprotect_checked(&self.applied)? != want {
+        if self.previous.is_some() || cur != Some(want) || crate::platform::is_protected(&self.applied) || unprotect_checked(&self.applied)? != want {
             return Ok(false);
         }
         // нечитаемое исходное значение — ошибка сейчас, а не только при выключении
@@ -114,9 +114,14 @@ impl Ledger {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Book::default()),
             Err(e) => Err(format!("не удалось прочитать {}: {e}", self.path.display())),
             Ok(b) => serde_json::from_slice(&b).map_err(|e| {
+                let place = if cfg!(target_os = "macos") {
+                    "в macOS: Системные настройки → Сеть → служба → Подробнее → Прокси"
+                } else {
+                    "в Windows: Параметры → Сеть и Интернет → Прокси"
+                };
                 format!(
                     "{} повреждён ({e}). AIRoute не будет менять настройки, пока файл не исправлен или не удалён. Перед удалением \
-                     выключите сценарий настройки прокси в Windows: Параметры → Сеть и Интернет → Прокси.",
+                     выключите сценарий настройки прокси {place}.",
                     self.path.display()
                 )
             }),
@@ -279,7 +284,7 @@ fn full_key(s: &dyn Store, key: &str) -> String {
 
 fn unprotect_checked(p: &str) -> Result<String, String> {
     let v = crate::platform::unprotect(p);
-    if v.is_empty() && p.starts_with("dpapi:") {
+    if v.is_empty() && crate::platform::is_protected(p) {
         return Err("не удалось расшифровать сохранённое исходное значение".into());
     }
     Ok(v)

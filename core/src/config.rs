@@ -1,4 +1,4 @@
-//! Настройки программы (%APPDATA%\AIRoute\config.json).
+//! Настройки программы (%APPDATA%\AIRoute\config.json, на macOS — ~/Library/Application Support/AIRoute).
 
 use crate::hosts::{GROUPS, OLD_GEMINI};
 use crate::proxy::{looks_like_host, Proxy};
@@ -155,7 +155,7 @@ pub fn app_dir() -> PathBuf {
     let base = std::env::var_os("AIROUTE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
-        .unwrap_or_else(|| home_dir().join(".config"));
+        .unwrap_or_else(|| home_dir().join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" }));
     let d = base.join(APP_NAME);
     let _ = std::fs::create_dir_all(&d);
     d
@@ -265,9 +265,14 @@ impl Config {
             Ok((_, _)) => {
                 // при первом же сохранении зашифрованное пропадёт, поэтому копия файла остаётся
                 let aside = set_aside(&bytes)?;
+                let why = if cfg!(target_os = "macos") {
+                    "macOS не дала расшифровать часть паролей прокси (нет доступа к ключу в Связке ключей или настройки перенесены \
+                     с другого компьютера)"
+                } else {
+                    "Windows не смогла расшифровать часть паролей прокси (сменили пароль учётной записи или перенесли профиль)"
+                };
                 Ok(Some(format!(
-                    "Windows не смогла расшифровать часть паролей прокси (сменили пароль учётной записи или перенесли профиль). \
-                     Введите их заново: такие прокси помечены как неполные. Прежний файл настроек сохранён: {}",
+                    "{why}. Введите их заново: такие прокси помечены как неполные. Прежний файл настроек сохранён: {}",
                     aside.display()
                 )))
             }

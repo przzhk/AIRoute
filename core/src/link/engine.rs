@@ -138,19 +138,34 @@ type Watched = Option<(u64, String, u16)>;
 
 /// Время для сроков: идёт и во сне, но от перевода часов Windows не зависит.
 struct Clock {
-    born: Instant,
+    born: i64,
     awake: u64,
+}
+
+/// Миллисекунды вместе со сном. `Instant` на macOS во сне стоит, а CLOCK_MONOTONIC_RAW — идёт.
+#[cfg(target_os = "macos")]
+fn with_sleep_ms() -> i64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: структуру заполняет система
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut t) };
+    t.tv_sec as i64 * 1000 + t.tv_nsec as i64 / 1_000_000
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_sleep_ms() -> i64 {
+    static BORN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    BORN.get_or_init(Instant::now).elapsed().as_millis() as i64
 }
 
 impl Clock {
     fn now(&self) -> i64 {
         // с запасом от нуля: ноль у сроков значит «давно»
-        self.born.elapsed().as_millis() as i64 + 1_000_000
+        with_sleep_ms() - self.born + 1_000_000
     }
 
     /// Сколько компьютер проспал с запуска.
     fn slept(&self) -> i64 {
-        self.born.elapsed().as_millis() as i64 - (platform::awake_ms() - self.awake) as i64
+        with_sleep_ms() - self.born - (platform::awake_ms() - self.awake) as i64
     }
 }
 
@@ -301,7 +316,7 @@ fn wall() -> i64 {
 impl Link {
     pub fn new(host: Arc<dyn Host>, freezer: Arc<dyn Freeze>, targets: Targets, timing: Timing) -> Link {
         let (asks, queue) = unbounded_channel();
-        let clock = Clock { born: Instant::now(), awake: platform::awake_ms() };
+        let clock = Clock { born: with_sleep_ms(), awake: platform::awake_ms() };
         let core = Arc::new(Core {
             state: Mutex::new(State {
                 machine: Machine::new(timing, clock.now(), wall() as u64 | 1),
