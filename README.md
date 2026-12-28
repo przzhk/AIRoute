@@ -12,12 +12,12 @@
 </p>
 
 <p align="center">
-  <a href="#как-выглядит">Как выглядит</a> ·
-  <a href="#как-это-работает">Как работает</a> ·
-  <a href="#установка">Установка</a> ·
-  <a href="#защита-от-утечки">Защита</a> ·
-  <a href="#свой-сервер">Свой сервер</a> ·
-  <a href="#если-не-работает">Не работает?</a>
+  <a href="#как-выглядит"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-look-dark.svg"><img src="docs/readme/nav-look-light.svg" alt="Как выглядит" width="124" height="34"></picture></a>
+  <a href="#как-это-работает"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-how-dark.svg"><img src="docs/readme/nav-how-light.svg" alt="Как работает" width="123" height="34"></picture></a>
+  <a href="#установка"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-install-dark.svg"><img src="docs/readme/nav-install-light.svg" alt="Установка" width="102" height="34"></picture></a>
+  <a href="#защита-от-утечки"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-guard-dark.svg"><img src="docs/readme/nav-guard-light.svg" alt="Защита" width="83" height="34"></picture></a>
+  <a href="#свой-сервер"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-server-dark.svg"><img src="docs/readme/nav-server-light.svg" alt="Свой сервер" width="118" height="34"></picture></a>
+  <a href="#если-не-работает"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-help-dark.svg"><img src="docs/readme/nav-help-light.svg" alt="Не работает?" width="123" height="34"></picture></a>
 </p>
 
 ## Как выглядит
