@@ -5,20 +5,35 @@
   </picture>
 </p>
 
+<br>
+
 <p align="center">
-  <a href="https://github.com/przzhk/AIRoute/releases/latest/download/AIRoute-setup.exe"><img src="https://img.shields.io/badge/Скачать_для_Windows-c8ff3d?style=for-the-badge&labelColor=c8ff3d&color=c8ff3d&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iIzExMSIgZD0iTTAgMGgxMS40djExLjRIMHpNMTIuNiAwSDI0djExLjRIMTIuNnpNMCAxMi42aDExLjRWMjRIMHpNMTIuNiAxMi42SDI0VjI0SDEyLjZ6Ii8%2BPC9zdmc%2B" alt="Скачать для Windows"></a>
-  <a href="https://github.com/przzhk/AIRoute/releases/download/v2.8.0/AIRoute-mac.dmg"><img src="https://img.shields.io/badge/Скачать_для_Mac_(бета)-4fd1e8?style=for-the-badge&labelColor=4fd1e8&color=4fd1e8&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iIzExMSIgZD0iTTEyLjE1MiA2Ljg5NmMtLjk0OCAwLTIuNDE1LTEuMDc4LTMuOTYtMS4wNC0yLjA0LjAyNy0zLjkxIDEuMTgzLTQuOTYxIDMuMDE0LTIuMTE3IDMuNjc1LS41NDYgOS4xMDMgMS41MTkgMTIuMDkgMS4wMTMgMS40NTQgMi4yMDggMy4wOSAzLjc5MiAzLjAzOSAxLjUyLS4wNjUgMi4wOS0uOTg3IDMuOTM1LS45ODcgMS44MzEgMCAyLjM1Ljk4NyAzLjk2Ljk0OCAxLjYzNy0uMDI2IDIuNjc2LTEuNDggMy42NzYtMi45NDggMS4xNTYtMS42ODggMS42MzYtMy4zMjUgMS42NjItMy40MTUtLjAzOS0uMDEzLTMuMTgyLTEuMjIxLTMuMjItNC44NTctLjAyNi0zLjA0IDIuNDgtNC40OTQgMi41OTctNC41NTktMS40MjktMi4wOS0zLjYyMy0yLjMyNC00LjM5LTIuMzc2LTItLjE1Ni0zLjY3NSAxLjA5LTQuNjEgMS4wOXpNMTUuNTMgMy44M2MuODQzLTEuMDEyIDEuNC0yLjQyNyAxLjI0NS0zLjgzLTEuMjA3LjA1Mi0yLjY2Mi44MDUtMy41MzIgMS44MTgtLjc4Ljg5Ni0xLjQ1NCAyLjMzOC0xLjI3MyAzLjcxNCAxLjMzOC4xMDQgMi43MTUtLjY4OCAzLjU1OS0xLjcwMSIvPjwvc3ZnPg%3D%3D" alt="Скачать для Mac (бета)"></a>
-  <a href="https://github.com/przzhk/AIRoute/releases/latest"><img src="https://img.shields.io/github/v/release/przzhk/AIRoute?style=for-the-badge&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F&color=7b4dff&labelColor=1a1626" alt="Версия"></a>
+  <a href="https://github.com/przzhk/AIRoute/releases/latest/download/AIRoute-setup.exe"><img src="docs/readme/download-win.svg" alt="Скачать для Windows" width="274" height="52"></a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/przzhk/AIRoute/releases/download/v2.8.0/AIRoute-mac.dmg"><img src="docs/readme/download-mac.svg" alt="Скачать для Mac (бета)" width="288" height="52"></a>
 </p>
 
 <p align="center">
+  <a href="https://github.com/przzhk/AIRoute/releases/latest"><img src="https://img.shields.io/github/v/release/przzhk/AIRoute?style=flat-square&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F&color=7b4dff&labelColor=1a1626" alt="Версия"></a>
+</p>
+
+<br>
+
+<p align="center">
   <a href="#как-выглядит"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-look-dark.svg"><img src="docs/readme/nav-look-light.svg" alt="Как выглядит" width="124" height="34"></picture></a>
+  &nbsp;
   <a href="#как-это-работает"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-how-dark.svg"><img src="docs/readme/nav-how-light.svg" alt="Как работает" width="123" height="34"></picture></a>
+  &nbsp;
   <a href="#установка"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-install-dark.svg"><img src="docs/readme/nav-install-light.svg" alt="Установка" width="102" height="34"></picture></a>
+  &nbsp;
   <a href="#защита-от-утечки"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-guard-dark.svg"><img src="docs/readme/nav-guard-light.svg" alt="Защита" width="83" height="34"></picture></a>
+  &nbsp;
   <a href="#свой-сервер"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-server-dark.svg"><img src="docs/readme/nav-server-light.svg" alt="Свой сервер" width="118" height="34"></picture></a>
+  &nbsp;
   <a href="#если-не-работает"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/nav-help-dark.svg"><img src="docs/readme/nav-help-light.svg" alt="Не работает?" width="123" height="34"></picture></a>
 </p>
+
+<br>
 
 ## Как выглядит
 
@@ -40,6 +55,8 @@
 
 <p align="center"><sub>Записи сделаны в демо-режиме: адреса и цифры выдуманы.</sub></p>
 
+<br>
+
 ## Как это работает
 
 <picture>
@@ -48,6 +65,8 @@
 </picture>
 
 Через прокси идут только адреса ИИ-сервисов: из их программ и с их сайтов в браузере, который берёт системные настройки прокси. Выключил AIRoute, и прежние настройки вернулись. [Список адресов](docs/addresses.md).
+
+<br>
 
 ## Установка
 
@@ -102,6 +121,8 @@ irm https://raw.githubusercontent.com/przzhk/AIRoute/main/install.ps1 | iex
 
 </details>
 
+<br>
+
 ## Защита от утечки
 
 Если прокси пропал или вышел там, где ИИ-сервисы не работают, AIRoute не пускает их в обход.
@@ -132,6 +153,8 @@ irm https://raw.githubusercontent.com/przzhk/AIRoute/main/install.ps1 | iex
 
 [Все ограничения и как устроена защита](docs/protection.md).
 
+<br>
+
 ## Что умеет
 
 <picture>
@@ -158,6 +181,8 @@ irm https://raw.githubusercontent.com/przzhk/AIRoute/main/install.ps1 | iex
 
 Есть переключатель «через прокси или напрямую» для каждой программы и готовые наборы: Perplexity, Midjourney, Grok, Copilot и другие. [Подробнее о программах](docs/apps.md).
 
+<br>
+
 ## Свой сервер
 
 Нужен VPS с Debian или Ubuntu в стране, где работают ИИ-сервисы.
@@ -171,6 +196,8 @@ irm https://raw.githubusercontent.com/przzhk/AIRoute/main/install.ps1 | iex
 <p align="center">
   <img src="docs/server.png" alt="План настройки сервера: система, что поставится, порт и отпечаток" width="60%">
 </p>
+
+<br>
 
 ## Если не работает
 
