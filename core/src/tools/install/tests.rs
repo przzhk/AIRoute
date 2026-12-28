@@ -201,6 +201,7 @@ pub(crate) fn setup(root: &Path, proxy: &str) -> Setup {
         places,
         system_root: root.join("Windows"),
         arm64: false,
+        mac: false,
         limit: Duration::from_secs(30),
     }
 }
@@ -361,6 +362,8 @@ async fn cancel_pressed_early_is_not_lost() {
     tokio::time::timeout(Duration::from_secs(1), cancel.cancelled()).await.unwrap();
 }
 
+// в конце установленный codex.exe ищется по раскладке Windows
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn codex_runs_the_signed_script_behind_the_proxy_and_shows_the_download() {
     let dir = tempfile::tempdir().unwrap();
@@ -421,6 +424,44 @@ async fn codex_script_without_the_right_signature_is_not_run() {
     assert_eq!(*machine.started.lock().unwrap(), 0);
 }
 
+#[tokio::test]
+async fn on_a_mac_claude_code_is_the_darwin_binary_signed_by_the_anthropic_team() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = b"mach-o".to_vec();
+    let manifest = format!(r#"{{"platforms":{{"darwin-arm64":{{"checksum":"{}"}}}}}}"#, sha(&body));
+    let latest = format!("{CLAUDE}/latest");
+    let listed = format!("{CLAUDE}/2.1.357/manifest.json");
+    let file = format!("{CLAUDE}/2.1.357/darwin-arm64/claude");
+    let server = serve(vec![
+        (latest.as_str(), Answer::Body(b"2.1.357".to_vec())),
+        (listed.as_str(), Answer::Body(manifest.into_bytes())),
+        (file.as_str(), Answer::Body(body)),
+    ]);
+    let setup = Setup { mac: true, arm64: true, ..setup(dir.path(), &server.proxy) };
+    let installed = setup.places.home.join(".local/bin/claude");
+    let machine = Fake::new(CLAUDE_TEAM, puts(installed.clone()));
+    let (done, _) = run(Tool::ClaudeCode, &setup, &machine).await;
+    assert_eq!(done, Ok(Some(installed)));
+    assert_eq!(*machine.path.lock().unwrap(), [setup.places.home.join(".local/bin")]);
+
+    // название из сертификата Windows в macOS не подходит
+    let machine = Fake::new(CLAUDE_SIGNER, |_, _| (vec![], Some(0)));
+    assert!(run(Tool::ClaudeCode, &setup, &machine).await.0.is_err());
+    assert_eq!(*machine.started.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn on_a_mac_codex_and_window_programs_are_installed_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = serve(vec![]);
+    let setup = Setup { mac: true, ..setup(dir.path(), &server.proxy) };
+    let machine = Fake::new("", |_, _| (vec![], Some(0)));
+    for (target, why) in [(Installable::Tool(Tool::CodexCli), CODEX_BY_HAND), (Installable::App(AppId::Claude), APP_BY_HAND)] {
+        assert!(run(target, &setup, &machine).await.0.unwrap_err().ends_with(why), "{target:?}");
+    }
+    assert!(server.asked.lock().unwrap().is_empty());
+}
+
 #[test]
 fn installer_lines_versions_and_errors() {
     assert_eq!(codex_step("==> Resolved version: 0.180.0"), Some(CodexStep::Version("0.180.0".into())));
@@ -436,7 +477,8 @@ fn installer_lines_versions_and_errors() {
     assert_eq!(explain("Could not create SSL/TLS secure channel."), HTTPS_REPLACED);
     assert_eq!(explain("There is not enough space on the disk."), NO_SPACE);
     assert_eq!(explain("Claude Code is not available in your region"), REGION);
-    for (raw, message) in [(112, NO_SPACE), (225, ANTIVIRUS), (1260, POLICY), (4551, POLICY)] {
+    let codes: &[(i32, &str)] = if cfg!(target_os = "macos") { &[(28, NO_SPACE), (69, NO_SPACE)] } else { &[(112, NO_SPACE), (225, ANTIVIRUS), (1260, POLICY), (4551, POLICY)] };
+    for &(raw, message) in codes {
         assert_eq!(file_error(&std::io::Error::from_raw_os_error(raw)), message, "{raw}");
     }
 }

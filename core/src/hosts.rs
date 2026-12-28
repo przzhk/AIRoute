@@ -23,11 +23,13 @@ const fn plain(id: &'static str, name: &'static str, hint: &'static str, domains
     Group { id, name, hint, domains, blocked: &[], blocked_in_relay: &[] }
 }
 
+const CLAUDE_HINT: &str = if cfg!(target_os = "macos") { "Claude для Mac и claude.ai в браузере" } else { "Claude для Windows и claude.ai в браузере" };
+
 pub const GROUPS: &[Group] = &[
     Group {
         id: "claude",
         name: "Claude",
-        hint: "Claude для Windows и claude.ai в браузере",
+        hint: CLAUDE_HINT,
         domains: &[
             "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com", "claudemcpcontent.com",
             "claude.site", "claude.app", "clau.de", "claude.new", "claude.dev", "claudepages.dev",

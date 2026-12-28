@@ -41,7 +41,6 @@ io-kit-sys = "0.4"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
-png = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 png = "0.17"

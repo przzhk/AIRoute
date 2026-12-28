@@ -4,6 +4,8 @@
 //!
 //! Наличие папки ~/.claude или ~/.codex установкой не считается: её заводят и программы с окнами, и она остаётся
 //! после удаления.
+//!
+//! `Places` на macOS: `local` и `roaming` — ~/Library/Application Support, `program_files` — /Applications.
 
 pub mod computer;
 pub mod desktop;
@@ -38,11 +40,23 @@ impl Places {
     pub fn system() -> Places {
         let home = home_dir();
         let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let lists = [platform::get_user_path().unwrap_or_default(), platform::machine_path(), std::env::var("PATH").unwrap_or_default()];
+        // у программы, запущенной из Finder, PATH короткий: папки Homebrew добавляются сами
+        let extra = if cfg!(target_os = "macos") { "/opt/homebrew/bin:/usr/local/bin" } else { "" };
+        let lists = [platform::get_user_path().unwrap_or_default(), platform::machine_path(), std::env::var("PATH").unwrap_or_default(), extra.into()];
+        let (local, roaming, program_files) = if cfg!(target_os = "macos") {
+            let support = home.join("Library").join("Application Support");
+            (support.clone(), var("APPDATA").unwrap_or(support), PathBuf::from("/Applications"))
+        } else {
+            (
+                var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local")),
+                var("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming")),
+                var("ProgramFiles").unwrap_or_else(|| PathBuf::from(r"C:\Program Files")),
+            )
+        };
         Places {
-            local: var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local")),
-            roaming: var("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming")),
-            program_files: var("ProgramFiles").unwrap_or_else(|| PathBuf::from(r"C:\Program Files")),
+            local,
+            roaming,
+            program_files,
             codex_home: crate::integrations::codex_home(),
             claude_home: crate::integrations::claude_home(),
             codex_install: var("CODEX_INSTALL_DIR"),
@@ -71,6 +85,10 @@ fn normal(path: &Path) -> String {
 /// Тёзки из программ с окнами и собственные обёртки: это не программы для терминала.
 fn foreign(tool: Tool, path: &Path) -> bool {
     let p = normal(path);
+    // в macOS программы с окнами и их копии Claude Code и Codex лежат внутри пакетов .app
+    if cfg!(target_os = "macos") && p.contains(".app\\contents\\") {
+        return true;
+    }
     let parts: &[&str] = match tool {
         // приложение Claude и его копия Claude Code, расширение VS Code
         Tool::ClaudeCode => &["\\windowsapps\\", "\\anthropicclaude\\", "\\claude-data\\", "\\claude\\claude-code\\", "\\extensions\\anthropic."],
@@ -95,6 +113,9 @@ fn subfolders(dir: &Path, prefix: &str) -> Vec<PathBuf> {
 
 /// Где программа может лежать, по порядку: сначала её обычное место, потом менеджеры пакетов и PATH.
 fn candidates(tool: Tool, p: &Places) -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return mac_candidates(tool, p);
+    }
     let winget = [p.local.join("Microsoft").join("WinGet"), p.program_files.join("WinGet")];
     let shims = [
         p.roaming.join("npm"),
@@ -135,6 +156,24 @@ fn candidates(tool: Tool, p: &Places) -> Vec<PathBuf> {
     list
 }
 
+/// То же для macOS: своя установка, затем npm и похожие на него, затем PATH (в нём и Homebrew).
+fn mac_candidates(tool: Tool, p: &Places) -> Vec<PathBuf> {
+    let usual = p.home.join(".local").join("bin");
+    let (name, mut list) = match tool {
+        Tool::ClaudeCode => ("claude", vec![usual.join("claude"), p.claude_home.join("local").join("claude")]),
+        Tool::CodexCli => {
+            let current = p.codex_home.join("packages").join("standalone").join("current");
+            let mut list: Vec<PathBuf> = p.codex_install.iter().map(|d| d.join("codex")).collect();
+            list.extend([usual.join("codex"), current.join("bin").join("codex"), current.join("codex")]);
+            ("codex", list)
+        }
+    };
+    let shims = [".npm-global/bin", "Library/pnpm", ".bun/bin", ".volta/bin"].map(|d| p.home.join(d));
+    let nvm = subfolders(&p.home.join(".nvm/versions/node"), "v").into_iter().map(|d| d.join("bin"));
+    list.extend(shims.into_iter().chain(nvm).chain(p.path.iter().cloned()).map(|d| d.join(name)));
+    list
+}
+
 /// Название того, что ставится, для сообщений и журнала.
 pub fn name(target: Installable) -> &'static str {
     match target {
@@ -145,7 +184,9 @@ pub fn name(target: Installable) -> &'static str {
 
 /// Файл программы, если она стоит.
 pub fn find(tool: Tool, places: &Places) -> Option<PathBuf> {
-    candidates(tool, places).into_iter().find(|p| !foreign(tool, p) && p.is_file())
+    // в macOS ссылка из /usr/local/bin может вести внутрь программы с окном
+    let inside_app = |p: &Path| cfg!(target_os = "macos") && std::fs::canonicalize(p).is_ok_and(|real| foreign(tool, &real));
+    candidates(tool, places).into_iter().find(|p| !foreign(tool, p) && p.is_file() && !inside_app(p))
 }
 
 pub fn installed(tool: Tool) -> bool {
@@ -155,6 +196,12 @@ pub fn installed(tool: Tool) -> bool {
 /// Имя файла процесса программы. Обновляющийся Claude Code остаётся запущенным под прежним именем.
 fn is_process_name(tool: Tool, name: &str) -> bool {
     let name = name.to_lowercase();
+    if cfg!(target_os = "macos") {
+        return match tool {
+            Tool::ClaudeCode => name == "claude",
+            Tool::CodexCli => name == "codex" || (name.starts_with("codex-") && name.ends_with("-apple-darwin")),
+        };
+    }
     match tool {
         Tool::ClaudeCode => name == "claude.exe" || name.starts_with("claude.exe.old."),
         Tool::CodexCli => name == "codex.exe" || (name.starts_with("codex-") && name.ends_with("-pc-windows-msvc.exe")),
@@ -165,11 +212,15 @@ fn is_process_name(tool: Tool, name: &str) -> bool {
 pub fn is_process(tool: Tool, image: &str) -> bool {
     let path = Path::new(image);
     let name = normal(path);
-    is_process_name(tool, name.rsplit('\\').next().unwrap_or_default()) && !foreign(tool, path)
+    let own = is_process_name(tool, name.rsplit('\\').next().unwrap_or_default());
+    // своя установка Claude Code в macOS: файл называется номером версии
+    let versioned = cfg!(target_os = "macos") && tool == Tool::ClaudeCode && name.contains("\\.local\\share\\claude\\versions\\");
+    (own || versioned) && !foreign(tool, path)
 }
 
 pub fn running(tool: Tool) -> bool {
-    platform::process_images(|name| is_process_name(tool, name)).iter().any(|image| is_process(tool, image))
+    let versioned = |name: &str| cfg!(target_os = "macos") && tool == Tool::ClaudeCode && install::is_version(name);
+    platform::process_images(|name| is_process_name(tool, name) || versioned(name)).iter().any(|image| is_process(tool, image))
 }
 
 #[cfg(test)]
@@ -208,6 +259,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn every_way_of_installing_is_found() {
         type Where = fn(&Places) -> PathBuf;
@@ -233,6 +285,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn desktop_programs_and_the_old_wrapper_are_not_the_tools() {
         let dir = tempfile::tempdir().unwrap();
@@ -251,6 +304,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn process_names_and_paths() {
         for (tool, image, ours) in [
@@ -267,6 +321,50 @@ mod tests {
             (Tool::CodexCli, r"C:\Users\u\AppData\Local\OpenAI\Codex\bin\h\codex.exe", false),
             (Tool::CodexCli, r"C:\Users\u\.codex\plugins\.plugin-appserver\codex.exe", false),
             (Tool::CodexCli, r"C:\Program Files\WindowsApps\OpenAI.Codex_1\app\resources\codex.exe", false),
+        ] {
+            assert_eq!(is_process(tool, image), ours, "{image}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_installations_are_found_and_app_copies_are_not() {
+        for (tool, place) in [
+            (Tool::ClaudeCode, "home/.local/bin/claude"),
+            (Tool::ClaudeCode, "home/.claude/local/claude"),
+            (Tool::ClaudeCode, "home/.nvm/versions/node/v22.1.0/bin/claude"),
+            (Tool::ClaudeCode, "onpath/claude"),
+            (Tool::CodexCli, "home/.codex/packages/standalone/current/bin/codex"),
+            (Tool::CodexCli, "home/.npm-global/bin/codex"),
+            (Tool::CodexCli, "onpath/codex"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = put(dir.path().join(place));
+            assert_eq!(find(tool, &places(dir.path())), Some(file), "{place}");
+        }
+        // ссылка из PATH внутрь программы с окном и старая обёртка — не программы для терминала
+        let dir = tempfile::tempdir().unwrap();
+        let p = places(dir.path());
+        let inside = put(dir.path().join("ChatGPT.app/Contents/Resources/codex-cli/bin/codex"));
+        std::fs::create_dir_all(&p.path[0]).unwrap();
+        std::os::unix::fs::symlink(&inside, p.path[0].join("codex")).unwrap();
+        assert_eq!(find(Tool::CodexCli, &p), None);
+        let wrapper = put(dir.path().join(".codex-proxy/bin/codex"));
+        assert_eq!(find(Tool::CodexCli, &Places { path: vec![wrapper.parent().unwrap().into()], ..p }), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_process_paths() {
+        for (tool, image, ours) in [
+            (Tool::ClaudeCode, "/Users/u/.local/share/claude/versions/2.1.0", true),
+            (Tool::ClaudeCode, "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/bin/claude", true),
+            (Tool::ClaudeCode, "/Applications/Claude.app/Contents/MacOS/Claude", false),
+            (Tool::ClaudeCode, "/Users/u/Library/Application Support/Claude/claude-code/2.1/claude.app/Contents/MacOS/claude", false),
+            (Tool::CodexCli, "/Users/u/.codex/packages/standalone/releases/1/bin/codex", true),
+            (Tool::CodexCli, "/x/codex-aarch64-apple-darwin", true),
+            (Tool::CodexCli, "/x/codex-code-mode-host", false),
+            (Tool::CodexCli, "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", false),
         ] {
             assert_eq!(is_process(tool, image), ours, "{image}");
         }

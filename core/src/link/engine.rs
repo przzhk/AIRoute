@@ -376,7 +376,7 @@ impl Link {
             }
         };
         let work = move || hands.work(&*freezer, tell);
-        std::thread::Builder::new().name("freeze".into()).spawn(work).expect("Windows не дала запустить поток заморозки");
+        std::thread::Builder::new().name("freeze".into()).spawn(work).expect(if cfg!(windows) { "Windows не дала запустить поток заморозки" } else { "система не дала запустить поток заморозки" });
         link
     }
 

@@ -270,9 +270,15 @@ fn every_publisher_address_is_https() {
         assert!(urls.iter().all(|u| u.starts_with("https://")), "{urls:?}");
     }
     let ways = |can| PROGRAMS.iter().map(|p| p.offer(can).way).collect::<Vec<_>>();
+    let store = PROGRAMS.iter().map(|p| p.offer(true).store).collect::<Vec<_>>();
+    if cfg!(target_os = "macos") {
+        assert_eq!(ways(true), [Way::Page; 4]);
+        assert_eq!(store, [false; 4]);
+        return;
+    }
     assert_eq!(ways(true), [Way::AsksWindows, Way::AsksWindows, Way::Direct, Way::Direct]);
     assert_eq!(ways(false), [Way::Page, Way::Page, Way::Direct, Way::Direct]);
-    assert_eq!(PROGRAMS.iter().map(|p| p.offer(true).store).collect::<Vec<_>>(), [false, true, false, false]);
+    assert_eq!(store, [false, true, false, false]);
 }
 
 #[test]

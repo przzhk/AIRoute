@@ -5,6 +5,8 @@
 //!   затем запускаем его `install`. PATH установщик не меняет, поэтому это делаем мы.
 //! - Codex CLI: запускаем официальный install.ps1 с releases.openai.com, проверив подпись «OpenAI OpCo, LLC».
 //!   Раскладку и PATH делает он сам.
+//! - macOS: кнопкой ставится только Claude Code (двоичный файл, подпись по номеру команды разработчика). Codex CLI
+//!   и программы с окнами человек ставит сам: у их установщиков нет подписи, которую здесь можно проверить.
 //!
 //! Система (подпись, запуск, место на диске, PATH) спрятана за `Machine`: всё остальное проверяется
 //! с поддельным сервером и временными папками.
@@ -27,6 +29,10 @@ const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases"
 const CODEX_RELEASES: &str = "https://releases.openai.com/codex";
 const CLAUDE_SIGNER: &str = "Anthropic, PBC";
 const CODEX_SIGNER: &str = "OpenAI OpCo, LLC";
+/// Номер команды разработчика Anthropic: в macOS сравниваются номера, а не названия.
+const CLAUDE_TEAM: &str = "Q6L2SF6YDW";
+const CODEX_BY_HAND: &str = "В macOS AIRoute пока не ставит Codex CLI сам. Установите его по инструкции OpenAI (developers.openai.com/codex/cli) — AIRoute найдёт и подключит его.";
+const APP_BY_HAND: &str = "В macOS программы с окнами ставятся со страницы загрузки издателя.";
 /// Свободное место: у Claude Code файл в 330 МБ скачивается и ставится копией, у Codex архив в 210 МБ распаковывается.
 const NEEDED_SPACE: u64 = 1_500_000_000;
 /// Дольше программа для терминала не ставится: установщик Codex, например, может бесконечно ждать чужую блокировку.
@@ -70,6 +76,8 @@ pub struct Setup {
     pub places: Places,
     pub system_root: PathBuf,
     pub arm64: bool,
+    /// Ставим на macOS.
+    pub mac: bool,
     pub limit: Duration,
 }
 
@@ -86,7 +94,8 @@ impl Setup {
             temp: std::env::temp_dir(),
             places: Places::system(),
             system_root: std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()),
-            arm64: arch.eq_ignore_ascii_case("ARM64"),
+            arm64: arch.eq_ignore_ascii_case("ARM64") || cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            mac: cfg!(target_os = "macos"),
             limit: TIME_LIMIT,
         }
     }
@@ -157,6 +166,7 @@ impl Drop for Work {
 pub async fn install(target: Installable, setup: &Setup, machine: &dyn Machine, progress: Progress<'_>, cancel: &Cancel) -> Result<Option<PathBuf>, String> {
     let done = match target {
         Installable::Tool(tool) => terminal(tool, setup, machine, progress, cancel).await.map(Some),
+        Installable::App(_) if setup.mac => Err(APP_BY_HAND.into()),
         Installable::App(app) => match setup.apps.iter().find(|p| p.app == app) {
             Some(program) => desktop::install(program, setup, machine, progress, cancel).await.map(|()| None),
             None => Err(NOT_THERE.into()),
@@ -166,6 +176,9 @@ pub async fn install(target: Installable, setup: &Setup, machine: &dyn Machine, 
 }
 
 async fn terminal(tool: Tool, setup: &Setup, machine: &dyn Machine, progress: Progress<'_>, cancel: &Cancel) -> Result<PathBuf, String> {
+    if setup.mac && tool == Tool::CodexCli {
+        return Err(CODEX_BY_HAND.into());
+    }
     let work = Work::new(&setup.temp)?;
     let flow = async {
         progress(Stage::Prepare, None);
@@ -228,17 +241,24 @@ async fn claude(setup: &Setup, machine: &dyn Machine, http: &reqwest::Client, wo
         return Err(REGION.into());
     }
     let manifest = get_bytes(http, &format!("{base}/{version}/manifest.json")).await?;
-    let platform = if setup.arm64 { "win32-arm64" } else { "win32-x64" };
+    let (platform, name, signer) = match (setup.mac, setup.arm64) {
+        (false, false) => ("win32-x64", "claude.exe", CLAUDE_SIGNER),
+        (false, true) => ("win32-arm64", "claude.exe", CLAUDE_SIGNER),
+        (true, false) => ("darwin-x64", "claude", CLAUDE_TEAM),
+        (true, true) => ("darwin-arm64", "claude", CLAUDE_TEAM),
+    };
     let manifest: serde_json::Value = serde_json::from_slice(&manifest).map_err(|_| BAD_ANSWER.to_string())?;
     let checksum = manifest["platforms"][platform]["checksum"].as_str().filter(|c| c.len() == 64).ok_or(BAD_ANSWER)?;
 
-    let exe = work.join("claude.exe");
-    let sum = download(get(http, &format!("{base}/{version}/{platform}/claude.exe")).await?, &exe, progress).await?;
+    let exe = work.join(name);
+    let sum = download(get(http, &format!("{base}/{version}/{platform}/{name}")).await?, &exe, progress).await?;
     if !sum.eq_ignore_ascii_case(checksum) {
         return Err("Скачанный файл повреждён: не совпала контрольная сумма. Попробуйте ещё раз.".into());
     }
     let _held = hold(&exe).map_err(|e| file_error(&e))?;
-    signed_by(machine, &exe, CLAUDE_SIGNER)?;
+    signed_by(machine, &exe, signer)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| file_error(&e))?;
 
     let _turn = turn(setup, progress).await;
     progress(Stage::Install, None);
@@ -254,7 +274,7 @@ async fn claude(setup: &Setup, machine: &dyn Machine, http: &reqwest::Client, wo
     let (code, output) = wait(running.as_mut()).await;
     finished(code, &output)?;
     let folder = setup.places.home.join(".local").join("bin");
-    let installed = folder.join("claude.exe");
+    let installed = folder.join(name);
     if !installed.is_file() {
         return Err(NOT_THERE.into());
     }
@@ -263,7 +283,7 @@ async fn claude(setup: &Setup, machine: &dyn Machine, http: &reqwest::Client, wo
 }
 
 /// «2.1.357», возможно с хвостом вроде «-beta.1».
-fn is_version(text: &str) -> bool {
+pub(super) fn is_version(text: &str) -> bool {
     let core = text.split(['-', '+']).next().unwrap_or_default();
     let numbers: Vec<&str> = core.split('.').collect();
     text.len() < 64
@@ -479,6 +499,15 @@ pub(super) const NOT_THERE: &str = "Установщик закончил, но 
 
 /// Ошибка диска или запуска программы.
 pub(super) fn file_error(e: &std::io::Error) -> String {
+    #[cfg(target_os = "macos")]
+    match e.raw_os_error() {
+        // ENOSPC, EDQUOT
+        Some(28 | 69) => NO_SPACE.into(),
+        // EPERM, EACCES
+        Some(1 | 13) => "macOS не дала записать или запустить файл. Проверьте права на папку и попробуйте снова.".into(),
+        _ => format!("Ошибка на этом компьютере: {e}. Попробуйте ещё раз."),
+    }
+    #[cfg(not(target_os = "macos"))]
     match e.raw_os_error() {
         // диск полон
         Some(39 | 112) => NO_SPACE.into(),

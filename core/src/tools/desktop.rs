@@ -3,6 +3,8 @@
 //!
 //! - Claude и ChatGPT — пакеты MSIX со службой Windows, поэтому Add-AppxPackage нужны права администратора: один
 //!   вопрос Windows, и только тому же пользователю, чтобы программа не встала чужой учётной записи.
+//!
+//! В macOS все четыре программы человек ставит сам со страницы издателя.
 //! - Antigravity (NSIS) и Grok Build (Inno) ставятся для одного пользователя без прав, тихими ключами.
 
 use super::install::{
@@ -48,6 +50,7 @@ impl Program {
     /// Как предложить программу человеку; `can_elevate` — даст ли Windows права ему же.
     pub fn offer(&self, can_elevate: bool) -> AppOffer {
         let way = match self.kind {
+            _ if cfg!(target_os = "macos") => Way::Page,
             Kind::Exe(_) => Way::Direct,
             Kind::Msix if can_elevate => Way::AsksWindows,
             Kind::Msix => Way::Page,
@@ -55,6 +58,9 @@ impl Program {
         AppOffer { id: self.app, size_mb: self.size_mb, way, store: self.page.starts_with("ms-windows-store:") }
     }
 }
+
+const CHATGPT_PAGE: &str =
+    if cfg!(target_os = "macos") { "https://chatgpt.com/download" } else { "ms-windows-store://pdp/?productid=9PLM9XGG6VKS" };
 
 pub static PROGRAMS: [Program; 4] = [
     Program {
@@ -82,7 +88,7 @@ pub static PROGRAMS: [Program; 4] = [
         space: 4_000_000_000,
         size_mb: 860,
         kind: Kind::Msix,
-        page: "ms-windows-store://pdp/?productid=9PLM9XGG6VKS",
+        page: CHATGPT_PAGE,
     },
     Program {
         app: AppId::Antigravity,
