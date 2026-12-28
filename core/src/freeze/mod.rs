@@ -15,7 +15,8 @@ pub mod rules;
 pub(crate) mod testing;
 
 #[cfg(windows)]
-pub use client::{GuardClient, WindowsFreezer};
+// GuardFreezer — то же имя без привязки к системе
+pub use client::{GuardClient, WindowsFreezer, WindowsFreezer as GuardFreezer};
 #[cfg(windows)]
 pub use guard::{restarts_left, run as run_guard};
 pub use places::system_rules;

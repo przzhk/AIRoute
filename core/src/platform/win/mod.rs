@@ -24,6 +24,8 @@ pub use freeze::{
 pub use env::{expand_vars, get_user_env_opt, get_user_path, set_user_env_opt, set_user_path};
 pub use icon::app_icon_png;
 pub use job::end_with_us;
+// имена, общие с macOS
+pub use freeze::{windows_dir as system_dir, GUARD_WINDOW as GUARD_NAME};
 pub use launch::{close_app, hide_console, launch_app, machine_env, open_path, restart_app};
 pub use pac::{pac_active, pac_announced, pac_displaced, pac_leftover, pac_pick_up, set_system_pac, PacStore};
 pub use process::{app_starts, process_starts, running_apps, wait_copies, wait_own_copies};

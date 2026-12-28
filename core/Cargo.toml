@@ -27,6 +27,22 @@ russh = { version = "0.67.1", default-features = false, features = [
 ] }
 zeroize = "1"
 
+[features]
+# Подмена системы в памяти вместо настоящей macOS. Проверки включают её сами (см. dev-dependencies).
+fake-system = []
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+security-framework = "3"
+ring = "0.17"
+system-configuration = "0.6"
+core-foundation = "0.10"
+io-kit-sys = "0.4"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+png = "0.17"
+
 [target.'cfg(windows)'.dependencies]
 png = "0.17"
 winreg = "0.52"
@@ -62,5 +78,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+# сама себе: любая цель проверок этого пакета собирается с подменой системы
+airoute-core = { path = ".", features = ["fake-system"] }
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"

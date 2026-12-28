@@ -154,3 +154,76 @@ pub fn app_icon_png(_id: &str) -> Option<Vec<u8>> {
 pub fn installed_apps() -> HashMap<String, bool> {
     super::APPS.iter().map(|a| (a.id.to_string(), false)).collect()
 }
+
+// Заморозка и завершение сеанса: в подмене ни один настоящий процесс не виден и не трогается.
+
+pub fn install_dirs(_app: &super::KnownApp) -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+pub fn end_with_us(_child: &std::process::Child) -> Result<(), String> {
+    Ok(())
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Fake,
+}
+impl Method {
+    pub fn detect() -> Method {
+        Method::Fake
+    }
+}
+pub struct Held(());
+impl Held {
+    pub fn thaw(self) {}
+    pub fn gone(&self) -> bool {
+        true
+    }
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Gone,
+    NotOurs,
+    Debugged,
+    Failed(String),
+}
+pub fn hold(_pid: u32, _created: i64, _method: Method, _check: impl FnOnce(&str, Option<&str>) -> bool) -> Result<Held, Refusal> {
+    Err(Refusal::Gone)
+}
+#[derive(Default)]
+pub struct Scanner;
+impl Scanner {
+    pub fn scan(&mut self) -> Vec<crate::freeze::rules::Seen> {
+        Vec::new()
+    }
+}
+pub fn system_dir() -> String {
+    String::new()
+}
+pub struct Watched(());
+impl Watched {
+    pub fn open(_pid: u32) -> Option<Watched> {
+        None
+    }
+    pub fn ends_within(&self, _wait: Duration) -> bool {
+        true
+    }
+    pub fn exit_code(&self) -> Option<u32> {
+        None
+    }
+    pub fn kill(&self) {}
+    pub fn image(&self) -> String {
+        String::new()
+    }
+}
+pub fn creation_time(_pid: u32) -> Option<i64> {
+    None
+}
+pub fn ask_first_at_shutdown() {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    Asked,
+    Cancelled,
+    Ending,
+}
+pub const GUARD_NAME: &str = "AIRouteGuard";
+pub fn on_session(_f: impl Fn(SessionEnd) + Send + Sync + 'static) {}
