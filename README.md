@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/przzhk/AIRoute/releases/latest/download/AIRoute-setup.exe"><img src="https://img.shields.io/badge/Скачать_для_Windows-c8ff3d?style=for-the-badge&labelColor=c8ff3d&color=c8ff3d" alt="Скачать для Windows"></a>
+  <a href="https://github.com/przzhk/AIRoute/releases/download/v2.8.0/AIRoute-mac.dmg"><img src="https://img.shields.io/badge/Скачать_для_Mac_(бета)-4fd1e8?style=for-the-badge&labelColor=4fd1e8&color=4fd1e8" alt="Скачать для Mac (бета)"></a>
   <a href="https://github.com/przzhk/AIRoute/releases/latest"><img src="https://img.shields.io/github/v/release/przzhk/AIRoute?style=for-the-badge&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F&color=7b4dff&labelColor=1a1626" alt="Версия"></a>
 </p>
 
@@ -12,6 +13,8 @@
 ---
 
 ## Установка
+
+### Windows
 
 **Скачать:** [AIRoute-setup.exe](https://github.com/przzhk/AIRoute/releases/latest/download/AIRoute-setup.exe), открыть, готово.
 
@@ -24,6 +27,22 @@ irm https://raw.githubusercontent.com/przzhk/AIRoute/main/install.ps1 | iex
 Скачает, установит и запустит. Права администратора не нужны.
 
 > Если Windows покажет «Windows защитил ваш компьютер», нажми «Подробнее» → «Выполнить в любом случае».
+
+### Mac (бета)
+
+Нужен Mac с процессором Apple (M1 и новее) и macOS 26 или новее.
+
+**Скачать:** [AIRoute-mac.dmg](https://github.com/przzhk/AIRoute/releases/download/v2.8.0/AIRoute-mac.dmg), открыть и перетащить AIRoute в «Программы».
+
+> При первом запуске macOS скажет, что не может проверить приложение. Открой **Системные настройки → Конфиденциальность и безопасность** и нажми **«Всё равно открыть»**.
+
+Mac-версия пока бета: на настоящей системе она ещё не проверена. Перед первым включением отключи VPN и выключи в настройках «Замораживать программы». Автообновления нет — новую версию скачивай отсюда. Если после AIRoute настройки сети остались не на месте, закрой его и выполни в Терминале:
+
+```bash
+/Applications/AIRoute.app/Contents/MacOS/airoute-backend release
+```
+
+Дальнейшее описание относится к Windows-версии.
 
 ## Как пользоваться
 
