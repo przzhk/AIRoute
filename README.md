@@ -13,10 +13,6 @@
   <a href="https://github.com/przzhk/AIRoute/releases/download/v2.8.0/AIRoute-mac.dmg"><img src="docs/readme/download-mac.svg" alt="Скачать для Mac (бета)" width="288" height="52"></a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/przzhk/AIRoute/releases/latest"><img src="https://img.shields.io/github/v/release/przzhk/AIRoute?style=flat-square&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F&color=7b4dff&labelColor=1a1626" alt="Версия"></a>
-</p>
-
 <br>
 
 <p align="center">
