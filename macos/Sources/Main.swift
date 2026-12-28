@@ -33,11 +33,23 @@ enum Flags {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = Store(demo: Flags.demo)
     private var quitting = false
+    private var poweringOff = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(Flags.hidden ? .accessory : .regular)
         if Flags.demo { print("pid \(getpid())"); fflush(stdout) }
         if let a = Flags.value("--appearance") { NSApp.appearance = NSAppearance(named: a == "dark" ? .darkAqua : .aqua) }
+        // logout, restart, shutdown: thaw the AI apps before macOS asks them to quit (ipc.md section 4)
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.poweringOff = true
+                self?.store.send("session_ending")
+                // a sheet would keep AppKit from terminating and stall the logout
+                self?.store.sheet = nil
+                // a cancelled logout sends nothing, so stop treating a later quit as one
+                Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { _ in MainActor.assumeIsolated { self?.poweringOff = false } }
+            }
+        }
         store.boot()
         if !Flags.hidden { NSApp.activate() }
         if Flags.demo { demoFlags() }
@@ -49,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             switch Flags.value("--show") {
             case "setup": store.setupShown = true
-            case "server": store.server.reset(); store.sheet = .server
+            case "server": store.server.reset(); store.sheet = .server; await DemoServer.run(store)
             case "menu": showMenuPreview()
             case "mini": break
             case let other?: store.sheet = SheetKind(rawValue: other)
@@ -93,7 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         quitting = true
         Task {
             let left = await store.backend.stop()
-            if !left.isEmpty {
+            // no dialog during logout: it would hold the logout up
+            if !left.isEmpty && !self.poweringOff {
                 let alert = NSAlert()
                 alert.messageText = "Не всё удалось вернуть как было. ИИ-сервисы пока остаются закрыты"
                 alert.informativeText = left.joined(separator: "\n")

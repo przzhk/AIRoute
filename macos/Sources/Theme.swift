@@ -52,6 +52,14 @@ struct Prominent: ViewModifier {
     }
 }
 
+/// Keeps the label readable when the window is not key: the system otherwise fades it until it reads as disabled.
+struct Quiet: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    func body(content: Content) -> some View {
+        content.buttonStyle(.glass).tint(nil as Color?).foregroundStyle(enabled ? Palette.text : Palette.text2)
+    }
+}
+
 /// Content cards: a quiet translucent surface, deliberately not glass.
 struct Card: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var solid
@@ -77,7 +85,7 @@ extension View {
     /// The primary glass button; dark-mode accent is light, so the label takes the palette's "on" colour.
     func prominent() -> some View { modifier(Prominent()) }
     /// A plain glass button: the window's accent tint must not fill it like a primary one.
-    func quiet() -> some View { buttonStyle(.glass).tint(nil as Color?) }
+    func quiet() -> some View { modifier(Quiet()) }
     func card(_ padding: CGFloat = 18, tint: Color? = nil) -> some View { modifier(Card(padding: padding, tint: tint)) }
 }
 

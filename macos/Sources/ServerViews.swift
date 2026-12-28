@@ -43,7 +43,7 @@ struct ServerFlowView: View {
                             }
                         }.quiet()
                     }
-                    primary(flow.removing == nil ? "Проверить сервер" : "Убрать с сервера", disabled: !flow.canSubmit) {
+                    primary(flow.removing == nil ? "Проверить сервер" : "Убрать с сервера", disabled: !flow.canSubmit, onReturn: flow.removing == nil) {
                         if flow.removing != nil && !store.confirm("Убрать прокси AIRoute с сервера? Если им пользуется другой ваш компьютер, он останется без прокси", "Убрать с сервера") { return }
                         Task { await flow.connect(store) }
                     }
@@ -112,8 +112,8 @@ struct ServerFlowView: View {
     private var back: some View {
         Button("Назад") { withAnimation(Motion.spring) { flow.step = .login; flow.error = nil } }.quiet()
     }
-    private func primary(_ title: String, disabled: Bool = false, _ action: @escaping () -> Void) -> some View {
-        Button(title, action: action).prominent().disabled(disabled).keyboardShortcut(.defaultAction)
+    private func primary(_ title: String, disabled: Bool = false, onReturn: Bool = true, _ action: @escaping () -> Void) -> some View {
+        Button(title, action: action).prominent().disabled(disabled).keyboardShortcut(onReturn ? KeyboardShortcut.defaultAction : nil)
     }
     private func buttons(@ViewBuilder _ content: () -> some View) -> some View {
         HStack { Spacer(); content() }.padding(.top, 4)

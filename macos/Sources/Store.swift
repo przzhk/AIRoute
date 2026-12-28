@@ -215,15 +215,16 @@ final class Store {
         if s.on && !open.isEmpty {
             let alert = NSAlert()
             alert.messageText = "Выключить AIRoute?"
-            alert.informativeText = "\(Words.list(open)) \(open.count > 1 ? "открыты и сразу выйдут" : "открыт и сразу выйдет") в сеть с вашим настоящим адресом."
-            alert.addButton(withTitle: open.count > 1 ? "Закрыть их и выключить" : "Закрыть его и выключить")
+            alert.informativeText = "\(Words.list(open)) \(open.count > 1 ? "открыты и сразу выйдут" : "открыт и сразу выйдет") в сеть с вашим настоящим адресом. Если закрыть \(open.count > 1 ? "их" : "его"), несохранённый текст и идущие задачи могут потеряться."
+            // Return must never close someone's work: the closing button comes last and is destructive.
             alert.addButton(withTitle: "Выключить")
-            alert.addButton(withTitle: "Отмена")
+            alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+            alert.addButton(withTitle: open.count > 1 ? "Закрыть их и выключить" : "Закрыть его и выключить").hasDestructiveAction = true
             switch alert.runModal() {
-            case .alertFirstButtonReturn:
+            case .alertFirstButtonReturn: set("togglePower", NSNull())
+            case .alertThirdButtonReturn:
                 let ids = s.apps.filter(\.running).map(\.id)
                 Task { if (try? await backend.call("close_apps", ["ids": ids])) != nil { set("togglePower", NSNull()) } }
-            case .alertSecondButtonReturn: set("togglePower", NSNull())
             default: break
             }
             return
@@ -276,18 +277,23 @@ final class Store {
         let alert = NSAlert()
         alert.messageText = "Перезапустить \(app.name)?"
         alert.informativeText = "Несохранённый текст и запущенные в программе задачи могут потеряться."
-        alert.addButton(withTitle: "Перезапустить")
-        alert.addButton(withTitle: "Отмена")
+        destructive(alert, "Перезапустить")
         if alert.runModal() == .alertFirstButtonReturn { appAction("restart_app", app.id) }
     }
 
     func confirm(_ question: String, _ button: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = question
-        let b = alert.addButton(withTitle: button)
-        b.hasDestructiveAction = true
-        alert.addButton(withTitle: "Отмена")
+        destructive(alert, button)
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// No default button: Return does nothing, Escape cancels, the action takes a deliberate click.
+    private func destructive(_ alert: NSAlert, _ button: String) {
+        let action = alert.addButton(withTitle: button)
+        action.hasDestructiveAction = true
+        action.keyEquivalent = ""
+        alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
     }
 
     /// AppKit will not terminate under a sheet, so close it first. A timer, not a main-queue task:

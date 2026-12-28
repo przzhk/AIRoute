@@ -30,3 +30,18 @@ enum DemoShot {
         fflush(stdout)
     }
 }
+
+/// `--demo --show=server --server=<host>,<user>,<port>[,install]`: walks the own-server sheet with a fake
+/// key file, so every step can be looked at without typing a password.
+@MainActor
+enum DemoServer {
+    static func run(_ store: Store) async {
+        guard Flags.demo, let spec = Flags.value("--server")?.split(separator: ",").map(String.init), spec.count >= 3 else { return }
+        let flow = store.server
+        (flow.host, flow.user, flow.port, flow.keyPath) = (spec[0], spec[1], spec[2], "/demo/key")
+        await flow.connect(store)
+        // the demo backend treats every key file as locked
+        if flow.step == .keyLocked { flow.passphrase = "demo"; await flow.connect(store) }
+        if spec.count > 3, case .plan(let plan) = flow.step { await flow.install(store, plan) }
+    }
+}
