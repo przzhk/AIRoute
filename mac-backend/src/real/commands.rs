@@ -474,6 +474,11 @@ impl App {
                 self.server_release().await;
                 unit
             }
+            Call::SessionEnding {} => {
+                // the guard is asked over a pipe: not on a runtime worker
+                let _ = tokio::task::spawn_blocking(super::guard::session_ending).await;
+                unit
+            }
             Call::UiError { msg } => {
                 log_line(&format!("ошибка интерфейса: {msg}"));
                 unit

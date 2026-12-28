@@ -545,6 +545,7 @@ impl DemoBackend {
             Call::GetAppIcons { .. } => value([AppId::Claude, AppId::ChatGpt].map(|a| (a.as_str(), ICON)).into_iter().collect::<BTreeMap<_, _>>()),
             Call::GetInstalledApps {} => value(json!({ "claude": true, "chatgpt": true, "antigravity": false, "cursor": true })),
             Call::CheckPrograms {} => unit,
+            Call::SessionEnding {} => unit,
             Call::ServerRelease {} => {
                 self.lock().held = None;
                 unit

@@ -34,6 +34,10 @@ pub fn try_protect(s: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
 pub fn unprotect(s: &str) -> String {
+    // так проверки изображают отказ Связки ключей
+    if s.starts_with("dpapi:refused") {
+        return String::new();
+    }
     s.to_string()
 }
 /// Системный прокси «Windows» в памяти: проверка той же логики учёта, что и в Windows.

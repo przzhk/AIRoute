@@ -200,7 +200,10 @@ impl Config {
         match std::fs::read(config_path()) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(format!("не удалось прочитать config.json: {e}")),
-            Ok(b) => Config::parse(&b).map(|(c, _)| c),
+            Ok(b) => Config::parse(&b).map(|(c, lost)| {
+                LOCKED.store(lost, std::sync::atomic::Ordering::SeqCst);
+                c
+            }),
         }
     }
 
@@ -236,7 +239,7 @@ impl Config {
                 *secret = open;
             }
         }
-        // без ключа всё работает, поэтому нерасшифрованный просто забывается
+        // без ключа всё работает, поэтому нерасшифрованный не считается
         self.proxycheck_key = crate::platform::unprotect(&self.proxycheck_key);
         lost
     }
@@ -267,7 +270,7 @@ impl Config {
                 let aside = set_aside(&bytes)?;
                 let why = if cfg!(target_os = "macos") {
                     "macOS не дала расшифровать часть паролей прокси (нет доступа к ключу в Связке ключей или настройки перенесены \
-                     с другого компьютера)"
+                     с другого компьютера). Сохранённые пароли не стираются: разрешите доступ и перезапустите AIRoute"
                 } else {
                     "Windows не смогла расшифровать часть паролей прокси (сменили пароль учётной записи или перенесли профиль)"
                 };
@@ -357,10 +360,47 @@ impl Config {
             }
         }
         disk.proxycheck_key = crate::platform::try_protect(&disk.proxycheck_key)?;
+        #[cfg(not(windows))]
+        disk.keep_locked_secrets()?;
         let body = serde_json::to_vec_pretty(&disk).map_err(|e| e.to_string())?;
         crate::owned::write_atomic(&config_path(), &body)?;
         // настройки уже сохранены: без копии всё работает, поэтому её неудача — не ошибка
         let _ = crate::owned::write_atomic(&good_copy_path(), &body);
+        Ok(())
+    }
+
+    /// Связка ключей может не отдать ключ, и секреты загружаются пустыми. Пустое не должно затереть сохранённое:
+    /// у прокси с тем же адресом, которому секрета не хватает, остаётся зашифрованное из файла.
+    #[cfg(not(windows))]
+    fn keep_locked_secrets(&mut self) -> Result<(), String> {
+        let bytes = match std::fs::read(config_path()) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("не удалось прочитать config.json: {e}")),
+        };
+        let Ok(old) = serde_json::from_slice::<Config>(bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(&bytes)) else {
+            return Ok(());
+        };
+        let locked = |s: &str| s.starts_with("dpapi:");
+        for entry in self.proxies.iter_mut().filter(|e| e.proxy.incomplete()) {
+            let new = &mut entry.proxy;
+            // у очень старого файла один прокси без номера
+            let by_id = old.proxies.iter().find(|e| e.id == entry.id).map(|e| &e.proxy);
+            let Some(was) = by_id.or(old.proxy.as_ref().filter(|_| old.proxies.is_empty())) else { continue };
+            let same = was.kind() == new.kind() && was.host == new.host && was.port == new.port;
+            if !same || (!new.via_singbox() && was.user != new.user) {
+                continue;
+            }
+            if new.pass.is_empty() && locked(&was.pass) {
+                new.pass = was.pass.clone();
+            }
+            if new.via_singbox() && new.user.is_empty() && locked(&was.user) {
+                new.user = was.user.clone();
+            }
+        }
+        if self.proxycheck_key.is_empty() && locked(&old.proxycheck_key) {
+            self.proxycheck_key = old.proxycheck_key;
+        }
         Ok(())
     }
 
@@ -579,6 +619,13 @@ impl Config {
         let incomplete = out.proxies.iter().filter(|e| e.proxy.incomplete()).count();
         (out, incomplete)
     }
+}
+
+static LOCKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Сколько паролей прокси не расшифровалось при последнем чтении настроек.
+pub fn locked_secrets() -> usize {
+    LOCKED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Что в файле лежит зашифрованным: пароль (у прокси по ссылке это вся ссылка), а у него же и логин —

@@ -150,6 +150,27 @@ pub fn crash_marker() -> std::path::PathBuf {
     marker_path()
 }
 
+/// Владелец сторожа macOS, у которого вместо `after` своя политика: служба приложения (mac-backend).
+/// Её перезапускает само приложение, а настройки при конце сеанса возвращать, кроме неё и сторожа, некому.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub struct GuardHost {
+    /// Служба пропала без прощания. Аргумент — порт релея с её слов, 0 — не называла.
+    pub gone: fn(u16),
+    /// Пришёл сигнал завершения; замороженное уже отпущено, после возврата сторож выходит.
+    pub terminated: fn(),
+}
+
+/// То же, что `run`, с политикой владельца.
+#[cfg(target_os = "macos")]
+pub fn run_with(host: GuardHost) {
+    let _ = HOST.set(host);
+    run();
+}
+
+#[cfg(target_os = "macos")]
+static HOST: std::sync::OnceLock<GuardHost> = std::sync::OnceLock::new();
+
 struct State {
     holder: Holder,
     /// Windows спросила о конце сеанса: больше не замораживать.
@@ -164,6 +185,9 @@ fn serve(parent_pid: u32) {
         let now = state.clone();
         watch_termination(move || {
             crate::lock(&now).holder.thaw();
+            if let Some(host) = HOST.get() {
+                (host.terminated)();
+            }
         });
         // предки берутся, пока все живы; оставшееся от погибших сторожей отпускается
         macos::shield();
@@ -283,6 +307,13 @@ fn serve(parent_pid: u32) {
     if let Some(mut hand) = hand {
         drop(hand.stdin.take());
         let _ = hand.wait();
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(host) = HOST.get() {
+        if !bye && parent.as_ref().is_none_or(|p| p.ends_within(Duration::from_secs(5))) {
+            (host.gone)(told);
+        }
+        return;
     }
     // установщик переименовывает работающего сторожа перед заменой файлов: тогда программу запустит он сам
     let replaced = myself.as_ref().is_some_and(|me| me.image() != own_image);

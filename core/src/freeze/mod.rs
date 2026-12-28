@@ -33,4 +33,7 @@ pub use guard::{restarts_left, run as run_guard};
 /// Оставить отметку о сбое: по ней сторож macOS решает, запускать ли программу снова (кода выхода он не видит).
 #[cfg(target_os = "macos")]
 pub use guard::crash_marker;
+/// Сторож службы приложения macOS: свои действия, когда службы не стало.
+#[cfg(target_os = "macos")]
+pub use guard::{run_with as run_guard_with, GuardHost};
 pub use places::system_rules;

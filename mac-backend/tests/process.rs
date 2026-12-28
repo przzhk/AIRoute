@@ -249,24 +249,56 @@ fn a_vanished_ui_keeps_the_block_and_an_update_only_with_protection() {
     }
 }
 
+/// The guard of a backend this test started: found among that backend's children only.
+fn guard_of(backend: &Backend) -> String {
+    let found = Command::new("pgrep").args(["-P", &backend.child.id().to_string(), "-f", " --serve "]).output().unwrap();
+    let pid = String::from_utf8(found.stdout).unwrap().trim().to_string();
+    assert!(pid.parse::<u32>().is_ok_and(|pid| pid > 1), "one guard child, got {pid:?}");
+    pid
+}
+
 #[test]
 fn the_end_of_the_session_gives_the_settings_back() {
     let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let (mut backend, _) = start_real(home.path());
     let port = switch_on(&mut backend, true);
+    let guard = guard_of(&backend);
+    backend.child.kill().unwrap();
+    backend.child.wait().unwrap();
+    guarded(port);
+    assert!(Command::new("kill").arg(&guard).status().unwrap().success());
+    until("the port stayed busy", || health(port).is_empty());
+    assert!(log(home.path()).contains("сторож: возвращаю системные настройки"));
+}
+
+#[test]
+fn passwords_the_keychain_refused_to_open_are_not_overwritten() {
+    let _one = REAL.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let (mut backend, _) = start_real(home.path());
     backend.ask(9, "shutdown", json!({}));
     assert_eq!(backend.exit_code(), 0);
+    // the fake system refuses to open anything marked "refused"
+    let secret = "dpapi:refused-secret";
+    let found = home.path().join("AIRoute").join("config.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&found).unwrap()).unwrap();
+    saved["proxies"] = json!([{ "id": "p1", "name": "Home", "proxy": { "scheme": "http", "host": "127.0.0.1", "port": 9, "user": "u", "pass": secret } }]);
+    saved["active"] = json!("p1");
+    saved["proxycheck_key"] = json!("dpapi:refused-key");
+    std::fs::write(&found, serde_json::to_vec(&saved).unwrap()).unwrap();
 
-    // a watchdog of our own, so that the signal goes to a process this test started
-    let mut guard = Backend::start(home.path(), &["guard"]);
-    writeln!(guard.input.as_mut().unwrap(), "port {port}").unwrap();
-    guard.input.take();
-    guarded(port);
-    assert!(Command::new("kill").arg(guard.child.id().to_string()).status().unwrap().success());
-    assert_eq!(guard.exit_code(), 0);
-    assert!(health(port).is_empty());
-    assert!(log(home.path()).contains("сторож: возвращаю системные настройки"));
+    let mut backend = Backend::start(home.path(), &[]);
+    backend.ask(1, "hello", json!({ "protocol": 1 }));
+    let state = backend.ask(2, "get_state", json!({}));
+    assert!(state["result"]["applyErrors"].to_string().contains("Связка ключей"), "{state}");
+    // any change saves the whole config
+    assert_eq!(backend.ask(3, "set_option", json!({ "name": "theme", "value": "dark" }))["ok"], true);
+    backend.ask(4, "shutdown", json!({}));
+    assert_eq!(backend.exit_code(), 0);
+    let after = std::fs::read_to_string(&found).unwrap();
+    assert!(after.contains("\"dark\""), "nothing was saved: {after}");
+    assert!(after.contains(secret) && after.contains("dpapi:refused-key"), "{after}");
 }
 
 #[test]

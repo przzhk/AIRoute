@@ -1,7 +1,7 @@
 //! View, pipeline, relay, link, background loops and shutdown (src-tauri: view, pipeline, relay_host,
 //! link_host, background, lifecycle).
 
-use super::guard::{self, NoFreeze, StandIn};
+use super::guard::{self, StandIn};
 use super::{load, log_line, log_message, App, RelayState};
 use crate::protocol::Leave;
 use crate::view::{build_state, routing_active, Facts};
@@ -194,7 +194,11 @@ impl App {
             relay_alive: relay == RelayState::Ready(c.relay_port) && self.listener_running(),
             pac,
             relay_error: relay_error(&relay, c.system_pac, pac),
-            apply_errors: lock(&self.apply_errors).clone(),
+            apply_errors: {
+                let mut errors = lock(&self.apply_errors).clone();
+                errors.extend(locked_secrets_error());
+                errors
+            },
             apps,
             antigravity_installed: integrations::antigravity_installed(),
             // the login item belongs to the Mac app, which reports it through `set_option`
@@ -364,7 +368,7 @@ impl App {
     }
 
     fn start_link(self: &Arc<Self>) {
-        let link = Link::new(Arc::new(LinkHost(self.clone())), Arc::new(NoFreeze), Targets::default(), Timing::default());
+        let link = Link::new(Arc::new(LinkHost(self.clone())), guard::freezer(), Targets::default(), Timing::default());
         if self.engine.set(link.clone()).is_err() {
             return;
         }
@@ -664,6 +668,8 @@ impl App {
             return vec![];
         }
         self.set_relay_state(RelayState::Stopped);
+        // first of all: whatever follows, nothing stays frozen
+        guard::thaw();
         if let Some(link) = self.link() {
             link.stop();
         }
@@ -697,6 +703,13 @@ impl App {
         self.singbox.stop_all();
         left
     }
+}
+
+/// The Keychain refused at the last read: passwords show as missing, but the saved ones are kept.
+fn locked_secrets_error() -> Option<String> {
+    (airoute_core::config::locked_secrets() > 0).then(|| {
+        "Связка ключей не отдала сохранённые пароли прокси. Они не стёрты: разрешите AIRoute доступ и перезапустите её.".to_string()
+    })
 }
 
 #[cfg(test)]
